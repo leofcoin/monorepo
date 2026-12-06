@@ -505,6 +505,7 @@ async function createShellFixture(t) {
     throw new Error(`Timed out: ${expression}`)
   }
   const resize = async (width, height = 900) => {
+    await call('Page.bringToFront')
     await call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
     await evaluate('await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); true')
   }
