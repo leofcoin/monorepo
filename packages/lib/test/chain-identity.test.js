@@ -14,7 +14,7 @@ test('planner construction and active bundled genesis have the exact same chain 
     schema: GENESIS_PLAN_SCHEMA, version: 1, label: 'Existing chain', ...GENESIS_RUNTIME,
     genesisValidator: native.creator, targetSupply: formatUnits(target), initialSupply: formatUnits(initial),
     allocations: allocations.map(entry => ({ address: entry.address, amount: formatUnits(entry.amount) })), stars: [],
-    dexFactory: false
+    dexFactory: Boolean(addresses.dexFactory)
   })
   const identity = await createChainIdentity('leofcoin:peach', addresses)
   assert.equal(plan.chainId, identity.chainId)

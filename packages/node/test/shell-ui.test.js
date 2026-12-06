@@ -203,7 +203,7 @@ test('Spaces UI joins, manages moderator channels, keeps histories separate and 
   assert.match(link, /#!\/chat\?invite=/)
   assert.equal(await fixture.evaluate(`chat.shadowRoot.querySelector('img.invite-qr').src.startsWith('data:image/png')`), true)
   await member.evaluate(`chat.applyRouteParameters({invite:${JSON.stringify(new URLSearchParams(new URL(link).hash.split('?')[1]).get('invite'))}});true`)
-  await member.evaluate(`await new Promise(resolve=>{const timer=setInterval(()=>{if(chat.invitePreview){clearInterval(timer);resolve()}},10)});true`)
+  await memberWait('chat.invitePreview')
   assert.equal(await member.evaluate(`chat.spaces.length`), 0, 'a valid link only opens a preview')
   assert.equal(await member.evaluate(`chat.shadowRoot.querySelector('dialog').textContent.includes('Community Space')`), true)
   await member.evaluate(`[...chat.shadowRoot.querySelectorAll('dialog button')].find(button=>button.textContent.trim()==='Request to join').click();true`)
@@ -442,6 +442,10 @@ async function createShellFixture(t) {
   const chrome = spawn(process.env.CHROME_BIN, [
     '--headless=new', '--no-first-run', '--no-default-browser-check',
     '--disable-background-networking', '--remote-debugging-port=0',
+    // Both tabs in the Spaces fixture exchange and poll messages. Keep hidden
+    // test tabs scheduled on CI, just like the foreground tab.
+    '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
+    '--disable-backgrounding-occluded-windows',
     // Only the disposable CI fixture opts out of the Linux runner sandbox.
     ...(process.env.SHELL_UI_CHROME_NO_SANDBOX === '1' ? ['--no-sandbox'] : []),
     `--user-data-dir=${profile}`, 'about:blank'
