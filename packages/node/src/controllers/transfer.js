@@ -1,6 +1,6 @@
 import { parseUnits, formatUnits } from '@leofcoin/utils'
 import { calculateFee, signTransaction } from '@leofcoin/lib'
-import MultiWallet from '@leofcoin/multi-wallet'
+import MultiWallet from '@leofcoin/multi-wallet-legacy'
 import { getSelectedNetwork } from '../network-selection.js'
 import { BinaryWriter, varUintLength } from '@leofcoin/binary'
 import base58 from '@vandeurenglenn/base58'

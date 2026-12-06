@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import generateAccount from '@leofcoin/generate-account'
-import MultiWallet from '@leofcoin/multi-wallet'
+import { PqWallet, PQ_NETWORK, PQ_SCHEME } from '@leofcoin/multi-wallet'
+import MultiWallet from '@leofcoin/multi-wallet-legacy'
 import base58 from '@vandeurenglenn/base58'
 import { createTransactionHash, signTransaction } from '@leofcoin/lib'
 import IdentityController from '../src/controllers/identity.ts'
@@ -35,4 +36,46 @@ test('restores the same encrypted wallet address for Mainnet and Peach', async (
   const backup = await peach.export(password)
   const mainnet = await new IdentityController('leofcoin:mainnet').import(password, backup)
   assert.equal(await (await mainnet.account(1).external(1)).address, wallet.accounts[0][1])
+})
+
+test('imports and unlocks a post-quantum wallet profile', async () => {
+  const password = 'local-pq-profile-test-password'
+  const wallet = new PqWallet(7)
+  await wallet.generate()
+  const profile = {
+    format: 'leofcoin:pq-wallet-profile',
+    version: 1,
+    network: PQ_NETWORK,
+    scheme: PQ_SCHEME,
+    accountIndex: wallet.accountIndex,
+    walletId: wallet.id,
+    address: wallet.selectedAccount,
+    encryptedBackup: await wallet.export(password)
+  }
+  const controller = new IdentityController(PQ_NETWORK, { identity: profile })
+  await controller.unlock(password)
+
+  const exported = JSON.parse(await controller.export(password))
+  assert.equal(exported.walletId, profile.walletId)
+  assert.equal(exported.address, profile.address)
+  assert.equal(exported.accountIndex, profile.accountIndex)
+  await assert.rejects(
+    (await controller.signer(profile.address)).sign(new Uint8Array(32)),
+    /validated chain binding/
+  )
+
+  const imported = await new IdentityController(PQ_NETWORK).import(password, JSON.stringify(profile))
+  assert.equal(imported.id, profile.walletId)
+  assert.equal(imported.selectedAccount, profile.address)
+
+  const wrongPassword = new IdentityController(PQ_NETWORK, { identity: profile })
+  await assert.rejects(wrongPassword.unlock('incorrect-test-password'), /Check your password/)
+  const mismatchedProfile = {
+    ...profile,
+    walletId: `${profile.walletId.slice(0, -1)}${profile.walletId.endsWith('0') ? '1' : '0'}`
+  }
+  await assert.rejects(
+    new IdentityController(PQ_NETWORK).import(password, JSON.stringify(mismatchedProfile)),
+    /does not match its profile/
+  )
 })

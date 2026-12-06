@@ -1,4 +1,4 @@
-import MultiWallet from '@leofcoin/multi-wallet'
+import MultiWallet from '@leofcoin/multi-wallet-legacy'
 import { encodeWire, decodeWire } from '@leofcoin/binary'
 
 const encoder = new TextEncoder()

@@ -109,12 +109,14 @@ export default customElements.define(
 
     <flex-column class="wrapper">
       <flex-row>
-        <strong>scan to login on another device</strong>
+        <strong>${this.qrcode ? 'scan to login on another device' : 'Encrypted PQ wallet profile'}</strong>
         <flex-one></flex-one>
         <custom-svg-icon icon="close"></custom-svg-icon>
       </flex-row>
 
-      <img src=${this.qrcode}></img>
+      ${this.qrcode
+        ? html`<img src=${this.qrcode}></img>`
+        : html`<p>This post-quantum profile is too large for a QR code. Download the text backup instead.</p>`}
       <strong>Your encrypted wallet backup</strong>
       <small>Keep this backup and its password safely. Never share either.</small>
       <clipboard-copy .value=${this.exported}>copy</clipboard-copy>
