@@ -4,7 +4,6 @@ import '../../elements/explorer/info-container.js'
 import { formatBytes, formatUnits } from '@leofcoin/utils'
 import '@vandeurenglenn/flex-elements/wrap-around.js'
 import { BlockMessage } from '@leofcoin/messages'
-import './../../elements/explorer/dashboard-section.js'
 import './../../elements/explorer/dashboard-charts.js'
 import type { DashboardBlockPoint } from '../../elements/explorer/dashboard-charts.js'
 import { getSelectedNetwork } from '../../network-selection.js'
@@ -12,6 +11,7 @@ import '../../elements/explorer/dashboard-rankings.js'
 import { rankActivity, rankHolders } from '../../controllers/explorer-rankings.js'
 import { errorMessage } from '../../controllers/transfer.js'
 import { getExplorerSource, explorerSystemContracts } from '../../controllers/public-explorer.js'
+import { blockSubsidy } from '../../controllers/explorer-data.js'
 
 export default customElements.define(
   'explorer-dashboard',
@@ -52,6 +52,22 @@ export default customElements.define(
       const promises = []
 
       const contracts = await explorerSystemContracts(source)
+      const readAmount = async (read: () => Promise<unknown> | unknown) => {
+        try {
+          const value = await read()
+          return (typeof value === 'bigint' && value >= 0n) ||
+            typeof value === 'string' && /^(0|[1-9]\d*)$/.test(value) ||
+            typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+            ? String(value) : undefined
+        } catch { return undefined }
+      }
+      const readTokenAmount = (method: string) => typeof client[method] === 'function'
+        ? client[method]() : client.staticCall(contracts.nativeToken, method, [])
+      const supplyMetrics = await Promise.all([
+        readAmount(() => readTokenAmount('initialSupply')),
+        readAmount(() => readTokenAmount('totalSupply')),
+        readAmount(() => source.chain.totalMintAmountWithRewards)
+      ])
       promises.push(await client.staticCall(contracts.validators, 'validators', []))
       promises.push(BigInt(await client.nativeTransfers()).toString())
       promises.push(BigInt(await client.nativeBurns()).toString())
@@ -78,6 +94,9 @@ export default customElements.define(
       this.nativeCalls = promises[4]
       this.totalContracts = promises[5]
       this.registeredContracts = promises[6]
+      this.initialSupply = supplyMetrics[0]
+      this.totalSupply = supplyMetrics[1]
+      this.totalMintAmount = supplyMetrics[2]
 
       // chain
       this.lastBlockHeight = promises[7]
@@ -114,6 +133,7 @@ export default customElements.define(
           timestamp: Number.isFinite(timestamp) ? timestamp : undefined,
           validators: block.validators?.length ?? 0,
           fees: block.fees !== undefined ? formatUnits(block.fees) : undefined,
+          subsidy: blockSubsidy(block),
           blockTime:
             previousTimestamp !== undefined && Number.isFinite(timestamp)
               ? Math.max(0, (timestamp - previousTimestamp) / 1000)
@@ -153,6 +173,9 @@ export default customElements.define(
     @property({ type: Number }) accessor totalValidators: number
     @property({ type: String }) accessor nativeMints: string
     @property({ type: String }) accessor nativeBurns: string
+    @property({ type: String }) accessor initialSupply: string | undefined = undefined
+    @property({ type: String }) accessor totalSupply: string | undefined = undefined
+    @property({ type: String }) accessor totalMintAmount: string | undefined = undefined
     @property({ type: String }) accessor nativeTransfers: string
     @property({ type: Number }) accessor totalContracts: number
     @property({ type: String }) accessor registeredContracts: string
@@ -269,25 +292,16 @@ export default customElements.define(
                 .holderError=${this.holderError}
                 .loading=${this.holdersLoading}></explorer-dashboard-rankings>
 
-              <explorer-dashboard-section
-                .items=${[
-                  {
-                    title: 'Contracts',
-                    icon: 'contract',
-                    items: [
-                      { title: 'total', value: this.totalContracts, icon: 'content_copy' },
-                      { title: 'registered', value: this.registeredContracts, icon: 'storage' }
-                    ]
-                  },
-                  {
-                    title: 'Pool',
-                    icon: 'pool',
-                    items: [
-                      { title: 'size', value: this.transactionPoolSize, icon: 'storage' },
-                      { title: 'transactions', value: this.transactionsInPool, icon: 'list' }
-                    ]
-                  }
-                ]}></explorer-dashboard-section>`
+              <explorer-dashboard-charts
+                .metricsOnly=${true}
+                .blocks=${this.chartBlocks}
+                .totalContracts=${this.totalContracts}
+                .registeredContracts=${this.registeredContracts}
+                .poolCount=${this.transactionsInPool}
+                .poolSize=${this.transactionPoolSize}
+                .initialSupply=${this.initialSupply}
+                .currentSupply=${this.totalSupply}
+                .mintedSupply=${this.totalMintAmount}></explorer-dashboard-charts>`
           : html`<h3>Loading dashboard data...</h3>`}
         <flex-wrap-around>
           ${map(

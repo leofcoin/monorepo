@@ -1,4 +1,5 @@
 import { BlockMessage, TransactionMessage } from '@leofcoin/messages'
+import { supportsMonetaryPolicy } from '@leofcoin/lib'
 
 export const PAGE_SIZE = 25
 export const shortId = value => typeof value === 'string' && value.length > 24 ? `${value.slice(0, 12)}…${value.slice(-8)}` : String(value ?? '—')
@@ -18,6 +19,43 @@ export function compactLfc(units) {
   const [whole, fraction] = full.split('.')
   if (whole === '0' && !/[1-9]/.test(fraction.slice(0, 6))) return '<0.000001'
   return fraction.length > 6 ? `${whole}.${fraction.slice(0, 6)}…` : full
+}
+
+const unsignedUnits = value => {
+  if (typeof value === 'bigint') return value >= 0n ? value : null
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return BigInt(value)
+  if (typeof value === 'string' && /^(0|[1-9]\d*)$/.test(value)) return BigInt(value)
+  return null
+}
+
+export function supplyChange(initial, current) {
+  const start = unsignedUnits(initial)
+  const end = unsignedUnits(current)
+  return start === null || end === null ? null : end - start
+}
+
+export function blockSubsidy(block) {
+  if (typeof block?.protocolVersion !== 'string' || !/^\d+\.\d+\.\d+/.test(block.protocolVersion)) return undefined
+  if (!supportsMonetaryPolicy(block.protocolVersion)) return '0'
+  return formatLfc(block.reward) === '—' ? undefined : String(block.reward)
+}
+
+export function blockEconomics(block) {
+  if (block?.canonical !== true)
+    return { minted: null, burned: null, fees: null, subsidy: null, validatorRewards: null }
+  const subsidy = unsignedUnits(block?.reward)
+  const fees = unsignedUnits(block?.fees)
+  let validatorRewards = Array.isArray(block?.validators) ? 0n : null
+  if (validatorRewards !== null) {
+    for (const validator of block.validators) {
+      const reward = unsignedUnits(validator?.reward)
+      if (reward === null) { validatorRewards = null; break }
+      validatorRewards += reward
+    }
+  }
+  const burned = subsidy !== null && fees !== null && validatorRewards !== null &&
+    fees + subsidy >= validatorRewards ? fees + subsidy - validatorRewards : null
+  return { minted: subsidy, burned, fees, subsidy, validatorRewards }
 }
 
 export function nativeMovement(tx, nativeToken) {
@@ -70,7 +108,7 @@ export async function readBlockPage(chain, anchor = null) {
     if (!Array.isArray(block.transactions) || !Array.isArray(block.validators) || typeof block.hash !== 'string' || !block.hash)
       throw new Error('A local block is missing its identity or transaction references.')
     seen.add(index)
-    blocks.push({ ...block, index })
+    blocks.push({ ...block, index, canonical: true })
   }
   blocks.sort((a, b) => b.index - a.index)
   return { blocks, tip, end, start, missing: end - start + 1 - blocks.length }

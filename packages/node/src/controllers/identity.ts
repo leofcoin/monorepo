@@ -86,6 +86,8 @@ async function restorePqWallet(profile: PqWalletProfile, password: string) {
   }
 }
 
+export type WalletAccount = [name: string, external: string, internal: string]
+
 export default class IdentityController {
   #walletInput
   #wallet
@@ -144,6 +146,41 @@ export default class IdentityController {
       }
     }
     throw new Error('Selected account does not belong to the unlocked wallet.')
+  }
+
+  async addAccount(name: string, locks = globalThis.navigator?.locks): Promise<WalletAccount[]> {
+    if (!this.#wallet) throw new Error('Unlock your wallet before adding an account.')
+    const label = name.trim()
+    if (!label || label.length > 64) throw new Error('Enter an account name of at most 64 characters.')
+    if (!locks?.request) throw new Error('Safe account storage locking is unavailable in this browser.')
+
+    return locks.request('leofcoin:wallet-accounts:v1', async () => {
+      if (!this.#wallet?.hdnode?.chainCode) throw new Error('This wallet cannot derive additional accounts from its backup.')
+      const accounts: WalletAccount[] = await this.accounts()
+      if (!Array.isArray(accounts) || accounts.length === 0 || accounts.length >= 0x7fffffff)
+        throw new Error('The saved wallet accounts are invalid.')
+      for (const offset of [1, 0]) {
+        let matches = true
+        for (const [index, account] of accounts.entries()) {
+          if (!Array.isArray(account) || account.length !== 3) { matches = false; break }
+          const derived = this.#wallet.account(index + offset)
+          if (await (await derived.external(offset)).address !== account[1] ||
+              await (await derived.internal(offset)).address !== account[2]) {
+            matches = false
+            break
+          }
+        }
+        if (!matches) continue
+        const derived = this.#wallet.account(accounts.length + offset)
+        const external = await (await derived.external(offset)).address
+        const internal = await (await derived.internal(offset)).address
+        if (!external || !internal) throw new Error('Could not derive the new account addresses.')
+        const updated: WalletAccount[] = [...accounts, [label, external, internal]]
+        await globalThis.walletStore.put('accounts', JSON.stringify(updated))
+        return updated
+      }
+      throw new Error('Saved accounts do not match a supported wallet derivation scheme.')
+    })
   }
 
   async exportQR(password) {

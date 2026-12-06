@@ -31,11 +31,14 @@ export default class Mnemonic {
   async deriveChecksumBits(entropyBuffer: Uint8Array): Promise<string> {
     const entropy = entropyBuffer.length * 8
     const cs = entropy / 32
-    const hash = await createHash(entropyBuffer, 'SHA-512')
+    const hash = await createHash(entropyBuffer, 'SHA-256')
     return this.bytesToBinary(Array.from(hash)).slice(0, cs)
   }
 
   async mnemonicFromEntropy(entropyBuffer: Uint8Array): Promise<string> {
+    if (entropyBuffer.length < 16 || entropyBuffer.length > 32 || entropyBuffer.length % 4 !== 0) {
+      throw new RangeError('BIP39 entropy must be 16, 20, 24, 28, or 32 bytes')
+    }
     let checksum = await this.deriveChecksumBits(entropyBuffer)
     const entropy = this.bytesToBinary(Array.from(entropyBuffer))
 

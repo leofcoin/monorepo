@@ -9,6 +9,7 @@ import subtle from './subtle.js'
  * @param {string} algorithm
  * @returns Uint8Array
  */
-const createHash = (data, algorithm = 'SHA-512') => subtle.digest(algorithm, data)
+const createHash = async (data, algorithm = 'SHA-512') =>
+  new Uint8Array(await subtle.digest(algorithm, data))
 
 export { createHash as default }

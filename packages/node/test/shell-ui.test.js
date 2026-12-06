@@ -203,7 +203,7 @@ test('Spaces UI joins, manages moderator channels, keeps histories separate and 
   assert.match(link, /#!\/chat\?invite=/)
   assert.equal(await fixture.evaluate(`chat.shadowRoot.querySelector('img.invite-qr').src.startsWith('data:image/png')`), true)
   await member.evaluate(`chat.applyRouteParameters({invite:${JSON.stringify(new URLSearchParams(new URL(link).hash.split('?')[1]).get('invite'))}});true`)
-  await member.evaluate(`await new Promise(resolve=>{const timer=setInterval(()=>{if(chat.invitePreview){clearInterval(timer);resolve()}},10)});true`)
+  await memberWait('chat.invitePreview')
   assert.equal(await member.evaluate(`chat.spaces.length`), 0, 'a valid link only opens a preview')
   assert.equal(await member.evaluate(`chat.shadowRoot.querySelector('dialog').textContent.includes('Community Space')`), true)
   await member.evaluate(`[...chat.shadowRoot.querySelectorAll('dialog button')].find(button=>button.textContent.trim()==='Request to join').click();true`)
@@ -396,6 +396,10 @@ test('chat has compact safe messages, conversation drafts, accessible settings a
     await chat.updateComplete; chat.shadowRoot.querySelector('.space-item').click(); await chat.updateComplete; true;`)
   for (const [width, name] of [[1280, 'desktop'], [390, 'mobile']]) {
     await resize(width, 900)
+    // Measure the settled page, rather than its translateY entry transition.
+    await evaluate(`await Promise.all(chat.getAnimations().filter(animation =>
+      animation.effect?.getComputedTiming().iterations !== Infinity
+    ).map(animation => animation.finished.catch(() => {}))); true`)
     const bounds = await evaluate(`(() => {
       const page = chat.getBoundingClientRect(), composer = chat.shadowRoot.querySelector('.composer').getBoundingClientRect();
       return { overflow: chat.shadowRoot.querySelector('.layout').scrollWidth > page.width,
@@ -438,6 +442,10 @@ async function createShellFixture(t) {
   const chrome = spawn(process.env.CHROME_BIN, [
     '--headless=new', '--no-first-run', '--no-default-browser-check',
     '--disable-background-networking', '--remote-debugging-port=0',
+    // Both tabs in the Spaces fixture exchange and poll messages. Keep hidden
+    // test tabs scheduled on CI, just like the foreground tab.
+    '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
+    '--disable-backgrounding-occluded-windows',
     // Only the disposable CI fixture opts out of the Linux runner sandbox.
     ...(process.env.SHELL_UI_CHROME_NO_SANDBOX === '1' ? ['--no-sandbox'] : []),
     `--user-data-dir=${profile}`, 'about:blank'
@@ -474,14 +482,14 @@ async function createShellFixture(t) {
     if (message.id) {
       const request = pending.get(message.id)
       pending.delete(message.id)
-      if (message.error) request.reject(new Error(message.error.message))
+      if (message.error) request.reject(new Error(`${request.method}: ${message.error.message} ${message.error.data || ''}`))
       else request.accept(message.result)
     }
     if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails.text)
   })
   const call = (method, params = {}) => new Promise((accept, reject) => {
     const id = ++nextId
-    pending.set(id, { accept, reject })
+    pending.set(id, { accept, reject, method })
     socket.send(JSON.stringify({ id, method, params }))
   })
   const evaluate = async expression => {
@@ -497,11 +505,12 @@ async function createShellFixture(t) {
     throw new Error(`Timed out: ${expression}`)
   }
   const resize = async (width, height = 900) => {
+    await call('Page.bringToFront')
     await call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
-    await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+    await evaluate('await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); true')
   }
   const click = async expression => {
-    const { x, y } = await evaluate(`(async () => {
+    const coordinates = await evaluate(`await (async () => {
       const target = (${expression});
       if (!target) throw new Error('Click target is missing');
       // Follow composed ancestors too: a drawer can be transitioning while its
@@ -516,8 +525,9 @@ async function createShellFixture(t) {
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       if (!target.isConnected) throw new Error('Click target was replaced');
       const rect = target.getBoundingClientRect();
-      return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+      return JSON.stringify({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 });
     })()`)
+    const { x, y } = JSON.parse(coordinates)
     await call('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 })
     await call('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
   }
@@ -898,7 +908,7 @@ test('responsive shell, wallet navigation and notification lifecycle', {
 }, async t => {
   const { evaluate, waitFor, resize, click, call, errors } = await createShellFixture(t)
   assert.equal(await evaluate(`shell.isDesktop`), true)
-  assert.equal(await evaluate(`shell.shadowRoot.querySelectorAll('.primary-nav a').length`), 10)
+  assert.equal(await evaluate(`shell.shadowRoot.querySelectorAll('.primary-nav a').length`), 11)
   assert.equal(await evaluate(`shell.shadowRoot.querySelector('account-select').networkKey`), 'peach')
   await evaluate(`globalThis.originalConfirm = window.confirm;
     window.confirm = message => { window.networkSwitchPrompt = message; return false };
@@ -1095,6 +1105,61 @@ test('responsive shell, wallet navigation and notification lifecycle', {
   assert.deepEqual(errors, [])
 })
 
+test('DEX tab discovers pools, quotes without signing and confirms approval before swap', {
+  skip: !runShellUiTests, timeout: 30000
+}, async t => {
+  const { evaluate, waitFor, resize, errors } = await createShellFixture(t)
+  await evaluate(`
+    localStorage.setItem('leofcoin:dex-factory:peach', 'fixture-factory');
+    globalThis.dexSent = []; globalThis.dexSignatures = 0; globalThis.dexNonce = 0;
+    Object.assign(chain, {
+      contracts: Promise.resolve(['fixture-factory']),
+      getNonce: async () => dexNonce++,
+      staticCall: async (contract, method) => {
+        const values = {
+          'fixture-factory:pools': ['fixture-pool'], 'fixture-factory:totalPools': 1n,
+          'fixture-pool:token0': 'fixture-lfc', 'fixture-pool:token1': 'fixture-usd',
+          'fixture-pool:feeBasisPoints': 30n, 'fixture-pool:reserve0': 1000000000000000000000n,
+          'fixture-pool:reserve1': 2000000000n, 'fixture-pool:totalLiquidity': 1000000n,
+          'fixture-pool:liquidityOf': 1000n, 'fixture-pool:getAmountOut': 1990000n,
+          'fixture-lfc:name': 'Leofcoin', 'fixture-lfc:symbol': 'LFC', 'fixture-lfc:decimals': 18,
+          'fixture-lfc:balanceOf': 50000000000000000000n, 'fixture-lfc:allowance': 0n,
+          'fixture-usd:name': 'Test USD', 'fixture-usd:symbol': 'tUSD', 'fixture-usd:decimals': 6,
+          'fixture-usd:balanceOf': 100000000n
+        };
+        const key = contract + ':' + method;
+        if (!(key in values)) throw Error('Missing fixture call ' + key);
+        return values[key];
+      },
+      sendTransaction: async transaction => {
+        dexSent.push(transaction);
+        return { hash: 'fixture-dex-' + dexSent.length, wait: Promise.resolve() };
+      }
+    });
+    globalThis.identityController = { signer: async () => ({ sign: async () => { dexSignatures++; return new Uint8Array(64) } }) };
+    location.hash = '#!/dex'; true`)
+  await waitFor(`shell.currentRoute === 'dex' && shell.shadowRoot.querySelector('dex-view')?.pools.length === 1`)
+  await evaluate(`globalThis.dexView = shell.shadowRoot.querySelector('dex-view'); true`)
+  assert.equal(await evaluate(`dexView.shadowRoot.querySelector('select').textContent.includes('LFC / tUSD')`), true)
+  assert.equal(await evaluate('dexSignatures'), 0)
+  await evaluate(`const input = dexView.shadowRoot.querySelector('[aria-label="Swap input amount"]');
+    input.value = '1'; input.dispatchEvent(new Event('input')); true`)
+  await waitFor(`dexView.quote && dexView.shadowRoot.textContent.includes('1.99 tUSD')`)
+  assert.equal(await evaluate('dexSignatures'), 0, 'quotes never request a private signer')
+  await evaluate(`dexView.shadowRoot.querySelector('.swap-action').click(); await dexView.updateComplete; true`)
+  assert.equal(await evaluate(`dexView.shadowRoot.querySelector('.review').textContent.includes('Minimum received')`), true)
+  assert.equal(await evaluate('dexSignatures'), 0)
+  await evaluate(`[...dexView.shadowRoot.querySelectorAll('button')].find(button => button.textContent.trim() === 'Confirm swap').click(); true`)
+  await waitFor(`dexSent.length === 2 && dexView.message.includes('Swap confirmed')`)
+  assert.deepEqual(await evaluate(`dexSent.map(transaction => transaction.method)`), ['approve', 'swapExactTokensForTokens'])
+  assert.equal(await evaluate('dexSignatures'), 2)
+  for (const width of [1280, 390, 320]) {
+    await resize(width)
+    assert.equal(await evaluate('dexView.scrollWidth <= dexView.clientWidth + 1'), true, `DEX overflow at ${width}`)
+  }
+  assert.deepEqual(errors, [])
+})
+
 test('wallet-required views automatically open the unlock dialog and preserve deep links', {
   skip: !runShellUiTests, timeout: 30000
 }, async t => {
@@ -1102,7 +1167,7 @@ test('wallet-required views automatically open the unlock dialog and preserve de
   await evaluate(`globalThis.lockedFixtureWallet = shell.wallet; shell.wallet = undefined;
     globalThis.walletStore = { has: async () => true }; location.hash = '#!/stats'`)
   await waitFor(`shell.currentRoute === 'stats'`)
-  for (const route of ['wallet/send', 'identity/accounts', 'chat', 'validator', 'faucet']) {
+  for (const route of ['wallet/send', 'dex', 'identity/accounts', 'chat', 'validator', 'faucet']) {
     await evaluate(`location.hash = '#!/${route}'`)
     await waitFor(`shell.currentRoute === '${route.split('/')[0]}' && shell.shadowRoot.querySelector('login-screen')?.shown`)
     assert.equal(await evaluate(`shell.shadowRoot.querySelector('wallet-required') === null`), true)
@@ -1235,6 +1300,48 @@ test('faucet has its own testnet-only route and never mounts on mainnet', {
     mainnetFaucet.wallet = shell.wallet; document.body.append(mainnetFaucet); await mainnetFaucet.updateComplete`)
   assert.equal(await evaluate(`mainnetFaucet.shadowRoot.querySelector('testnet-faucet') === null`), true)
   assert.equal(await evaluate(`faucetReads === readsBeforeMainnet`), true)
+  assert.deepEqual(errors, [])
+})
+
+test('adds and selects a second wallet account without restarting the node', {
+  skip: !runShellUiTests, timeout: 30000
+}, async t => {
+  const { default: generateAccount } = await import('@leofcoin/generate-account')
+  const password = 'isolated-multiple-accounts-test'
+  const wallet = await generateAccount(password, 'leofcoin:peach')
+  const { evaluate, waitFor, errors } = await createShellFixture(t)
+  await evaluate(`globalThis.accountData = new Map(Object.entries({
+      identity: JSON.stringify(${JSON.stringify(wallet.identity)}), accounts: JSON.stringify(${JSON.stringify(wallet.accounts)}),
+      selectedAccount: ${JSON.stringify(wallet.accounts[0][1])}, selectedAccountIndex: '0'
+    }));
+    globalThis.walletStore = { has: async key => accountData.has(key),
+      get: async key => new TextEncoder().encode(accountData.get(key)),
+      put: async (key, value) => accountData.set(key, value) };
+    globalThis.accountLogin = document.createElement('login-screen'); document.body.append(accountLogin);
+    globalThis.nodeStarts = 0; accountLogin.loadChain = async () => { nodeStarts++ };
+    void accountLogin.requestLogin(true); true`)
+  await waitFor(`accountLogin.shown && accountLogin.shadowRoot.querySelector('[data-route-action="login"]')`)
+  await evaluate(`accountLogin.shadowRoot.querySelector('.wallet-password').value = ${JSON.stringify(password)};
+    accountLogin.shadowRoot.querySelector('[data-route-action="login"]').click(); true`)
+  await waitFor(`!accountLogin.busy && !accountLogin.shown && nodeStarts === 1`)
+  await evaluate(`location.hash = '#!/identity/accounts'; true`)
+  await waitFor(`shell.shadowRoot.querySelector('identity-view')?.shadowRoot?.querySelector('identity-accounts')?.shadowRoot?.querySelector('[name="account-name"]')`)
+  await evaluate(`globalThis.accountPage = shell.shadowRoot.querySelector('identity-view').shadowRoot.querySelector('identity-accounts');
+    accountPage.shadowRoot.querySelector('[name="account-name"]').value = 'Savings';
+    accountPage.shadowRoot.querySelector('form').requestSubmit(); true`)
+  await waitFor(`!accountPage.adding && (accountPage.message || accountPage.error)`)
+  assert.equal(await evaluate('accountPage.error'), '')
+  assert.equal(await evaluate('shell.wallet.accounts.length'), 2)
+  assert.equal(await evaluate(`JSON.parse(accountData.get('accounts'))[1][0]`), 'Savings')
+  assert.equal(await evaluate('nodeStarts'), 1)
+  await evaluate(`globalThis.accountMenu = shell.shadowRoot.querySelector('account-select');
+    accountMenu.shadowRoot.querySelector('.trigger').click(); true`)
+  await waitFor(`accountMenu.shadowRoot.querySelectorAll('.account .option').length === 2`)
+  await evaluate(`accountMenu.shadowRoot.querySelectorAll('.account .option')[1].click(); true`)
+  await waitFor(`shell.wallet.selectedAccountIndex === 1 && accountData.get('selectedAccountIndex') === '1'`)
+  assert.equal(await evaluate(`shell.wallet.selectedAccount === shell.wallet.accounts[1][1]`), true)
+  assert.equal(await evaluate(`(await identityController.signer(shell.wallet.selectedAccount)) !== undefined`), true)
+  assert.equal(await evaluate('nodeStarts'), 1)
   assert.deepEqual(errors, [])
 })
 
@@ -1484,7 +1591,7 @@ test('explorer block details show encoded size, transactions, recovery and lates
   assert.equal(await evaluate(`blockPage.size`), encoded.byteLength)
   assert.equal(await evaluate(`blockPage.shadowRoot.querySelector('tbody tr').textContent.includes('transfer')`), true)
   assert.equal(await evaluate(`blockPage.shadowRoot.querySelector('tbody tr').textContent.includes('sender-address')`), true)
-  assert.equal(await evaluate(`blockPage.shadowRoot.querySelectorAll('.metrics article').length`), 4)
+  assert.equal(await evaluate(`blockPage.shadowRoot.querySelectorAll('.metrics article').length`), 6)
   assert.equal(await evaluate(`blockPage.shadowRoot.textContent.includes('fees burnt')`), false)
   assert.equal(await evaluate(`blockPage.shadowRoot.querySelector('nav a:last-child').getAttribute('href')`),
     '#!/explorer/block?selected=previous-block-hash')

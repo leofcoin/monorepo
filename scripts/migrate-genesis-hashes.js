@@ -4,14 +4,16 @@ import { ContractMessage } from '@leofcoin/messages'
 import { FormatInterface } from '@leofcoin/codec-format-interface'
 import contractProto from '../packages/messages/exports/protos/contract.proto.js'
 
-const order = ['nativeToken', 'contractFactory', 'validators', 'nameService']
+const required = ['nativeToken', 'contractFactory', 'validators', 'nameService']
 
 // Re-address the existing public contract artifacts. No wallets, passwords,
 // stores, allocations, contract code, or owner identities are created or reset.
 export const migrateGenesisHashes = async (addresses, bytecodes, { legacyJson = false } = {}) => {
+  const hasDexFactory = Object.hasOwn(addresses, 'dexFactory')
+  const order = [...required, ...(hasDexFactory ? ['dexFactory'] : [])]
   for (const input of [addresses, bytecodes]) {
     if (Object.keys(input).length !== order.length || order.some((name) => typeof input[name] !== 'string' || !input[name])) {
-      throw new Error('genesis artifacts must contain exactly the four native contracts')
+      throw new Error('genesis artifacts must contain exactly the four native contracts and an optional matching dexFactory')
     }
   }
   if (new Set(Object.values(addresses)).size !== order.length) throw new Error('genesis addresses must be unique')

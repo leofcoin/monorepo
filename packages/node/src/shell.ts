@@ -12,7 +12,7 @@ import './notification/controller.js'
 import './notification/child.js'
 import './elements/account-select.js'
 import './elements/leofcoin-mark.js'
-import { chainNameForId } from './chain-names.js'
+import { chainNameForIdentity } from './chain-names.js'
 import { getSelectedNetwork, setSelectedNetwork, SUPPORTED_NETWORKS } from './network-selection.js'
 import { nodeActivity } from './controllers/node-activity.js'
 import { blockHeight, nodeStatus } from './controllers/node-status.js'
@@ -37,6 +37,7 @@ import {
 
 const navigation = [
   { route: 'wallet', label: 'Wallet', icon: 'wallet', group: 'Your wallet' },
+  { route: 'dex', label: 'DEX', icon: 'swap_horiz', group: 'Your wallet' },
   { route: 'address-book', label: 'Address book', icon: 'contacts', group: 'Your wallet' },
   { route: 'identity', label: 'Identity', icon: 'account_circle', group: 'Your wallet' },
   { route: 'explorer', label: 'Explorer', icon: 'travel_explore', group: 'Network' },
@@ -47,7 +48,7 @@ const navigation = [
   { route: 'faucet', label: 'Testnet faucet', icon: 'water_drop', group: 'Tools & community' },
   { route: 'settings', label: 'Settings', icon: 'settings', group: 'Preferences' }
 ]
-const walletRoutes = ['wallet', 'identity', 'chat', 'validator', 'faucet']
+const walletRoutes = ['wallet', 'dex', 'identity', 'chat', 'validator', 'faucet']
 
 interface SyncProgress {
   phase: 'syncing' | 'synced'
@@ -168,6 +169,7 @@ class AppShell extends LiteElement {
       this.#applyViewData('chat')
       this.#applyViewData('faucet')
       this.#applyViewData('address-book')
+      this.#applyViewData('dex')
       if (this.wallet && this.#lockedRoute) {
         this.#lockedRoute = false
         void this.rendered.then(() => globalThis.dispatchEvent(new HashChangeEvent('hashchange')))
@@ -346,6 +348,17 @@ class AppShell extends LiteElement {
     }
   }
 
+  async addWalletAccount(name: string) {
+    if (!this.wallet || !globalThis.identityController) throw new Error('Unlock your wallet before adding an account.')
+    const accounts = await globalThis.identityController.addAccount(name)
+    this.wallet = { ...this.wallet, accounts }
+    globalThis.pubsub?.publish('identity-change', {
+      accounts,
+      selectedAccount: this.wallet.selectedAccount,
+      selectedAccountIndex: this.wallet.selectedAccountIndex
+    })
+  }
+
   async #refreshChainIdentity() {
     const chain = globalThis.chain
     if (!chain) {
@@ -369,7 +382,7 @@ class AppShell extends LiteElement {
       const identity = await chain.getChainIdentity()
       if (globalThis.chain !== chain) return
       this.chainId = identity.chainId
-      this.chainName = chainNameForId(identity.chainId) || getSelectedNetwork().label
+      this.chainName = chainNameForIdentity(identity) || getSelectedNetwork().label
     } catch (error) {
       if (globalThis.chain === chain) {
         console.warn('Could not load the active chain identity:', error)
@@ -418,7 +431,7 @@ class AppShell extends LiteElement {
       page.isDesktop = this.isDesktop
       page.wallet = this.wallet
     }
-    if (view === 'address-book' || view === 'faucet') page.wallet = this.wallet
+    if (view === 'address-book' || view === 'dex' || view === 'faucet') page.wallet = this.wallet
     if (view === 'stats') page.nodeStatus = this.nodeStatus
   }
 

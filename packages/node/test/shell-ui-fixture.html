@@ -38,17 +38,19 @@
         })
       }
       const anonymous = options.get('anonymous') === '1'
+      const nativeFetch = globalThis.fetch.bind(globalThis)
+      globalThis.fetch = (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : input, location.href)
+        if (anonymous && url.origin === 'https://remote.leofcoin.org' && url.pathname.startsWith('/explorer/'))
+          return nativeFetch(`${location.origin}${url.pathname}${url.search}`, init)
+        if (url.origin !== location.origin) return Promise.reject(new TypeError('External requests are disabled in the UI fixture'))
+        return nativeFetch(input, init)
+      }
       if (anonymous) {
         delete globalThis.chain; delete globalThis.peernet; delete globalThis.client
         globalThis.fixtureWalletReads = 0
         document.body.dataset.walletReads = '0'
         globalThis.walletStore = { has: async () => { globalThis.fixtureWalletReads++; document.body.dataset.walletReads = String(globalThis.fixtureWalletReads); return true }, put: () => { throw new Error('Fixture wallet write forbidden') } }
-        const nativeFetch = globalThis.fetch.bind(globalThis)
-        globalThis.fetch = (input, init) => {
-          const url = new URL(typeof input === 'string' ? input : input.url, location.href)
-          return nativeFetch(url.origin === 'https://remote.leofcoin.org' && url.pathname.startsWith('/explorer/')
-            ? `${location.origin}${url.pathname}${url.search}` : input, init)
-        }
       }
       await import('/shell.js')
       const shell = document.createElement('app-shell')

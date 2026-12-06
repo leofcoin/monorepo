@@ -22,6 +22,28 @@ const { chain, endpoints, mode } = await launch(
 Requires Node.js 24.15.0 or newer. The default native WebRTC backend is
 `@vandeurenglenn/wrtc` 0.7.2 or newer.
 
+### Genesis package compatibility
+
+The current checkout requires the matching Peach genesis packages, including
+addresses 1.1.3. That version is not yet published; publish it before its
+dependent packages. Install matching releases of lib, workers and chain too.
+Workers and chain bundle genesis data at build time: upgrading only addresses
+and lib leaves the previously published worker on the old genesis. Publish
+workers, chain and launch-chain in that order, then update the launcher and its
+lockfile in the deployment directory after those releases are available:
+
+```sh
+npm install '@leofcoin/launch-chain@latest'
+npm ls @leofcoin/launch-chain @leofcoin/chain @leofcoin/lib @leofcoin/addresses @leofcoin/workers
+```
+
+Stop the node before upgrading. Preserve existing data and credentials and use
+a separate empty data root for the new genesis; this update does not migrate
+the old ledger or validator identity. Start a remote full node with its own
+identity, and verify both nodes report the same chain ID and protocol before
+expecting peer discovery or sync. Do not copy the genesis owner's credentials
+to the remote node.
+
 ### automatic peer transports
 
 Launch-chain 0.4.25 requires chain 1.10.17 and lib 1.3.15, using published
@@ -47,8 +69,10 @@ If startup fails, the CLI reports the error and exits with status 1 even when
 partially started workers or transports still hold the process open.
 
 For development, after building, `npm run test:package -w @leofcoin/launch-chain`
-checks a clean tarball install, npm CLI entry and real-genesis offline startup
-using temporary storage. It is not proof of public peer sync or validator finality.
+checks a clean install of the locally packed addresses, lib, workers, chain and
+launcher with registry dependencies, npm CLI entry and real-genesis offline
+startup using temporary storage. It is not proof of public peer sync or validator
+finality.
 
 No monorepo checkout or global install is required:
 

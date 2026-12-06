@@ -12,10 +12,47 @@ import { signConsensusMessage, verifyConsensusMessage } from '../../src/consensu
 import { signBeaconActivationMessage, verifyBeaconActivationMessage } from '../../src/consensus/beacon-wire.ts'
 import { chainDiscoveryOptions } from '../../exports/star-namespace.js'
 import { toBase58 } from '@vandeurenglenn/typed-array-utils'
+import ts from 'typescript'
+import { methods } from '../helpers/canonical-state-harness.js'
+import { isBlockProtocolCompatible } from '../../src/consensus/protocol-version.ts'
+import { validateCanonicalValidatorSet } from '../../src/consensus/block-economics.ts'
 
 const run = promisify(execFile)
 const chainId = 'lfc:' + '12'.repeat(32)
 const otherId = 'lfc:' + '34'.repeat(32)
+
+test('block version checks use the current protocol at every height, with exact PQ versions', async () => {
+  const method = methods('../../src/chain.ts', 'Chain', ['#validateBlockValidators'])
+  const source = ts.transpile(`return class {
+    version = '0.9.0'
+    chainAddresses = { validators: 'validators' }
+    constructor(genesis) { this.genesis = genesis }
+    async staticCall() { return ['validator'] }
+    validate(block) { return this.#validateBlockValidators(block) }
+    ${method}
+  }`, { target: ts.ScriptTarget.ES2022 })
+  const proofs = []
+  class UnsignedBlock { async hash() { return 'unsigned' } }
+  const Harness = new Function('isBlockProtocolCompatible', 'BlockMessage', 'createTransactionHash',
+    'chainNetwork', 'PQ_NETWORK', 'verifyIdentityDigest', 'validateCanonicalValidatorSet', source)(
+    isBlockProtocolCompatible, UnsignedBlock, async () => new Uint8Array(32),
+    () => 'leofcoin', PQ_NETWORK, async (...args) => { proofs.push(args); return true },
+    validateCanonicalValidatorSet
+  )
+  const classical = new Harness(undefined), pq = new Harness({ chainId })
+  const block = (index, protocolVersion) => ({ decoded: { index, protocolVersion,
+    validators: [{ address: 'validator', reward: 0n }], producer: 'validator',
+    producerProof: 'proof', timestamp: 0 } })
+  for (const height of [0n, 13n, 14n]) {
+    await classical.validate(block(height, '0.9.9'))
+    await pq.validate(block(height, '0.9.0'))
+    await assert.rejects(classical.validate(block(height, '0.5.0')), /incompatible protocol version/)
+    await assert.rejects(pq.validate(block(height, '0.9.9')), /incompatible protocol version/)
+  }
+  assert.equal(proofs.length, 6)
+  assert.equal(proofs[1][3], PQ_NETWORK)
+  assert.equal(proofs[1][4], chainId)
+})
 
 test('all consensus vote kinds and beacon identity messages enforce PQ context and type separation', async () => {
   const identity = new PqIdentity(randomBytes(64))
@@ -43,6 +80,7 @@ test('all consensus vote kinds and beacon identity messages enforce PQ context a
 test('PQ discovery validates the bundle, defaults to no stars and rejects public bootstrap/foreign genesis', async () => {
   const identity = new PqIdentity(randomBytes(64))
   try {
+    await assert.rejects(chainDiscoveryOptions({ network: PQ_NETWORK }), /requires a genesis bundle/)
     const genesis = await createPqGenesis({ creator: identity.selectedAccount, target: '100', initial: '100',
       allocations: [{ address: identity.selectedAccount, amount: '100' }] })
     const config = await chainDiscoveryOptions({ network: PQ_NETWORK, genesis })

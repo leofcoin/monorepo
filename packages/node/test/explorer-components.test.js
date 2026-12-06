@@ -15,20 +15,22 @@ async function component(file) {
   const source = (await readFile(new URL(file, import.meta.url), 'utf8')).replace(/^import[\s\S]*?from ['"][^'"]+['"]\n/gm, '')
   const prefix = `
     import { PAGE_SIZE, readBlockPage, transactionReferences, readTransactionRows, readPoolReferences, explorerLink,
-      shortId, nativeMovement, formatLfc, compactLfc, readTransaction, boundedRead, stringify } from ${JSON.stringify(helpers)};
+      shortId, nativeMovement, formatLfc, compactLfc, supplyChange, blockSubsidy, blockEconomics, readTransaction, boundedRead, stringify } from ${JSON.stringify(helpers)};
     import { rankActivity, rankHolders, formatRankingBalance } from ${JSON.stringify(rankings)};
     import { getExplorerSource } from ${JSON.stringify(publicExplorer)};
     import { resolveExplorerSearch } from ${JSON.stringify(search)};
     const getSelectedNetwork = () => ({ label: 'Peach' });
+    const formatBytes = value => String(value);
     const property = () => () => undefined; const state = property; const customElement = () => value => value;
     const ledgerStyles = ''; const html = (strings, ...values) => ({ strings: [...strings], values });
+    const map = (values, fn) => (values ?? []).map(fn);
     class LitElement extends EventTarget {
       shadowRoot = { querySelector: () => null }; hasUpdated = false;
       connectedCallback() {} disconnectedCallback() {}
     }
     const LiteElement = LitElement; const css = html; const svg = html;
     class HTMLElement {}
-    const customElements = { get: () => true, define() {} };
+    const customElements = { get: () => true, define: (_, value) => value };
   `
   const result = await transform(prefix + source, { loader: 'ts', format: 'esm', target: 'es2022' })
   return import(`data:text/javascript;base64,${Buffer.from(result.code).toString('base64')}`)
@@ -100,6 +102,39 @@ test('transaction pagination reuses an unchanged block page; the pool never read
   assert.equal(pool.rows[0].blockIndex, undefined)
 })
 
+test('block ledger labels subsidy minting and fee burn separately', async t => {
+  runtime(t)
+  const { ExplorerLedgerList } = await component('../src/elements/explorer/ledger-list.ts')
+  const list = new ExplorerLedgerList()
+  const lfc = 10n ** 18n
+  list.rows = [{ ...data.blocks[64], canonical: true, reward: 10n * lfc, fees: 6n * lfc,
+    validators: [{ address: 'validator', reward: 14n * lfc }] }]
+  const output = text(list.render())
+  assert.match(output, /Minted · LFC/)
+  assert.match(output, /Burned · LFC/)
+  assert.match(output, />10</)
+  assert.match(output, />2</)
+})
+
+test('block details label subsidy issuance separately from validator payouts', async t => {
+  runtime(t)
+  const { ExplorerBlock } = await component('../src/views/explorer/explorer-block.ts')
+  const detail = new ExplorerBlock()
+  const lfc = 10n ** 18n
+  detail.block = { ...data.blocks[64], canonical: true, reward: 10n * lfc, fees: 6n * lfc,
+    validators: [{ address: 'validator', reward: 14n * lfc }] }
+  detail.hash = data.blocks[64].hash
+  detail.size = 100
+  detail.sourceLabel = 'Fixture'
+  const output = text(detail.render())
+  assert.match(output, /Minted subsidy/)
+  assert.match(output, /Validator rewards/)
+  assert.match(output, /Burned/)
+  assert.match(output, />10\s*<small/)
+  assert.match(output, />14\s*<small/)
+  assert.match(output, />2\s*<small/)
+})
+
 test('hidden list views unsubscribe and reject a late snapshot', async t => {
   runtime(t)
   const { ExplorerLedgerList } = await component('../src/elements/explorer/ledger-list.ts')
@@ -144,6 +179,46 @@ function text(template) {
   if (template?.strings) return template.strings.map((part, index) => part + text(template.values[index])).join('')
   return template === undefined || template === null || typeof template === 'function' ? '' : String(template)
 }
+
+test('supply chart preserves exact amounts and distinguishes unavailable data', async () => {
+  const { default: Dashboard } = await component('../src/views/explorer/explorer-dashboard.ts')
+  const dashboard = new Dashboard()
+  Object.assign(dashboard, {
+    nodeStarted: true, isNodeReady: true, nativeMints: '0',
+    initialSupply: '50000000000000000000000000',
+    totalSupply: '50000005707762557077625557',
+    totalMintAmount: '5707762557077625557'
+  })
+  const dashboardOutput = text(dashboard.render())
+  assert.match(dashboardOutput, /\.metricsOnly=true/)
+  assert.match(dashboardOutput, /\.mintedSupply=5707762557077625557/)
+  assert.doesNotMatch(dashboardOutput, /explorer-dashboard-section/)
+
+  const { ExplorerDashboardCharts } = await component('../src/elements/explorer/dashboard-charts.ts')
+  const charts = new ExplorerDashboardCharts()
+  Object.assign(charts, {
+    metricsOnly: true, initialSupply: dashboard.initialSupply, currentSupply: dashboard.totalSupply,
+    mintedSupply: dashboard.totalMintAmount, totalContracts: '4', registeredContracts: '0',
+    poolCount: 0, poolSize: '0 Bytes', blocks: [{ index: 7, transactions: 12, subsidy: '5707762557077625557' }]
+  })
+  let output = text(charts.render())
+  assert.match(output, /Block subsidy per block in LFC/)
+  assert.match(output, /Block #7: 5\.707762557077625557 LFC/)
+  assert.match(output, /50,000,005\.707762557077625557 LFC/)
+  assert.match(output, /Minted after genesis/)
+  assert.match(output, /Last block/)
+  assert.match(output, /width:100%/)
+  assert.match(output, /width:0%/)
+  charts.currentSupply = '49999999999999999999999999'
+  charts.mintedSupply = undefined
+  charts.blocks = [{ index: 8, transactions: 0 }]
+  output = text(charts.render())
+  assert.match(output, /−0\.000000000000000001 LFC/)
+  assert.match(output, /Unavailable/)
+  assert.match(output, /Block subsidy data unavailable/)
+  charts.blocks = []
+  assert.match(text(charts.render()), /No blocks yet/)
+})
 
 test('overview does not label an unknown registry liveness or throughput as zero', async () => {
   const { ExplorerDashboardCharts } = await component('../src/elements/explorer/dashboard-charts.ts')
