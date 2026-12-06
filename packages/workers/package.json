@@ -42,7 +42,7 @@
     "@leofcoin/binary": "^1.1.0",
     "@noble/hashes": "^2.4.0",
     "acorn": "^8.19.0",
-    "@leofcoin/addresses": "^1.1.2",
+    "@leofcoin/addresses": "^1.1.3",
     "@leofcoin/lib": "^1.4.6",
     "@leofcoin/messages": "^2.0.1",
     "@leofcoin/storage": "^3.5.40",

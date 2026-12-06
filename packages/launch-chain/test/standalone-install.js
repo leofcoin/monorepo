@@ -15,9 +15,9 @@ const run = (command, args, cwd, timeout = 180_000) => execFileSync(command, arg
 })
 
 try {
-  const dependencies = { '@leofcoin/addresses': '1.1.2' }
+  const dependencies = {}
   const artifacts = new Set()
-  for (const name of ['lib', 'workers', 'chain', 'launch-chain']) {
+  for (const name of ['addresses', 'lib', 'workers', 'chain', 'launch-chain']) {
     const directory = join(packages, name)
     assert.ok(existsSync(join(directory, 'exports')), `build ${name} before test:package`)
     const [packed] = JSON.parse(run(npm, ['pack', '--json', '--pack-destination', temporary], directory))
@@ -31,7 +31,8 @@ try {
   // covered by swarm's relay tests; do not run arbitrary installation hooks here.
   run(npm, ['install', '--ignore-scripts', '--omit=dev', '--no-audit', '--no-fund'], temporary)
   const lock = JSON.parse(readFileSync(join(temporary, 'package-lock.json'), 'utf8'))
-  assert.equal(lock.packages['node_modules/@leofcoin/addresses'].version, '1.1.2')
+  const addressesVersion = JSON.parse(readFileSync(join(packages, 'addresses/package.json'), 'utf8')).version
+  assert.equal(lock.packages['node_modules/@leofcoin/addresses'].version, addressesVersion)
   assert.equal(
     Object.keys(lock.packages).filter(path => path === 'node_modules/@leofcoin/addresses' || path.endsWith('/node_modules/@leofcoin/addresses')).length,
     1,

@@ -24,15 +24,16 @@ Requires Node.js 24.15.0 or newer. The default native WebRTC backend is
 
 ### Genesis package compatibility
 
-Launch-chain 0.5.5 requires the new Peach genesis packages: addresses 1.1.2,
-lib 1.4.5, workers 1.6.3 and chain 1.11.10 or later compatible versions.
+The current checkout requires the matching Peach genesis packages, including
+addresses 1.1.3. That version is not yet published; publish it before its
+dependent packages. Install matching releases of lib, workers and chain too.
 Workers and chain bundle genesis data at build time: upgrading only addresses
 and lib leaves the previously published worker on the old genesis. Publish
 workers, chain and launch-chain in that order, then update the launcher and its
-lockfile in the deployment directory:
+lockfile in the deployment directory after those releases are available:
 
 ```sh
-npm install '@leofcoin/launch-chain@^0.5.5'
+npm install '@leofcoin/launch-chain@latest'
 npm ls @leofcoin/launch-chain @leofcoin/chain @leofcoin/lib @leofcoin/addresses @leofcoin/workers
 ```
 
@@ -68,8 +69,10 @@ If startup fails, the CLI reports the error and exits with status 1 even when
 partially started workers or transports still hold the process open.
 
 For development, after building, `npm run test:package -w @leofcoin/launch-chain`
-checks a clean tarball install, npm CLI entry and real-genesis offline startup
-using temporary storage. It is not proof of public peer sync or validator finality.
+checks a clean install of the locally packed addresses, lib, workers, chain and
+launcher with registry dependencies, npm CLI entry and real-genesis offline
+startup using temporary storage. It is not proof of public peer sync or validator
+finality.
 
 No monorepo checkout or global install is required:
 

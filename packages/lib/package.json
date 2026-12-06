@@ -62,7 +62,7 @@
   "author": "",
   "license": "MIT",
   "dependencies": {
-    "@leofcoin/addresses": "^1.1.2",
+    "@leofcoin/addresses": "^1.1.3",
     "@leofcoin/messages": "^2.0.1",
     "@leofcoin/multi-wallet": "^5.0.0",
     "@leofcoin/peernet": "^4.1.3",

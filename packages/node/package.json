@@ -45,7 +45,7 @@
     "websocket": "^1.0.35"
   },
   "dependencies": {
-    "@leofcoin/addresses": "^1.1.1",
+    "@leofcoin/addresses": "^1.1.3",
     "@leofcoin/binary": "^1.1.0",
     "@leofcoin/chain": "^1.11.9",
     "@leofcoin/codec-format-interface": "^2.1.1",
