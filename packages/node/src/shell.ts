@@ -348,6 +348,17 @@ class AppShell extends LiteElement {
     }
   }
 
+  async addWalletAccount(name: string) {
+    if (!this.wallet || !globalThis.identityController) throw new Error('Unlock your wallet before adding an account.')
+    const accounts = await globalThis.identityController.addAccount(name)
+    this.wallet = { ...this.wallet, accounts }
+    globalThis.pubsub?.publish('identity-change', {
+      accounts,
+      selectedAccount: this.wallet.selectedAccount,
+      selectedAccountIndex: this.wallet.selectedAccountIndex
+    })
+  }
+
   async #refreshChainIdentity() {
     const chain = globalThis.chain
     if (!chain) {

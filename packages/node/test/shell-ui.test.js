@@ -1302,6 +1302,48 @@ test('faucet has its own testnet-only route and never mounts on mainnet', {
   assert.deepEqual(errors, [])
 })
 
+test('adds and selects a second wallet account without restarting the node', {
+  skip: !runShellUiTests, timeout: 30000
+}, async t => {
+  const { default: generateAccount } = await import('@leofcoin/generate-account')
+  const password = 'isolated-multiple-accounts-test'
+  const wallet = await generateAccount(password, 'leofcoin:peach')
+  const { evaluate, waitFor, errors } = await createShellFixture(t)
+  await evaluate(`globalThis.accountData = new Map(Object.entries({
+      identity: JSON.stringify(${JSON.stringify(wallet.identity)}), accounts: JSON.stringify(${JSON.stringify(wallet.accounts)}),
+      selectedAccount: ${JSON.stringify(wallet.accounts[0][1])}, selectedAccountIndex: '0'
+    }));
+    globalThis.walletStore = { has: async key => accountData.has(key),
+      get: async key => new TextEncoder().encode(accountData.get(key)),
+      put: async (key, value) => accountData.set(key, value) };
+    globalThis.accountLogin = document.createElement('login-screen'); document.body.append(accountLogin);
+    globalThis.nodeStarts = 0; accountLogin.loadChain = async () => { nodeStarts++ };
+    void accountLogin.requestLogin(true); true`)
+  await waitFor(`accountLogin.shown && accountLogin.shadowRoot.querySelector('[data-route-action="login"]')`)
+  await evaluate(`accountLogin.shadowRoot.querySelector('.wallet-password').value = ${JSON.stringify(password)};
+    accountLogin.shadowRoot.querySelector('[data-route-action="login"]').click(); true`)
+  await waitFor(`!accountLogin.busy && !accountLogin.shown && nodeStarts === 1`)
+  await evaluate(`location.hash = '#!/identity/accounts'; true`)
+  await waitFor(`shell.shadowRoot.querySelector('identity-view')?.shadowRoot?.querySelector('identity-accounts')?.shadowRoot?.querySelector('[name="account-name"]')`)
+  await evaluate(`globalThis.accountPage = shell.shadowRoot.querySelector('identity-view').shadowRoot.querySelector('identity-accounts');
+    accountPage.shadowRoot.querySelector('[name="account-name"]').value = 'Savings';
+    accountPage.shadowRoot.querySelector('form').requestSubmit(); true`)
+  await waitFor(`!accountPage.adding && (accountPage.message || accountPage.error)`)
+  assert.equal(await evaluate('accountPage.error'), '')
+  assert.equal(await evaluate('shell.wallet.accounts.length'), 2)
+  assert.equal(await evaluate(`JSON.parse(accountData.get('accounts'))[1][0]`), 'Savings')
+  assert.equal(await evaluate('nodeStarts'), 1)
+  await evaluate(`globalThis.accountMenu = shell.shadowRoot.querySelector('account-select');
+    accountMenu.shadowRoot.querySelector('.trigger').click(); true`)
+  await waitFor(`accountMenu.shadowRoot.querySelectorAll('.account .option').length === 2`)
+  await evaluate(`accountMenu.shadowRoot.querySelectorAll('.account .option')[1].click(); true`)
+  await waitFor(`shell.wallet.selectedAccountIndex === 1 && accountData.get('selectedAccountIndex') === '1'`)
+  assert.equal(await evaluate(`shell.wallet.selectedAccount === shell.wallet.accounts[1][1]`), true)
+  assert.equal(await evaluate(`(await identityController.signer(shell.wallet.selectedAccount)) !== undefined`), true)
+  assert.equal(await evaluate('nodeStarts'), 1)
+  assert.deepEqual(errors, [])
+})
+
 test('identity refresh covers every subview, account copying, export and reduced motion', {
   skip: !runShellUiTests, timeout: 30000
 }, async t => {
