@@ -83,6 +83,7 @@ test('bundled genesis contract addresses and constructor links match canonical h
   assert.equal(messages.contractFactory.decoded.constructorParameters[0], addresses.nativeToken)
   assert.equal(messages.validators.decoded.constructorParameters[0], addresses.nativeToken)
   assert.deepEqual(messages.nameService.decoded.constructorParameters.slice(0, 3), [addresses.contractFactory, addresses.nativeToken, addresses.validators])
+  if (messages.dexFactory) assert.deepEqual(messages.dexFactory.decoded.constructorParameters, [])
   assert.deepEqual(await migrateGenesisHashes(addresses, bytecodes), { addresses, bytecodes })
 })
 
@@ -109,4 +110,29 @@ test('public artifact migration preserves owner, contract code and native alloca
   assert.deepEqual(await migrateGenesisHashes(result.addresses, result.bytecodes), result)
   await assert.rejects(migrateGenesisHashes({ ...addresses, extra: 'unexpected' }, bytecodes), /exactly the four/)
   await assert.rejects(migrateGenesisHashes({ ...addresses, validators: addresses.nativeToken }, bytecodes), /unique/)
+})
+
+test('migration supports an optional DEX factory and rejects mismatched artifacts', async () => {
+  const addresses = { nativeToken: 'old-token', contractFactory: 'old-factory', validators: 'old-validators', nameService: 'old-names', dexFactory: 'old-dex' }
+  const params = {
+    nativeToken: ['1000000', '50000', [{ address: 'original-owner', amount: '50000' }]],
+    contractFactory: [addresses.nativeToken, '1000'],
+    validators: [addresses.nativeToken],
+    nameService: [addresses.contractFactory, addresses.nativeToken, addresses.validators, '1000'],
+    dexFactory: [addresses.nativeToken, addresses.contractFactory]
+  }
+  const contract = new TextEncoder().encode('return class NativeContract {}')
+  const bytecodes = Object.fromEntries(Object.keys(addresses).map(name => [name,
+    new ContractMessage({ creator: 'original-owner', contract, constructorParameters: params[name] }).toString()]))
+  const result = await migrateGenesisHashes(addresses, bytecodes)
+  const dex = new ContractMessage(Uint8Array.from(result.bytecodes.dexFactory.split(',').map(Number)))
+  assert.deepEqual(dex.decoded.constructorParameters, [result.addresses.nativeToken, result.addresses.contractFactory])
+  assert.equal(await dex.hash(), result.addresses.dexFactory)
+  assert.equal(dex.decoded.creator, 'original-owner')
+  assert.deepEqual(dex.decoded.contract, contract)
+  assert.deepEqual(await migrateGenesisHashes(result.addresses, result.bytecodes), result)
+  const { dexFactory: _, ...withoutDex } = bytecodes
+  await assert.rejects(migrateGenesisHashes(addresses, withoutDex), /optional matching dexFactory/)
+  const { dexFactory: __, ...withoutDexAddress } = addresses
+  await assert.rejects(migrateGenesisHashes(withoutDexAddress, bytecodes), /optional matching dexFactory/)
 })

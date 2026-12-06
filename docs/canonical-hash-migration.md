@@ -8,7 +8,8 @@ The digest algorithm is unchanged; content-address strings change.
 ## Repository artifacts
 
 `scripts/migrate-genesis-hashes.js` re-addresses the four existing public native
-contract messages in dependency order, updating constructor links between them.
+contract messages and, when present in both artifacts, the DEX factory in dependency order,
+updating constructor links between them.
 It preserves the owner, allocations, supply parameters, contract source and fees.
 It is not `create-genesis`: it never opens a wallet, creates an identity, reads
 credentials, resets stores, starts a node or changes a live deployment.
