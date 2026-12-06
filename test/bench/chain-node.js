@@ -106,7 +106,7 @@ for (const name of ['chain', 'state', 'accounts', 'wallet', 'account', 'contract
   if (store && resolve(store.db?.root || '') !== dataRoot) throw new Error(`Store escaped benchmark root: ${name}`)
 }
 const { default: Chain } = await load('@leofcoin/chain', './chain')
-const required = [addresses.contractFactory, addresses.nativeToken, addresses.nameService, addresses.validators]
+const required = Object.values(addresses)
 const identity = await createChainIdentity(network, addresses)
 const recipientWallet = new MultiWallet(network)
 await recipientWallet.fromPrivateKey(Uint8Array.from({ length: 32 }, (_, index) => 200 - index), undefined, network)

@@ -1,6 +1,6 @@
 {
   "name": "@leofcoin/mnemonic",
-  "version": "1.0.38",
+  "version": "1.0.39",
   "description": "bip39 mnemonic",
   "private": false,
   "exports": {
@@ -19,8 +19,8 @@
   "license": "MIT",
   "devDependencies": {
     "@rollup/plugin-typescript": "^12.3.1",
-    "rollup": "^4.68.3",
-    "tape": "^5.10.3",
+    "rollup": "^4.70.0",
+    "tape": "^5.11.0",
     "tslib": "^2.9.1"
   },
   "dependencies": {

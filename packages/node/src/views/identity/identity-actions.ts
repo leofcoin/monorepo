@@ -42,6 +42,7 @@ export class IdentityActions extends LitElement {
       <section class="card">
         <div class="section-title"><span class="avatar" aria-hidden="true">↓</span><h2>Encrypted wallet backup</h2><span class="badge">Password protected</span></div>
         <p class="muted">Choose a password to encrypt your backup, then save it from the export screen. Keep both the backup and its password safe.</p>
+        <p class="muted">The backup contains the wallet keys, not account names or the number of accounts. After importing it, add accounts again in the same order to restore their addresses.</p>
         <div class="actions"><button @click=${this.#export} ?disabled=${this.exporting} aria-busy=${this.exporting}>
           ${this.exporting ? 'Preparing backup...' : 'Export encrypted backup'}<span aria-hidden="true">↗</span>
         </button></div>

@@ -1,6 +1,6 @@
 {
   "name": "@leofcoin/addresses",
-  "version": "1.1.2",
+  "version": "1.1.3",
   "description": "",
   "exports": {
     ".": {
@@ -26,8 +26,8 @@
   "author": "",
   "license": "MIT",
   "devDependencies": {
-    "@rollup/plugin-json": "^6.1.0",
-    "rollup": "^4.68.3"
+    "@rollup/plugin-json": "^6.2.0",
+    "rollup": "^4.70.0"
   },
   "repository": {
     "type": "git",

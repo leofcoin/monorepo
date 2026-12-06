@@ -1,5 +1,6 @@
 import { LitElement, html, css } from 'lit'
 import { customElement, property, state } from 'lit/decorators.js'
+import type { WalletAccount } from '../controllers/identity.js'
 import * as qrcode from 'qrcode'
 import {
   addChatFriend,
@@ -91,6 +92,7 @@ interface ChatTransportEvent {
 declare global {
   var identityController: {
     signer(address: string): Promise<{ sign(hash: Uint8Array): Promise<Uint8Array> }>
+    addAccount(name: string): Promise<WalletAccount[]>
   }
   var peernet: {
     id?: string
@@ -100,6 +102,7 @@ declare global {
   var pubsub: {
     subscribe(topic: string, handler: () => void): void
     unsubscribe(topic: string, handler: () => void): void
+    publish(topic: string, value: unknown): void
   }
 }
 

@@ -203,7 +203,7 @@ test('Spaces UI joins, manages moderator channels, keeps histories separate and 
   assert.match(link, /#!\/chat\?invite=/)
   assert.equal(await fixture.evaluate(`chat.shadowRoot.querySelector('img.invite-qr').src.startsWith('data:image/png')`), true)
   await member.evaluate(`chat.applyRouteParameters({invite:${JSON.stringify(new URLSearchParams(new URL(link).hash.split('?')[1]).get('invite'))}});true`)
-  await member.evaluate(`await new Promise(resolve=>{const timer=setInterval(()=>{if(chat.invitePreview){clearInterval(timer);resolve()}},10)});true`)
+  await memberWait('chat.invitePreview')
   assert.equal(await member.evaluate(`chat.spaces.length`), 0, 'a valid link only opens a preview')
   assert.equal(await member.evaluate(`chat.shadowRoot.querySelector('dialog').textContent.includes('Community Space')`), true)
   await member.evaluate(`[...chat.shadowRoot.querySelectorAll('dialog button')].find(button=>button.textContent.trim()==='Request to join').click();true`)
@@ -442,6 +442,10 @@ async function createShellFixture(t) {
   const chrome = spawn(process.env.CHROME_BIN, [
     '--headless=new', '--no-first-run', '--no-default-browser-check',
     '--disable-background-networking', '--remote-debugging-port=0',
+    // Both tabs in the Spaces fixture exchange and poll messages. Keep hidden
+    // test tabs scheduled on CI, just like the foreground tab.
+    '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
+    '--disable-backgrounding-occluded-windows',
     // Only the disposable CI fixture opts out of the Linux runner sandbox.
     ...(process.env.SHELL_UI_CHROME_NO_SANDBOX === '1' ? ['--no-sandbox'] : []),
     `--user-data-dir=${profile}`, 'about:blank'
@@ -501,6 +505,7 @@ async function createShellFixture(t) {
     throw new Error(`Timed out: ${expression}`)
   }
   const resize = async (width, height = 900) => {
+    await call('Page.bringToFront')
     await call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
     await evaluate('await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); true')
   }
@@ -1138,10 +1143,12 @@ test('DEX tab discovers pools, quotes without signing and confirms approval befo
   assert.equal(await evaluate(`dexView.shadowRoot.querySelector('select').textContent.includes('LFC / tUSD')`), true)
   assert.equal(await evaluate('dexSignatures'), 0)
   await evaluate(`const input = dexView.shadowRoot.querySelector('[aria-label="Swap input amount"]');
-    input.value = '1'; input.dispatchEvent(new Event('input')); await dexView.updateComplete;
-    [...dexView.shadowRoot.querySelectorAll('button')].find(button => button.textContent.trim() === 'Review swap').click(); true`)
+    input.value = '1'; input.dispatchEvent(new Event('input')); true`)
   await waitFor(`dexView.quote && dexView.shadowRoot.textContent.includes('1.99 tUSD')`)
   assert.equal(await evaluate('dexSignatures'), 0, 'quotes never request a private signer')
+  await evaluate(`dexView.shadowRoot.querySelector('.swap-action').click(); await dexView.updateComplete; true`)
+  assert.equal(await evaluate(`dexView.shadowRoot.querySelector('.review').textContent.includes('Minimum received')`), true)
+  assert.equal(await evaluate('dexSignatures'), 0)
   await evaluate(`[...dexView.shadowRoot.querySelectorAll('button')].find(button => button.textContent.trim() === 'Confirm swap').click(); true`)
   await waitFor(`dexSent.length === 2 && dexView.message.includes('Swap confirmed')`)
   assert.deepEqual(await evaluate(`dexSent.map(transaction => transaction.method)`), ['approve', 'swapExactTokensForTokens'])
@@ -1293,6 +1300,48 @@ test('faucet has its own testnet-only route and never mounts on mainnet', {
     mainnetFaucet.wallet = shell.wallet; document.body.append(mainnetFaucet); await mainnetFaucet.updateComplete`)
   assert.equal(await evaluate(`mainnetFaucet.shadowRoot.querySelector('testnet-faucet') === null`), true)
   assert.equal(await evaluate(`faucetReads === readsBeforeMainnet`), true)
+  assert.deepEqual(errors, [])
+})
+
+test('adds and selects a second wallet account without restarting the node', {
+  skip: !runShellUiTests, timeout: 30000
+}, async t => {
+  const { default: generateAccount } = await import('@leofcoin/generate-account')
+  const password = 'isolated-multiple-accounts-test'
+  const wallet = await generateAccount(password, 'leofcoin:peach')
+  const { evaluate, waitFor, errors } = await createShellFixture(t)
+  await evaluate(`globalThis.accountData = new Map(Object.entries({
+      identity: JSON.stringify(${JSON.stringify(wallet.identity)}), accounts: JSON.stringify(${JSON.stringify(wallet.accounts)}),
+      selectedAccount: ${JSON.stringify(wallet.accounts[0][1])}, selectedAccountIndex: '0'
+    }));
+    globalThis.walletStore = { has: async key => accountData.has(key),
+      get: async key => new TextEncoder().encode(accountData.get(key)),
+      put: async (key, value) => accountData.set(key, value) };
+    globalThis.accountLogin = document.createElement('login-screen'); document.body.append(accountLogin);
+    globalThis.nodeStarts = 0; accountLogin.loadChain = async () => { nodeStarts++ };
+    void accountLogin.requestLogin(true); true`)
+  await waitFor(`accountLogin.shown && accountLogin.shadowRoot.querySelector('[data-route-action="login"]')`)
+  await evaluate(`accountLogin.shadowRoot.querySelector('.wallet-password').value = ${JSON.stringify(password)};
+    accountLogin.shadowRoot.querySelector('[data-route-action="login"]').click(); true`)
+  await waitFor(`!accountLogin.busy && !accountLogin.shown && nodeStarts === 1`)
+  await evaluate(`location.hash = '#!/identity/accounts'; true`)
+  await waitFor(`shell.shadowRoot.querySelector('identity-view')?.shadowRoot?.querySelector('identity-accounts')?.shadowRoot?.querySelector('[name="account-name"]')`)
+  await evaluate(`globalThis.accountPage = shell.shadowRoot.querySelector('identity-view').shadowRoot.querySelector('identity-accounts');
+    accountPage.shadowRoot.querySelector('[name="account-name"]').value = 'Savings';
+    accountPage.shadowRoot.querySelector('form').requestSubmit(); true`)
+  await waitFor(`!accountPage.adding && (accountPage.message || accountPage.error)`)
+  assert.equal(await evaluate('accountPage.error'), '')
+  assert.equal(await evaluate('shell.wallet.accounts.length'), 2)
+  assert.equal(await evaluate(`JSON.parse(accountData.get('accounts'))[1][0]`), 'Savings')
+  assert.equal(await evaluate('nodeStarts'), 1)
+  await evaluate(`globalThis.accountMenu = shell.shadowRoot.querySelector('account-select');
+    accountMenu.shadowRoot.querySelector('.trigger').click(); true`)
+  await waitFor(`accountMenu.shadowRoot.querySelectorAll('.account .option').length === 2`)
+  await evaluate(`accountMenu.shadowRoot.querySelectorAll('.account .option')[1].click(); true`)
+  await waitFor(`shell.wallet.selectedAccountIndex === 1 && accountData.get('selectedAccountIndex') === '1'`)
+  assert.equal(await evaluate(`shell.wallet.selectedAccount === shell.wallet.accounts[1][1]`), true)
+  assert.equal(await evaluate(`(await identityController.signer(shell.wallet.selectedAccount)) !== undefined`), true)
+  assert.equal(await evaluate('nodeStarts'), 1)
   assert.deepEqual(errors, [])
 })
 

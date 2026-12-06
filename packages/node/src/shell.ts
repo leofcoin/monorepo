@@ -169,6 +169,7 @@ class AppShell extends LiteElement {
       this.#applyViewData('chat')
       this.#applyViewData('faucet')
       this.#applyViewData('address-book')
+      this.#applyViewData('dex')
       if (this.wallet && this.#lockedRoute) {
         this.#lockedRoute = false
         void this.rendered.then(() => globalThis.dispatchEvent(new HashChangeEvent('hashchange')))
@@ -345,6 +346,17 @@ class AppShell extends LiteElement {
       this.wallet = previous
       this.nodeStartError = `Could not switch account: ${error instanceof Error ? error.message : String(error)}`
     }
+  }
+
+  async addWalletAccount(name: string) {
+    if (!this.wallet || !globalThis.identityController) throw new Error('Unlock your wallet before adding an account.')
+    const accounts = await globalThis.identityController.addAccount(name)
+    this.wallet = { ...this.wallet, accounts }
+    globalThis.pubsub?.publish('identity-change', {
+      accounts,
+      selectedAccount: this.wallet.selectedAccount,
+      selectedAccountIndex: this.wallet.selectedAccountIndex
+    })
   }
 
   async #refreshChainIdentity() {
