@@ -3,8 +3,10 @@ import test from 'node:test'
 import ts from 'typescript'
 import Peernet from '@leofcoin/peernet/browser'
 import BrowserNode from '../../exports/browser/node-browser.js'
+import { disablePqPeerTransport } from '../../exports/browser/star-namespace.js'
 import { methods } from '../helpers/canonical-state-harness.js'
 import { reserveNode } from '../../src/pq-runtime.ts'
+import { PQ_NETWORK } from '@leofcoin/lib/pq'
 
 test('browser node construction returns its asynchronous initialization result', async t => {
   const original = BrowserNode.prototype._init
@@ -57,13 +59,13 @@ test('browser node selects workspace storage before Peernet creates stores', asy
   const noop = () => {}
   const Node = new Function(
     'Storage', 'Peernet', 'Identity', 'chainDiscoveryOptions', 'browserRoutingId', 'chainPeernetOptions',
-    'assertDiscoveryNamespace', 'installBinaryPeerProtocol', 'guardPeerMessages', 'guardProviderDiscovery',
-    'nodeConfig', 'startRecoveryTransport', 'pubsub', 'reserveNode', `${script}; return Node`
+    'assertDiscoveryNamespace', 'disablePqPeerTransport', 'installBinaryPeerProtocol', 'guardPeerMessages', 'guardProviderDiscovery',
+    'nodeConfig', 'startRecoveryTransport', 'pubsub', 'reserveNode', 'PQ_NETWORK', `${script}; return Node`
   )(
     Storage, Peer, class Identity {}, async config => config, async () => 'routing-id', config => config,
-    noop, noop, noop, noop, async () => {
+    noop, disablePqPeerTransport, noop, noop, noop, async () => {
       await Peernet.prototype.addStore.call(globalThis.peernet, 'contract', 'lfc', 'root', false)
-    }, noop, globalThis.pubsub, reserveNode
+    }, noop, globalThis.pubsub, reserveNode, PQ_NETWORK
   )
 
   await new Node()._init({ network: 'leofcoin:peach' }, 'fixture')

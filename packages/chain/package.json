@@ -28,6 +28,10 @@
       "import": "./exports/beacon-wire.js",
       "types": "./types/beacon-wire.d.ts"
     },
+    "./consensus/beacon-certificate": {
+      "import": "./exports/beacon-certificate.js",
+      "types": "./types/beacon-certificate.d.ts"
+    },
     "./consensus/beacon-envelope": {
       "import": "./exports/beacon-envelope.js",
       "types": "./types/beacon-envelope.d.ts"

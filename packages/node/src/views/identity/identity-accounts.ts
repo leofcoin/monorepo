@@ -2,6 +2,7 @@ import { LitElement, html } from 'lit'
 import { customElement, property, state } from 'lit/decorators.js'
 import { viewHeader, viewIllustration, viewPolish, type IdentityAccount } from '../view-polish.js'
 import { errorMessage } from '../../controllers/transfer.js'
+import { formatShareableAddress } from '@leofcoin/lib/pq'
 
 @customElement('identity-accounts')
 export class IdentityAccounts extends LitElement {
@@ -17,7 +18,7 @@ export class IdentityAccounts extends LitElement {
     this.error = ''
     this.message = ''
     try {
-      await navigator.clipboard.writeText(address)
+      await navigator.clipboard.writeText(formatShareableAddress(address))
       this.message = 'Address copied.'
     } catch (error) {
       this.error = `Could not copy address: ${errorMessage(error)}`
@@ -46,7 +47,7 @@ export class IdentityAccounts extends LitElement {
   }
 
   #address(label: string, address: string, name: string) {
-    return html`<div class="address-row"><div><span class="muted">${label}</span><code>${address}</code></div>
+    return html`<div class="address-row"><div><span class="muted">${label}</span><code>${formatShareableAddress(address)}</code></div>
       <button class="secondary" aria-label=${`Copy ${label.toLowerCase()} for ${name}`} @click=${() => this.#copy(address)}>Copy address</button></div>`
   }
 

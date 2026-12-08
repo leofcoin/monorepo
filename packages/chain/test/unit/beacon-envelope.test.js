@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { PQ_NETWORK } from '@leofcoin/lib/pq'
 
 import {
   createBeaconEncryptionKey,
@@ -13,6 +14,19 @@ const privateKey = (value) => () => {
   return bytes
 }
 const nonce = () => new Uint8Array(12).fill(7)
+
+test('PQ network refuses classical DKG share encryption and decryption', async () => {
+  const recipient = createBeaconEncryptionKey(privateKey(3))
+  const envelope = await encryptBeaconShare(42n, recipient.publicKey, 'leofcoin', 1n,
+    'validator-a', 'validator-b', privateKey(5), nonce)
+  let generated = false
+  await assert.rejects(encryptBeaconShare(42n, recipient.publicKey, PQ_NETWORK, 1n,
+    'validator-a', 'validator-b', () => { generated = true; return privateKey(5)() }, nonce),
+  /classical beacon share transport/)
+  assert.equal(generated, false)
+  await assert.rejects(decryptBeaconShare(envelope, recipient.privateKey, PQ_NETWORK, 1n,
+    'validator-a', 'validator-b'), /classical beacon share transport/)
+})
 
 test('encrypts a DKG share only for its epoch-bound recipient', async () => {
   const recipient = createBeaconEncryptionKey(privateKey(3))

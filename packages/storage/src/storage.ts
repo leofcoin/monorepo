@@ -1,7 +1,7 @@
 import type BrowserStore from './browser-store.js'
 import Path from './path.js'
 import type Store from './store.js'
-import { isBrowser, isNotFoundError } from './utils.js'
+import { assertBrowserNamespace, isBrowser, isNotFoundError } from './utils.js'
 import KeyValue from './value.js'
 
 type KeyInput = string | Uint8Array | Path
@@ -16,6 +16,7 @@ export type DefaultOptions = {
   inWorker: boolean
   version: number
   homedir: boolean
+  browserNamespace?: string
 }
 
 const defaultOptions: DefaultOptions = {
@@ -30,21 +31,28 @@ export default class LeofcoinStorage {
   version: number
   inWorker: boolean
   homedir: boolean
+  browserNamespace?: string
   db!: Store | BrowserStore
 
   constructor(name = 'storage', root = '.leofcoin', options: Partial<DefaultOptions> = {}) {
-    const { version, inWorker, homedir } = { ...defaultOptions, ...options }
+    const { version, inWorker, homedir, browserNamespace } = { ...defaultOptions, ...options }
     this.name = name
     this.root = root
     this.version = version || 1
     this.inWorker = inWorker
     this.homedir = homedir
+    this.browserNamespace = browserNamespace === undefined ? undefined : assertBrowserNamespace(browserNamespace)
   }
 
   async init() {
+    if (this.browserNamespace !== undefined && !isBrowser)
+      throw new Error('Browser namespaces are unavailable in Node.js')
     const importee = await import(isBrowser ? './browser-store.js' : './store.js')
     this.db = new importee.default()
-    await this.db.init(this.name, this.root, this.version, this.inWorker, this.homedir)
+    if (this.browserNamespace !== undefined)
+      await (this.db as BrowserStore).init(this.name, this.root, this.version, this.inWorker, this.homedir, this.browserNamespace)
+    else
+      await this.db.init(this.name, this.root, this.version, this.inWorker, this.homedir)
   }
 
   get atomicBatchWrites(): boolean {

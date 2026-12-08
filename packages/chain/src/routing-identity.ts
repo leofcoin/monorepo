@@ -1,4 +1,6 @@
 import type { NodeOptions } from './constants.js'
+import { assertChainId } from '@leofcoin/lib/chain-identity'
+import { PQ_NETWORK } from '@leofcoin/lib/pq'
 
 /** Transport identity only: never derive accounts, keys or voting power from it. */
 export function newRoutingId(crypto = globalThis.crypto): string {
@@ -20,5 +22,7 @@ export function nodeDataRoot(config: { root?: string; network?: string; storeNam
 }
 
 export function routingScope(config: NodeOptions): string {
+  if (config.network === PQ_NETWORK)
+    return JSON.stringify([config.network, assertChainId(config.chainId), nodeDataRoot(config)])
   return `${config.network || 'leofcoin:peach'}:${nodeDataRoot(config)}`
 }

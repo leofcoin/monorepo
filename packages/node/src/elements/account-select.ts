@@ -3,6 +3,7 @@ import { map } from 'lit/directives/map.js'
 import './address-amount.js'
 import '@vandeurenglenn/lite-elements/icon.js'
 import { SUPPORTED_NETWORKS } from '../network-selection.js'
+import { formatShareableAddress } from '@leofcoin/lib/pq'
 
 type Account = [name: string, externalAddress: string, internalAddress?: string]
 type Network = { key: string; label: string }
@@ -80,7 +81,7 @@ export class AccountSelect extends LiteElement {
   async #copy(event: Event, address: string) {
     event.stopPropagation()
     try {
-      await navigator.clipboard.writeText(address)
+      await navigator.clipboard.writeText(formatShareableAddress(address))
       this.copied = address
       clearTimeout(this.#copyTimer)
       this.#copyTimer = setTimeout(() => (this.copied = ''), 1600)

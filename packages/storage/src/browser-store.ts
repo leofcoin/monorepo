@@ -1,6 +1,6 @@
 import KeyPath from './path.js'
 import KeyValue from './value.js'
-import { isNotFoundError } from './utils.js'
+import { assertBrowserNamespace, isNotFoundError } from './utils.js'
 import { createDebugger } from '@vandeurenglenn/debug'
 import type { StorageBatchOperation } from './storage.js'
 
@@ -20,6 +20,27 @@ const supportsSyncAccess = (file: FileSystemFileHandle): file is FileSystemFileH
 
 const debug = createDebugger('leofcoin/storage')
 const opfsRoot = await navigator.storage.getDirectory()
+const namespaceDirectory = '__leofcoin_browser_namespaces_v1__'
+const namespaceMarker = '__leofcoin_namespace_marker_v1__'
+
+async function browserNamespaceRoot(namespace: string): Promise<FileSystemDirectoryHandle> {
+  let directory: FileSystemDirectoryHandle
+  try {
+    directory = await opfsRoot.getDirectoryHandle(namespaceDirectory)
+    try { await directory.getDirectoryHandle(namespaceMarker) }
+    catch (error) {
+      if (isNotFoundError(error)) throw new Error('Browser namespace directory is not initialized; refusing to reuse existing data')
+      throw error
+    }
+  } catch (error) {
+    if (!isNotFoundError(error)) throw error
+    directory = await opfsRoot.getDirectoryHandle(namespaceDirectory, { create: true })
+    for await (const _ of directory.keys())
+      throw new Error('Browser namespace directory already contains data')
+    await directory.getDirectoryHandle(namespaceMarker, { create: true })
+  }
+  return directory.getDirectoryHandle(namespace, { create: true })
+}
 
 export default class BrowserStore {
   db!: FileSystemDirectoryHandle
@@ -32,12 +53,15 @@ export default class BrowserStore {
   #queue: { mode: 'read' | 'write'; run: () => Promise<void> }[] = []
   #syncReadTails = new Map<string, Promise<void>>()
 
-  async init(name = 'storage', root = '.leofcoin', version = 1, inWorker = false, homedir = true) {
+  async init(name = 'storage', root = '.leofcoin', version = 1, inWorker = false, homedir = true, browserNamespace?: string) {
+    const namespace = browserNamespace === undefined ? undefined : assertBrowserNamespace(browserNamespace)
+    if (namespace === undefined && name === namespaceDirectory)
+      throw new Error('Browser store name is reserved for namespaces')
     this.version = version
     this.name = name
-    this.root = opfsRoot
+    this.root = namespace === undefined ? opfsRoot : await browserNamespaceRoot(namespace)
     this.inWorker = inWorker
-    this.db = await opfsRoot.getDirectoryHandle(this.name, { create: true })
+    this.db = await this.root.getDirectoryHandle(this.name, { create: true })
   }
 
   toKeyPath(key: KeyInput) {

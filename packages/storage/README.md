@@ -22,6 +22,35 @@ the store; the root argument does not relocate browser data.
 The storage API passes encoded bytes to its backend, including when browser
 bundles load the API and OPFS backend as separate modules.
 
+### Browser namespaces
+
+Browser callers can opt in to a chain-specific OPFS namespace:
+
+```js
+const store = new Storage('block', '.leofcoin', {
+  browserNamespace: 'pq-' + '<64 lowercase hexadecimal characters>'
+})
+await store.init()
+```
+
+`browserNamespace` must match `^pq-[0-9a-f]{64}$`. For a validated chain ID
+`lfc:<64 lowercase hex characters>`, the caller supplies `pq-` followed by
+its hex suffix. The browser root argument remains ignored. Stores are located
+under `__leofcoin_browser_namespaces_v1__/<browserNamespace>/<store name>`;
+different namespaces and store names do not share records. `clear()` removes
+only the selected store's records. An existing unmarked namespace directory is
+never reused. The top-level directory name is reserved and cannot be opened
+as an unscoped store. A concurrent first initialization may fail closed while
+the namespace directory is being established; the caller can retry.
+
+The option is browser-only: native `Storage.init()` rejects it. For direct
+`BrowserStore` use, the namespace is the sixth `init(name, root, version,
+inWorker, homedir, browserNamespace)` argument. Every worker and store must be
+given the option explicitly; it is not inherited across realms. Namespaces are
+not an access-control boundary against same-origin code, and do not provide
+cross-instance locking or safe reset coordination. Callers must acquire the
+appropriate locks before starting or clearing a chain.
+
 The main export and `@leofcoin/storage/store` remain available.
 `@leofcoin/storage/browser-store` exposes the OPFS backend; the legacy
 `@leofcoin/storage/brower-store` spelling aliases it.

@@ -56,6 +56,7 @@ test('one main tab owns the runtime; followers sync, read and forward only signe
   assert.deepEqual(follow.status.syncProgress, { startIndex: 1, localIndex: 10, targetIndex: 12 })
   const global = {}, adapter = createBrowserNodeFollower(follow, { global, account: () => 'account' })
   adapter.install()
+  assert.equal(global.peernet.ledgerNetwork, f.network)
   assert.equal(global.peernet.id, 'account-routing-id')
   assert.equal(global.peernet.peerId, 'wallet-peer')
   assert.equal(global.peernet.selectedAccount, 'account')

@@ -1,6 +1,6 @@
 import { decrypt } from '@leofcoin/identity-utils'
 import base58 from '@vandeurenglenn/base58'
-import { PqWallet, PQ_ADDRESS_PREFIX, PQ_NETWORK, PQ_PUBLIC_KEY_BYTES, PQ_SCHEME } from '@leofcoin/multi-wallet'
+import { PqWallet, PQ_ADDRESS_PREFIX, PQ_NETWORK, PQ_PUBLIC_KEY_BYTES, PQ_SCHEME } from '@leofcoin/pq-wallet'
 import MultiWallet from '@leofcoin/multi-wallet-legacy'
 import * as qrcode from 'qrcode'
 import QrScanner from 'qr-scanner'
@@ -91,10 +91,24 @@ export type WalletAccount = [name: string, external: string, internal: string]
 export default class IdentityController {
   #walletInput
   #wallet
+  #walletRevision = 0
 
   constructor(network, walletInput) {
     this.network = network
     this.#walletInput = walletInput
+  }
+
+  #replaceWallet(wallet: PqWallet | InstanceType<typeof MultiWallet> | undefined) {
+    if (this.#wallet instanceof PqWallet && this.#wallet !== wallet) this.#wallet.destroy()
+    this.#wallet = wallet
+  }
+
+  #installWallet(wallet: PqWallet | InstanceType<typeof MultiWallet>, revision: number) {
+    if (revision !== this.#walletRevision) {
+      if (wallet instanceof PqWallet) wallet.destroy()
+      throw new Error('Wallet changed while the operation was in progress.')
+    }
+    this.#replaceWallet(wallet)
   }
 
   /**
@@ -103,15 +117,18 @@ export default class IdentityController {
    * @param {Number | Boolean} keepUnlocked
    */
   async unlock(password: string, keepUnlocked = false) {
+    const revision = ++this.#walletRevision
     try {
       if (this.#walletInput?.identity?.format === PQ_PROFILE_FORMAT) {
         const profile = parsePqWalletProfile(this.#walletInput.identity)
-        this.#wallet = await restorePqWallet(profile, password)
+        const wallet = await restorePqWallet(profile, password)
+        this.#installWallet(wallet, revision)
         return
       }
       const decrypted = await decrypt(password, base58.decode(this.#walletInput.identity.multiWIF))
-      this.#wallet = new MultiWallet(this.network)
-      await this.#wallet.fromMultiWif(decrypted)
+      const wallet = new MultiWallet(this.network)
+      await wallet.fromMultiWif(decrypted)
+      this.#installWallet(wallet, revision)
       // if (keepUnlocked) {
       //   setTimeout(() => {
       //     this.#wallet = undefined
@@ -120,7 +137,9 @@ export default class IdentityController {
 
       // }
     } catch (error) {
-      this.#wallet = undefined
+      if (revision !== this.#walletRevision)
+        throw new Error('Wallet changed while unlocking. Retry.', { cause: error })
+      this.#replaceWallet(undefined)
       throw new Error('Could not unlock the wallet. Check your password.', { cause: error })
     }
   }
@@ -134,7 +153,13 @@ export default class IdentityController {
     if (this.#wallet instanceof PqWallet) {
       if (address !== this.#wallet.selectedAccount)
         throw new Error('Selected account does not belong to the unlocked wallet.')
-      return { sign: (hash) => this.#wallet.sign(hash.subarray(0, 32)) }
+      const wallet = this.#wallet
+      const revision = this.#walletRevision
+      return { sign: async (hash: Uint8Array) => {
+        if (this.#walletRevision !== revision || this.#wallet !== wallet || wallet.selectedAccount !== address)
+          throw new Error('Wallet changed; select the account again before signing.')
+        return wallet.sign(hash)
+      } }
     }
     const accounts = await this.accounts()
     for (const offset of [1, 0]) {
@@ -214,16 +239,18 @@ export default class IdentityController {
   async import(password, encrypted) {
     if (typeof encrypted === 'string' && encrypted.trimStart().startsWith('{'))
       return this.importProfile(password, encrypted)
+    const revision = ++this.#walletRevision
     const wallet = new MultiWallet(this.network)
     await wallet.import(password, encrypted)
-    this.#wallet = wallet
-    return this.#wallet
+    this.#installWallet(wallet, revision)
+    return wallet
   }
 
   async importProfile(password, value) {
+    const revision = ++this.#walletRevision
     const profile = parsePqWalletProfile(value)
     const wallet = await restorePqWallet(profile, password)
-    this.#wallet = wallet
+    this.#installWallet(wallet, revision)
     this.#walletInput = { identity: profile }
     return wallet
   }

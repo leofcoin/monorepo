@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import generateAccount from '@leofcoin/generate-account'
 import Identity from '@leofcoin/peernet/identity'
-import { bindWalletToNode } from '../src/controllers/wallet-bootstrap.js'
+import { assertPqWalletSelection, bindWalletToNode } from '../src/controllers/wallet-bootstrap.js'
 
 const store = () => {
   const values = new Map()
@@ -12,6 +12,19 @@ const store = () => {
     get: async (key) => values.get(key)
   }
 }
+test('PQ login rejects account selection that differs from its wallet profile', () => {
+  const wallet = { identity: { format: 'leofcoin:pq-wallet-profile', address: 'pq-account' },
+    accounts: [['PQ account', 'pq-account', 'pq-account']], selectedAccount: 'pq-account', selectedAccountIndex: 0 }
+  assert.doesNotThrow(() => assertPqWalletSelection(wallet))
+  for (const changed of [
+    { selectedAccount: 'another' }, { selectedAccountIndex: 1 }, { selectedAccountIndex: NaN },
+    { accounts: [['PQ account', 'another', 'pq-account']] },
+    { accounts: [['PQ account', 'pq-account', 'another']] },
+    { accounts: [...wallet.accounts, wallet.accounts[0]] }, { accounts: [] }
+  ]) assert.throws(() => assertPqWalletSelection({ ...wallet, ...changed }), /does not match/)
+  assert.doesNotThrow(() => assertPqWalletSelection({ identity: { format: 'classical' } }))
+})
+
 test('the actual Peernet identity loader preserves the browser-generated wallet on first startup', async () => {
   const password = 'local-bootstrap-test-only'
   const wallet = await generateAccount(password, 'leofcoin:peach')

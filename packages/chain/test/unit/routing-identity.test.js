@@ -79,6 +79,17 @@ test('browser document restart reuses persisted routing ID after the previous do
   assert.equal(await reopened(config), id)
 })
 
+test('browser PQ routing IDs are scoped to the full chain ID', async () => {
+  const storage = memory(), locks = lockManager()
+  const first = createBrowserRoutingIdentity({ storage, locks })
+  const chainA = { network: 'leofcoin:pq', chainId: `lfc:${'a'.repeat(64)}` }
+  const chainB = { ...chainA, chainId: `lfc:${'b'.repeat(64)}` }
+  const id = await first(chainA)
+  assert.notEqual(await first(chainB), id)
+  assert.equal(await createBrowserRoutingIdentity({ storage, locks })(chainA), id)
+  assert.throws(() => first({ network: 'leofcoin:pq' }), /Invalid chain ID/)
+})
+
 test('browser metadata and locking failures fail closed instead of falling back to the shared wallet ID', async () => {
   const storage = memory(), session = memory(), locks = lockManager()
   await assert.rejects(createBrowserRoutingIdentity({ storage, session, locks: null })(config), /Web Locks/)

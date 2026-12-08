@@ -1,3 +1,19 @@
+export function assertPqWalletSelection(wallet) {
+  if (wallet?.identity?.format !== 'leofcoin:pq-wallet-profile') return
+  const address = wallet.identity.address
+  if (typeof address !== 'string' || !Array.isArray(wallet.accounts) || wallet.accounts.length !== 1 ||
+    !Array.isArray(wallet.accounts[0]) || wallet.accounts[0].length !== 3 ||
+    wallet.accounts[0][1] !== address || wallet.accounts[0][2] !== address ||
+    wallet.selectedAccount !== address || wallet.selectedAccountIndex !== 0)
+    throw new Error('Saved PQ account selection does not match the wallet profile')
+}
+
+export function assertClassicalWalletStartup(wallet) {
+  if (wallet?.identity?.format === 'leofcoin:pq-wallet-profile' ||
+    (typeof wallet?.selectedAccount === 'string' && wallet.selectedAccount.startsWith('lfc-pq')))
+    throw new Error('PQ browser startup is unavailable: a reviewed genesis and an isolated, chain-scoped runtime are required.')
+}
+
 // account/public is Peernet's existing-identity marker. Write it last, after
 // the encrypted wallet and selected account are durable, to avoid generating
 // a different identity when the browser node starts for the first time.

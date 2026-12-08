@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import generateAccount from '@leofcoin/generate-account'
-import { PqWallet, PQ_NETWORK, PQ_SCHEME } from '@leofcoin/multi-wallet'
+import { PqWallet, PQ_NETWORK, PQ_SCHEME } from '@leofcoin/pq-wallet'
 import MultiWallet from '@leofcoin/multi-wallet-legacy'
 import base58 from '@vandeurenglenn/base58'
 import Identity from '@leofcoin/peernet/identity'
 import { createTransactionHash, signTransaction } from '@leofcoin/lib'
+import { PqIdentity, verifyPqDigest } from '@leofcoin/lib/pq'
 import IdentityController from '../src/controllers/identity.ts'
 
 const createStore = (entries = {}) => {
@@ -83,9 +84,30 @@ test('imports and unlocks a post-quantum wallet profile', async () => {
     /validated chain binding/
   )
 
-  const imported = await new IdentityController(PQ_NETWORK).import(password, JSON.stringify(profile))
+  const importedController = new IdentityController(PQ_NETWORK)
+  const imported = await importedController.import(password, JSON.stringify(profile))
   assert.equal(imported.id, profile.walletId)
   assert.equal(imported.selectedAccount, profile.address)
+  imported.bindChainId(`lfc:${'12'.repeat(32)}`)
+  const signer = await importedController.signer(profile.address)
+  const digest = new Uint8Array(32).fill(42)
+  assert.equal(await imported.verify(await signer.sign(digest), digest), true)
+  await assert.rejects(signer.sign(new Uint8Array(33)), /32-byte digest/)
+  const replacement = new PqWallet(8)
+  await replacement.generate()
+  const active = await importedController.importProfile(password, {
+    ...profile,
+    accountIndex: replacement.accountIndex,
+    walletId: replacement.id,
+    address: replacement.selectedAccount,
+    encryptedBackup: await replacement.export(password)
+  })
+  await assert.rejects(signer.sign(digest), /Wallet changed/)
+  assert.equal(imported.locked, true)
+  await assert.rejects(imported.sign(digest), /live private key/)
+  await assert.rejects(importedController.unlock('incorrect-test-password'), /Check your password/)
+  assert.equal(active.locked, true)
+  replacement.destroy()
 
   const wrongPassword = new IdentityController(PQ_NETWORK, { identity: profile })
   await assert.rejects(wrongPassword.unlock('incorrect-test-password'), /Check your password/)
@@ -97,6 +119,77 @@ test('imports and unlocks a post-quantum wallet profile', async () => {
     new IdentityController(PQ_NETWORK).import(password, JSON.stringify(mismatchedProfile)),
     /does not match its profile/
   )
+})
+
+test('workspace wallet v8 signs and recovers chain-bound PQ identity and beacon keys', async () => {
+  const password = 'workspace-pq-recovery-test-password'
+  const seed = new Uint8Array(64).fill(17)
+  const original = PqWallet.fromSeed(seed, 7)
+  const expected = new PqIdentity(seed, PQ_NETWORK, 7)
+  const controller = new IdentityController(PQ_NETWORK)
+  let restored
+  try {
+    const profile = {
+      format: 'leofcoin:pq-wallet-profile', version: 1, network: PQ_NETWORK, scheme: PQ_SCHEME,
+      accountIndex: original.accountIndex, walletId: original.id, address: original.selectedAccount,
+      encryptedBackup: await original.export(password)
+    }
+    restored = await controller.importProfile(password, profile)
+    const chainId = `lfc:${'12'.repeat(32)}`
+    restored.bindChainId(chainId)
+    expected.bindChainId(chainId)
+    const digest = new Uint8Array(32).fill(42)
+    const signature = await (await controller.signer(profile.address)).sign(digest)
+    assert.equal(verifyPqDigest(profile.address, signature, digest, chainId), true)
+    assert.equal(verifyPqDigest(profile.address, signature, digest, `lfc:${'34'.repeat(32)}`), false)
+    assert.deepEqual(restored.deriveBeaconStorageKey(), expected.deriveBeaconStorageKey())
+  } finally {
+    restored?.destroy()
+    original.destroy()
+    expected.destroy()
+    seed.fill(0)
+  }
+})
+
+test('a slower PQ profile import cannot replace a newer wallet', async () => {
+  const password = 'pq-concurrent-import-password'
+  const first = new PqWallet(1)
+  const second = new PqWallet(2)
+  const controller = new IdentityController(PQ_NETWORK)
+  const profileFor = async wallet => ({
+    format: 'leofcoin:pq-wallet-profile',
+    version: 1,
+    network: PQ_NETWORK,
+    scheme: PQ_SCHEME,
+    accountIndex: wallet.accountIndex,
+    walletId: wallet.id,
+    address: wallet.selectedAccount,
+    encryptedBackup: await wallet.export(password)
+  })
+  try {
+    await first.generate()
+    await second.generate()
+    const [firstProfile, secondProfile] = await Promise.all([profileFor(first), profileFor(second)])
+    const stale = controller.importProfile(password, firstProfile)
+    const current = controller.importProfile(password, secondProfile)
+    await assert.rejects(stale, /Wallet changed/)
+    const imported = await current
+    assert.equal(imported.selectedAccount, second.selectedAccount)
+    await assert.rejects(controller.signer(first.selectedAccount), /does not belong/)
+    const pendingSigner = await controller.signer(second.selectedAccount)
+    const staleUnlock = controller.unlock(password)
+    const staleSignature = pendingSigner.sign(new Uint8Array(32))
+    const newest = controller.importProfile(password, firstProfile)
+    await assert.rejects(staleSignature, /Wallet changed/)
+    await assert.rejects(staleUnlock, /Wallet changed/)
+    const latest = await newest
+    assert.equal(latest.selectedAccount, first.selectedAccount)
+    assert.equal(imported.locked, true)
+    latest.destroy()
+  } finally {
+    first.destroy()
+    second.destroy()
+  }
 })
 
 test('additional accounts persist, sign, reload in Peernet, and can be restored in order', async () => {

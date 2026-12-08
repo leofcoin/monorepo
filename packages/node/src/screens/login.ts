@@ -1,9 +1,9 @@
 import { html, css, LiteElement, property, customElement, map } from '@vandeurenglenn/lite'
 import { render } from 'lit-html'
 import generateAccount from '@leofcoin/generate-account'
-import { PqWallet } from '@leofcoin/multi-wallet'
+import { PqWallet } from '@leofcoin/pq-wallet'
 import IdentityController from '../controllers/identity.js'
-import { bindWalletToNode } from '../controllers/wallet-bootstrap.js'
+import { assertClassicalWalletStartup, assertPqWalletSelection, bindWalletToNode } from '../controllers/wallet-bootstrap.js'
 import { getBrowserTestnetResetFailure } from '../controllers/browser-testnet-reset.js'
 import { acquireBrowserStorageLease } from '../controllers/browser-storage.js'
 import { createBrowserNodeTabs, TAB_STORES } from '../controllers/browser-node-tabs.js'
@@ -251,13 +251,17 @@ export class LoginScreen extends LiteElement {
       const identity = JSON.parse(await new TextDecoder().decode(await globalThis.walletStore.get('identity')))
       const accounts = JSON.parse(await new TextDecoder().decode(await globalThis.walletStore.get('accounts')))
       const selectedAccount = await new TextDecoder().decode(await globalThis.walletStore.get('selectedAccount'))
-      const selectedAccountIndex = Number(
-        await new TextDecoder().decode(await globalThis.walletStore.get('selectedAccountIndex'))
-      )
+      const selectedAccountIndexText = await new TextDecoder().decode(await globalThis.walletStore.get('selectedAccountIndex'))
+      const selectedAccountIndex = identity.format === 'leofcoin:pq-wallet-profile' && selectedAccountIndexText !== '0'
+        ? NaN : Number(selectedAccountIndexText)
       wallet = { identity, accounts, selectedAccount, selectedAccountIndex }
     }
-    wallet.selectedAccountIndex = Number.isInteger(wallet.selectedAccountIndex) ? wallet.selectedAccountIndex : 0
-    wallet.selectedAccount = wallet.selectedAccount || wallet.accounts[wallet.selectedAccountIndex][1]
+    if (wallet.identity?.format === 'leofcoin:pq-wallet-profile') {
+      assertPqWalletSelection(wallet)
+    } else {
+      wallet.selectedAccountIndex = Number.isInteger(wallet.selectedAccountIndex) ? wallet.selectedAccountIndex : 0
+      wallet.selectedAccount = wallet.selectedAccount || wallet.accounts[wallet.selectedAccountIndex][1]
+    }
     globalThis.identityController = new IdentityController(network, wallet)
     return wallet
   }
@@ -373,6 +377,7 @@ export class LoginScreen extends LiteElement {
   }
 
   async #startOwnedChain(password) {
+    assertClassicalWalletStartup(document.querySelector('app-shell').wallet)
     await acquireBrowserStorageLease()
     console.time('loading chain')
     const network = getSelectedNetwork()
@@ -472,9 +477,10 @@ export class LoginScreen extends LiteElement {
   }
 
   async loadChain(password, direct = true) {
-    if (globalThis.chain) return
-    pubsub.publish('node:starting', true)
     try {
+      assertClassicalWalletStartup(document.querySelector('app-shell').wallet)
+      if (globalThis.chain) return
+      pubsub.publish('node:starting', true)
       if (getBrowserTestnetResetFailure()) throw new Error(getBrowserTestnetResetFailure())
       if (direct) await this.#spawnChain(password)
       else await this.#spawnEndpoint(false)
@@ -497,10 +503,7 @@ export class LoginScreen extends LiteElement {
       await this.#handleAfterLogin(wallet)
       this.#dismiss()
       if (wallet.identity.format === 'leofcoin:pq-wallet-profile') {
-        pubsub.publish(
-          'node:start-error',
-          'PQ wallet unlocked locally. This node does not yet support PQ chain startup or transactions.'
-        )
+        this.loadChain(undefined)
       } else {
         this.loadChain(password)
       }

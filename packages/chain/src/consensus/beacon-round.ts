@@ -1,4 +1,5 @@
 import { fromBase58, toBase58 } from '@vandeurenglenn/typed-array-utils'
+import { PQ_NETWORK } from '@leofcoin/lib/pq'
 
 import {
   beaconMessage,
@@ -41,6 +42,7 @@ export class BeaconRound {
   readonly #equivocations = new Map<string, AcceptedBeaconShare[]>()
 
   constructor(network: string, configInput: BeaconEpochConfig, round: bigint, previousProof: Uint8Array) {
+    if (network === PQ_NETWORK) throw new Error('PQ network cannot use the classical BLS beacon')
     if (round < 0n || previousProof.length !== 96) throw new Error('invalid beacon round input')
     this.#config = canonicalBeaconEpochConfig(configInput)
     this.epoch = this.#config.epoch

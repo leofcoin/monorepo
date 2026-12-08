@@ -11,8 +11,6 @@ const store = (values = {}) => ({
   has: async (key) => Object.hasOwn(values, key),
   get: async (key) => new TextEncoder().encode(values[key])
 })
-const pinnedPqWallet = 'git+https://github.com/leofcoin/multi-wallet.git#418407d27e14c78fc66f472716d2ad74b9b29442'
-
 test('monorepo resolves one canonical codec and automatic-transport peernet graph', async () => {
   const lock = JSON.parse(await readFile(new URL('../../../../package-lock.json', import.meta.url), 'utf8'))
   for (const dependency of ['@leofcoin/codec-format-interface','@leofcoin/peernet','@netpeer/swarm']) {
@@ -30,14 +28,11 @@ test('monorepo resolves one canonical codec and automatic-transport peernet grap
     }
     assert.ok(entries[0][1].resolved.startsWith('https://registry.npmjs.org/'), dependency)
   }
+  const nodeManifest = JSON.parse(await readFile(new URL('../../../../packages/node/package.json', import.meta.url), 'utf8'))
+  assert.equal(nodeManifest.dependencies?.['@leofcoin/pq-wallet'], '8.0.0')
+  assert.equal(lock.packages['node_modules/@leofcoin/pq-wallet']?.resolved, 'packages/pq-wallet')
+  assert.equal(lock.packages['node_modules/@leofcoin/pq-wallet']?.link, true)
   for (const [name, entry] of Object.entries(lock.packages)) {
-    if (name === 'packages/node/node_modules/@leofcoin/multi-wallet') {
-      assert.equal(entry.version, '7.0.0')
-      assert.equal(entry.resolved, pinnedPqWallet)
-      const manifest = JSON.parse(await readFile(new URL('../../../../packages/node/package.json', import.meta.url), 'utf8'))
-      assert.equal(manifest.dependencies?.['@leofcoin/multi-wallet'], pinnedPqWallet)
-      continue
-    }
     assert.ok(!name.endsWith('/varint'), name)
     assert.ok(!/^(git\+|git:|github:|file:)/.test(entry.resolved ?? ''), name)
   }

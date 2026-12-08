@@ -1,0 +1,25 @@
+{
+  "name": "@leofcoin/pq-wallet",
+  "version": "8.0.0",
+  "description": "Workspace snapshot of the Leofcoin post-quantum wallet",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": {
+      "import": "./exports/index.js",
+      "types": "./exports/index.d.ts"
+    }
+  },
+  "scripts": {
+    "build": "tsc6 -p tsconfig.json",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.4.0",
+    "@noble/post-quantum": "0.7.1",
+    "@scure/bip39": "^2.4.0",
+    "@vandeurenglenn/base32": "^1.3.0",
+    "@vandeurenglenn/base58check": "^1.2.1"
+  }
+}

@@ -1,5 +1,6 @@
 import { createTransactionHash, signTransaction } from '@leofcoin/lib'
 import { verifyIdentityDigest } from '@leofcoin/lib/identity-signature'
+import { PQ_NETWORK } from '@leofcoin/lib/pq'
 import { fromBase58 } from '@vandeurenglenn/typed-array-utils'
 
 export type BeaconCommitmentData = {
@@ -169,7 +170,7 @@ export const verifyBeaconCommitmentMessage = async (
   network: string,
   chainId?: string
 ): Promise<boolean> =>
-  validateBeaconCommitmentData(message) &&
+  network !== PQ_NETWORK && validateBeaconCommitmentData(message) &&
   verifyIdentitySignature(message, commitmentSignableData(validatorsAddress, message), network, chainId)
 
 export const verifyBeaconShareMessage = async (
@@ -178,7 +179,7 @@ export const verifyBeaconShareMessage = async (
   network: string,
   chainId?: string
 ): Promise<boolean> =>
-  validateBeaconShareData(message) &&
+  network !== PQ_NETWORK && validateBeaconShareData(message) &&
   verifyIdentitySignature(message, shareSignableData(validatorsAddress, message), network, chainId)
 
 export const verifyBeaconActivationMessage = async (

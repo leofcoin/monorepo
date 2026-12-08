@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { toBase58 } from '@vandeurenglenn/typed-array-utils'
+import { PQ_NETWORK } from '@leofcoin/lib/pq'
 
 import {
   createBeaconContribution,
@@ -40,6 +41,11 @@ const share = (validator, round = 4n) => ({
   signature: toBase58(
     signBeaconRound(secretShares.get(validator), beaconMessage('leofcoin', 1n, round, new Uint8Array(96)))
   )
+})
+
+test('PQ network refuses classical beacon rounds and signing messages', () => {
+  assert.throws(() => beaconMessage(PQ_NETWORK, 1n, 4n, new Uint8Array(96)), /classical BLS beacon/)
+  assert.throws(() => new BeaconRound(PQ_NETWORK, config, 4n, new Uint8Array(96)), /classical BLS beacon/)
 })
 
 test('finalizes the same proof for different valid arrival orders', () => {

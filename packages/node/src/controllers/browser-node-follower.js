@@ -29,6 +29,7 @@ export function createBrowserNodeFollower(session, { global = globalThis, accoun
     'totalBlocks', 'totalSize', 'lastBlockHeight', 'blockHashMap', 'participating'])
     Object.defineProperty(chain, name, { get: () => request('read', [name]) })
   const peernet = {
+    get ledgerNetwork() { return session.status?.network },
     get id() { return session.status?.routingPeer },
     get peerId() { return session.status?.walletPeer },
     get selectedAccount() { return account() },

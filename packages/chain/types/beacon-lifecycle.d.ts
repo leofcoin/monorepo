@@ -1,14 +1,17 @@
 import type { BeaconActivationVote, BeaconEpochConfig } from './beacon-epoch.d.ts'
+import type { PqIdentityProvider } from '@leofcoin/lib/pq'
 export type ActiveBeaconEpoch = { certificate: BeaconActivationVote[]; config: BeaconEpochConfig }
 export type PrivateBeaconEpoch = { encryptionPrivateKey: string; epoch: bigint; secretShare: string }
-export function persistPublicBeaconEpoch(store: object, network: string, active: ActiveBeaconEpoch): Promise<void>
-export function loadPublicBeaconEpoch(store: object, network: string, epoch: bigint): Promise<ActiveBeaconEpoch | undefined>
+export type BeaconSealingCredential = ((bytes: Uint8Array) => Promise<Uint8Array>) |
+  (PqIdentityProvider & { readonly chainId: string | undefined; deriveBeaconStorageKey(): Uint8Array | Promise<Uint8Array> })
+export function persistPublicBeaconEpoch(store: object, network: string, active: ActiveBeaconEpoch, chainId?: string): Promise<void>
+export function loadPublicBeaconEpoch(store: object, network: string, epoch: bigint, chainId?: string): Promise<ActiveBeaconEpoch | undefined>
 export function persistPrivateBeaconEpoch(
   store: object,
   network: string,
   validator: string,
   record: PrivateBeaconEpoch,
-  sign: (bytes: Uint8Array) => Promise<Uint8Array>,
+  credential: BeaconSealingCredential,
   randomNonce?: () => Uint8Array
 ): Promise<void>
 export function loadPrivateBeaconEpoch(
@@ -16,9 +19,9 @@ export function loadPrivateBeaconEpoch(
   network: string,
   validator: string,
   epoch: bigint,
-  sign: (bytes: Uint8Array) => Promise<Uint8Array>
+  credential: BeaconSealingCredential
 ): Promise<PrivateBeaconEpoch | undefined>
-export function clearBeaconEpochStorage(stores: object[], network: string): Promise<void>
+export function clearBeaconEpochStorage(stores: object[], network: string, chainId?: string): Promise<void>
 export function restoreBeaconLifecycle(
   publicStore: object,
   privateStore: object,
@@ -26,10 +29,11 @@ export function restoreBeaconLifecycle(
   validator: string,
   height: number,
   epochLength: number,
-  sign: (bytes: Uint8Array) => Promise<Uint8Array>
+  credential: BeaconSealingCredential
 ): Promise<{ lifecycle: BeaconLifecycle; privateEpoch?: PrivateBeaconEpoch }>
 export class BeaconLifecycle {
-  constructor(epochLength: number)
+  /** Supply the trusted network; the classical lifecycle cannot activate a PQ beacon. */
+  constructor(epochLength: number, network?: string)
   readonly epochLength: number
   epochAtHeight(height: number): bigint
   ceremonyEpoch(height: number): bigint

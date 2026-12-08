@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { previewTransfer, createTransferPreview, prepareTransfer, submitTransfer, networkStatus } from '../src/controllers/transfer.js'
+import { previewTransfer, createTransferPreview, prepareTransfer, submitTransfer, networkStatus, validateRecipientAddress } from '../src/controllers/transfer.js'
 import { parseUnits } from '@leofcoin/utils'
+import { PqWallet } from '@leofcoin/pq-wallet'
+import { formatShareableAddress, PQ_NETWORK, verifyPqDigest } from '@leofcoin/lib/pq'
+import { createTransactionHash } from '@leofcoin/lib'
+import base58 from '@vandeurenglenn/base58'
+import qrcode from 'qrcode'
 
 const account = 'YTqzdvFjFnk7uX3tA54GaS1FyJXuAqRgnWZESKAsY19FDDDnHRdSN'
 const options = () => ({
@@ -88,6 +93,37 @@ test('preview never requests a private signer and bounds the actual fee', async 
   assert.ok(parseUnits(preview.fee) >= parseUnits(actual.fee))
   assert.equal(parseUnits(preview.total), parseUnits(preview.amount) + parseUnits(preview.fee))
   assert.equal('signed' in preview, false)
+})
+
+test('PQ transfers validate canonical addresses and preview fees without signing', async () => {
+  const wallet = new PqWallet()
+  await wallet.generate()
+  const chainId = 'lfc:' + '12'.repeat(32)
+  wallet.bindChainId(chainId)
+  try {
+    const address = wallet.selectedAccount
+    const paymentAddress = formatShareableAddress(address)
+    assert.ok(qrcode.create(paymentAddress, { errorCorrectionLevel: 'L' }).version <= 40)
+    assert.equal(await validateRecipientAddress(` ${paymentAddress} `, PQ_NETWORK), paymentAddress)
+    await assert.rejects(validateRecipientAddress(address, PQ_NETWORK), /checksummed/)
+    await assert.rejects(validateRecipientAddress(account, PQ_NETWORK), /post-quantum/)
+    await assert.rejects(validateRecipientAddress(paymentAddress.toLowerCase(), PQ_NETWORK), /post-quantum/)
+    await assert.rejects(validateRecipientAddress(paymentAddress, 'leofcoin:peach'), /valid Leofcoin address/)
+    const altered = paymentAddress.slice(0, -1) + (paymentAddress.endsWith('A') ? 'B' : 'A')
+    await assert.rejects(validateRecipientAddress(altered, PQ_NETWORK), /checksummed/)
+    const o = options()
+    o.from = address
+    o.to = paymentAddress
+    o.peernet.ledgerNetwork = PQ_NETWORK
+    o.identity = { signer: async () => wallet }
+    const quote = await previewTransfer({ ...o, identity: { signer: () => { throw new Error('Preview must not sign') } } })
+    const prepared = await prepareTransfer(o)
+    assert.equal(prepared.to, paymentAddress)
+    assert.equal(prepared.signed.params[0], address)
+    assert.ok(parseUnits(quote.fee) >= parseUnits(prepared.fee))
+    assert.equal(verifyPqDigest(address, base58.decode(prepared.signed.signature),
+      await createTransactionHash(prepared.signed), chainId), true)
+  } finally { wallet.destroy() }
 })
 
 test('preview keeps known balance and fee visible when funds are insufficient', async () => {

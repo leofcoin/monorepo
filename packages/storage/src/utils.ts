@@ -2,6 +2,12 @@ export const isBrowser = globalThis.process?.versions?.node ? false : true
 export const isNotFoundError = (error: unknown) =>
   typeof error === 'object' && error !== null && 'name' in error && error.name === 'NotFoundError'
 
+export const assertBrowserNamespace = (value: unknown): string => {
+  if (typeof value !== 'string' || !/^pq-[0-9a-f]{64}$/.test(value))
+    throw new TypeError('Browser namespace must be pq- followed by 64 lowercase hex characters')
+  return value
+}
+
 export const init = async (root: string, home = true) => {
   let _root = root
   const join = (await import('path')).join

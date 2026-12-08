@@ -1,5 +1,6 @@
 import Peer from '@netpeer/swarm/peer'
 import { chainNetwork } from './ledger-network.js'
+import { PQ_NETWORK } from '@leofcoin/lib/pq'
 import { Codec } from '@leofcoin/codec-format-interface'
 import { requestTimeout } from './protocol.js'
 import { requestRecoveryContent } from './recovery-transport.js'
@@ -194,6 +195,11 @@ export default class ConnectionMonitor {
 
   start(version: string) {
     this.#version = version
+    // Offline PQ nodes must not reconnect, dial fallback stars, or probe the internet.
+    if (chainNetwork() === PQ_NETWORK) {
+      console.warn('PQ peer transport disabled; connection monitor not started')
+      return
+    }
     console.log(`🔗 Connection Monitor initialized for version: ${this.#version}`)
 
     if (this.#isMonitoring) return
