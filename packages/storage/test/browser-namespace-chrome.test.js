@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { extname, resolve, sep } from 'node:path'
+import { tmpdir } from 'node:os'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
@@ -13,7 +14,7 @@ test('real OPFS scopes stores and workers without clearing another namespace', {
 }, async () => {
   const packageRoot = fileURLToPath(new URL('../', import.meta.url))
   const exportsRoot = resolve(packageRoot, 'exports')
-  const profile = resolve(packageRoot, `.browser-namespace-test-${randomUUID()}`)
+  const profile = resolve(tmpdir(), `.browser-namespace-test-${randomUUID()}`)
   await mkdir(profile)
   const server = createServer(async (req, res) => {
     const path = new URL(req.url, 'http://localhost').pathname
