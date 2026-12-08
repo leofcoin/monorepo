@@ -59,7 +59,7 @@ test('real OPFS scopes stores and workers without clearing another namespace', {
   try {
     const endpoint = await new Promise((resolve, reject) => {
       let output = ''
-      const timer = setTimeout(() => reject(new Error('Chrome startup timed out')), 15000)
+      const timer = setTimeout(() => reject(new Error(`Chrome startup timed out: ${output.trim()}`)), 45000)
       chrome.once('error', error => { clearTimeout(timer); reject(error) })
       chrome.stderr.on('data', chunk => {
         output += chunk
