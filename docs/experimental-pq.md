@@ -8,19 +8,28 @@ launchers.
 
 ## Boundary and cryptography
 
-- Exactly one node and one chain per Node.js process / isolated browser realm.
-  Run multiple validators in separate processes with separate roots. A PQ
-  reservation survives failed startup: restart in a fresh process, do not try
-  to clear globals. Existing stores in the realm and repeated initialization
-  are rejected. Persistent roots are pinned to their genesis before bootstrap.
-- Network: `leofcoin:pq`. No default bootstrap peers. Only explicitly supplied
-  loopback `ws://` / `wss://` stars are accepted. There is no public deployment.
-- FIPS 204 ML-DSA-87 via exactly `@noble/post-quantum@0.7.1`. The provider takes
-  a **64-byte BIP39 seed**, not a mnemonic or a secp256k1 private key.
+- Exactly one node and one chain per Node.js process or isolated browser realm.
+  Separate offline nodes require separate processes and roots, or separate
+  browser realms and chain IDs. PQ browser stores use an OPFS namespace bound to
+  the validated full chain ID. An exclusive Web Lock prevents another browser
+  realm from opening that chain until the owning realm is destroyed; a local
+  storage daemon is rejected. A reservation and lease survive failed startup:
+  use a fresh process or browser realm, do not clear globals. Existing stores
+  in the realm and repeated initialization are rejected. Persistent roots are
+  pinned to their genesis before bootstrap.
+- Network: `leofcoin:pq`. Peer transport is disabled, including loopback
+  stars; `stars` must be empty, `autoStart` false, and transport overrides are
+  rejected. Recovery of missing content from peers and multi-validator
+  networking are unavailable. Existing configurations with stars must remove
+  them. There is no public deployment.
+- FIPS 204 ML-DSA-87 via exactly `@noble/post-quantum@0.7.1`. The volatile
+  provider takes a **64-byte wallet seed**, not a mnemonic or a secp256k1
+  private key.
   HKDF-SHA512 derives 32 keygen bytes: salt is UTF-8
   `leofcoin:ML-DSA-87:v1`, info is UTF-8 `leofcoin:pq`, a NUL delimiter, then
   the canonical decimal uint32 account index (default `0`). No chain ID enters
-  key derivation. Recovery requires the same BIP39 passphrase and account index.
+  key derivation. Recovery of this provider requires the exact original seed
+  and account index.
 - Address: `lfc-pq1:` followed by exactly 5184 lowercase hex characters encoding
   the full 2592-byte public key. It is not a classical MultiWallet address,
   ID, or MultiWIF; the separate `PqWallet` provider uses this address scheme.
@@ -40,12 +49,25 @@ launchers.
   classical**; no PQ beacon activation is added. Peer transport encryption and
   authentication are not upgraded.
 
+Peernet/Swarm's Star scopes discovery by network, protocol and genesis, not by
+trusted validator identity. Even a local Star can introduce remote peers:
+WebRTC uses public STUN/TURN defaults, and Swarm can discover a WebTransport
+relay or fall back to Star circuits. The chain wrapper blocks Peernet startup
+and its connection monitor in PQ mode rather than treating localhost signaling
+as transport isolation. This is not a process or OS network sandbox: untrusted
+code in the same realm, other network clients, and host/browser egress must be
+controlled separately. Peernet initialization also probes a loopback storage
+daemon when not running under HTTPS. PQ browser startup rejects a detected
+daemon before opening stores, but the probe itself still occurs. Use an isolated
+environment and review local services.
+
 ## Genesis and startup (Node API)
 
-Use the **matching chain entry points** for providers/builders and launchers;
-in browser bundles use `@leofcoin/chain/browser/pq`, `/browser/node`, and
-`/browser/chain`. This keeps the validated-context registry and provider class
-shared with the bundled launcher.
+Use the **matching Node.js chain entry points** for providers/builders and
+launchers. Browser entry points can start an offline PQ node and chain in an
+empty isolated realm with the same validated genesis and provider. The wallet
+login does not yet provide that realm or a secure credential handoff, so PQ
+wallet startup remains disabled.
 
 ```js
 import Node from '@leofcoin/chain/node'
@@ -53,8 +75,8 @@ import Chain from '@leofcoin/chain/chain'
 import { PqIdentity, PQ_NETWORK, createPqGenesis } from '@leofcoin/chain/pq'
 
 // Call only in a fresh process, with a caller-provided seed and dedicated root.
-export async function startFirstValidator(bip39Seed, root) {
-  const identity = new PqIdentity(bip39Seed)
+export async function startFirstValidator(walletSeed, root) {
+  const identity = new PqIdentity(walletSeed)
   const creator = identity.selectedAccount // available before genesis
   const genesis = await createPqGenesis({
     creator,
@@ -100,12 +122,14 @@ addresses. PQ blocks require the current protocol version and consecutive
 nonces starting at height zero; the classical height-14 schedule is unchanged.
 
 The chain-side `PqIdentity` helper is deliberately **volatile** and never writes
-secrets to Peernet's stores. The separate `PqWallet` provider in
-`@leofcoin/multi-wallet` uses the same derivation and signing scheme and offers
-an encrypted seed backup; it does not use or emit classical MultiWIF files.
-Back up the 24-word BIP39 phrase securely. `destroy()` best-effort erases live
-secret material; JavaScript cannot guarantee complete memory erasure. No
-seed/private key is included in defaults or genesis artifacts.
+secrets to Peernet's stores. The browser node uses a private workspace snapshot
+of the standalone wallet's unreleased PQ-only v8, with the same account-key
+derivation, signing scheme, encrypted backup and LFR2 recovery phrase, which is
+not BIP39. Keep the recovery phrase or the encrypted backup and its password
+securely; the volatile `PqIdentity` instead requires its exact caller-supplied
+seed and account index. `destroy()` best-effort erases live secret material;
+JavaScript cannot guarantee complete memory erasure. No seed/private key is
+included in defaults or genesis artifacts.
 
 ## Validation and limitations
 
@@ -122,8 +146,14 @@ single-validator process committing block zero, restarting from checkpoint,
 fully replaying from genesis, and refusing a conflicting genesis root.
 Replay also rejects a re-hashed block carrying an invalid producer proof.
 
-The browser test checks bundled cryptography/provider injection, **not** a
-real browser's storage/WebRTC lifecycle. The runtime test is single-validator:
+The opt-in Chrome test opens distinct offline PQ browser nodes and chains,
+checks their OPFS stores and exclusive locks, submits a single-validator
+transfer, and restarts a chain with its workers. It does not test the wallet
+login or peer transport.
+The native runtime test is single-validator:
 it does not establish Byzantine resilience or multi-validator network safety,
 timing, throughput, or recovery under partitions. Larger PQ identities and
 signatures require further network/load/fault testing before any broader use.
+Enabling peers requires a reviewed PQ-authenticated, confidential transport
+and authenticated peer/chain binding, downgrade and replay protection, plus
+bounded reconnect/backpressure and multi-peer partition/recovery testing.

@@ -21,6 +21,11 @@ test('PQ realm refuses classical providers, existing stores, mismatched and repe
   globalThis.walletStore = {}
   assert.throws(() => reserveNode(config), /not empty/)
   delete globalThis.walletStore
+  for (const name of ['dataStore', 'messageStore', 'shareStore']) {
+    globalThis[name] = {}
+    try { assert.throws(() => reserveNode(config), new RegExp(`not empty \\(${name}\\)`)) }
+    finally { delete globalThis[name] }
+  }
   const compatibleProvider = {
     network: identity.network,
     scheme: identity.scheme,

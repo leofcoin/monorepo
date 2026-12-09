@@ -186,6 +186,7 @@ test('genesis generation requires review consent and downloads actual bytecodes'
   assert.deepEqual(downloads, ['leofcoin-genesis-bundle.json'])
   const bundle = JSON.parse(await blob.text())
   assert.equal(bundle.identity.chainId, manager.plan.chainId)
-  assert.equal(Object.keys(bundle.bytecodes).length, 4)
+  assert.equal(Object.keys(bundle.bytecodes).length, 5)
+  assert.ok(bundle.addresses.dexFactory && bundle.bytecodes.dexFactory)
   assert.equal(manager.busy, false)
 })

@@ -16,7 +16,9 @@ const decode = (value, min, max = min) => {
 const cancelled = signal => { if (signal?.aborted) throw new DOMException('Passkey operation cancelled.', 'AbortError') }
 
 export async function walletIdentityFingerprint(identity, crypto = globalThis.crypto) {
-  if (!identity || typeof identity.multiWIF !== 'string') fail('Create or import a wallet first.')
+  const legacyIdentity = identity && typeof identity.multiWIF === 'string'
+  const walletProfile = identity && typeof identity.walletId === 'string' && identity.walletId.length > 0
+  if (!legacyIdentity && !walletProfile) fail('Create or import a wallet first.')
   return encode(await crypto.subtle.digest('SHA-256', encoder.encode(JSON.stringify(identity))))
 }
 

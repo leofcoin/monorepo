@@ -15,26 +15,37 @@ export async function chainDiscoveryOptions(options: NodeOptions = {}): Promise<
   const {networkVersion,version,...input} = options as NodeOptions & {networkVersion?:string;version?:string}
   const config = {...DEFAULT_NODE_OPTIONS,...input}
   if (typeof config.network !== 'string' || !config.network) throw new Error('Chain discovery requires a network')
+  if (Object.hasOwn(options,'protocol') || Object.hasOwn(options,'discoveryNetwork')) throw new Error('Use network and protocolVersion for discovery')
   if (config.network === PQ_NETWORK) {
     if (!config.genesis) throw new Error('PQ discovery requires a genesis bundle')
-    config.genesis = await validatePqGenesis(config.genesis)
-    config.stars = [...(options.stars ?? [])]
+    // A loopback signaling server does not constrain the peers, ICE servers,
+    // or relays it advertises. Check the same snapshot that will be forwarded,
+    // before awaiting genesis validation or allowing caller-owned arrays to change.
+    if (input.stars !== undefined && (!Array.isArray(input.stars) || input.stars.length !== 0))
+      throw new Error('PQ peer transport is disabled; local or public stars are forbidden')
+    if (config.transport !== undefined) throw new Error('PQ peer transport is disabled; transport options are forbidden')
+    if (config.autoStart !== false) throw new Error('PQ peer transport is disabled; autoStart must be false')
+    config.stars = []
     Object.freeze(config.stars)
-    // Private local discovery only; do not silently inherit public Peach stars.
-    for (const endpoint of config.stars) {
-      const url = new URL(endpoint)
-      if (!['ws:', 'wss:'].includes(url.protocol) || !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) ||
-        url.username || url.password) throw new Error('PQ bootstrap endpoints must be explicitly local')
-    }
+    config.genesis = await validatePqGenesis(config.genesis)
   } else if (config.genesis) throw new Error('PQ genesis forbidden on classical networks')
   if (networkVersion !== undefined && networkVersion !== (config.network.split(':')[1] ?? 'mainnet'))
     throw new Error('Use the full network name; legacy networkVersion conflicts with network')
   if (version !== undefined && version !== config.protocolVersion) throw new Error('Chain discovery version mismatch')
   const identity = await createChainIdentity(config.network, config.genesis?.addresses ?? addresses)
   if (config.chainId !== undefined && config.chainId !== identity.chainId) throw new Error('Discovery chainId does not match bundled genesis')
-  if (Object.hasOwn(options,'protocol') || Object.hasOwn(options,'discoveryNetwork')) throw new Error('Use network and protocolVersion for discovery')
   if (config.protocolVersion !== PROTOCOL_VERSION) throw new Error('Chain discovery version mismatch')
   return {...config,chainId:identity.chainId}
+}
+
+/** Keep recovery and reconnect paths from starting the classical peer transport. */
+export function disablePqPeerTransport(peer: object, config: DiscoveryOptions) {
+  if (config.network !== PQ_NETWORK) return
+  Object.defineProperty(peer, 'start', {
+    value: async () => { throw new Error('PQ peer transport is disabled pending a reviewed authenticated transport') },
+    writable: false,
+    configurable: false
+  })
 }
 
 /** Adapt chain wallet/ledger configuration; never pass its legacy aliases to Peernet. */

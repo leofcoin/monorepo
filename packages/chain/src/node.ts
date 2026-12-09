@@ -7,7 +7,7 @@ import networks from '@leofcoin/networks'
 import { type NodeOptions } from './constants.js'
 import { guardPeerMessages, guardProviderDiscovery } from './connection-monitor.js'
 import { nodeRoutingId } from './routing-identity-node.js'
-import { chainDiscoveryOptions, chainPeernetOptions, assertDiscoveryNamespace } from './star-namespace.js'
+import { chainDiscoveryOptions, chainPeernetOptions, assertDiscoveryNamespace, disablePqPeerTransport } from './star-namespace.js'
 import { startRecoveryTransport } from './recovery-transport.js'
 import { reserveNode } from './pq-runtime.js'
 
@@ -46,12 +46,12 @@ export default class Node {
     }
     config = { ...config, routingId: await nodeRoutingId(config) }
     const peerOptions = {...chainPeernetOptions(config),identity:config.identity ?? new Identity(config.network)}
-    this.#node = globalThis.Peernet
-      ? await new globalThis.Peernet(peerOptions, password)
-      : await new Peernet(peerOptions, password)
+    // Construct exactly the SDK whose discovery version was checked above.
+    this.#node = await new SDK(peerOptions, password)
     Object.defineProperty(this.#node,'ledgerNetwork',{value:config.network,enumerable:true})
     if (config.genesis) Object.defineProperty(this.#node, 'pqGenesis', { value: config.genesis })
     assertDiscoveryNamespace(this.#node,config)
+    disablePqPeerTransport(this.#node, config)
     installBinaryPeerProtocol(this.#node)
     guardPeerMessages(this.#node)
     guardProviderDiscovery(this.#node)

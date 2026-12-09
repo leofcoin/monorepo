@@ -1,8 +1,9 @@
 import { html, css, LiteElement, property, customElement, map } from '@vandeurenglenn/lite'
 import { render } from 'lit-html'
 import generateAccount from '@leofcoin/generate-account'
+import { PqWallet } from '@leofcoin/pq-wallet'
 import IdentityController from '../controllers/identity.js'
-import { bindWalletToNode } from '../controllers/wallet-bootstrap.js'
+import { assertClassicalWalletStartup, assertPqWalletSelection, bindWalletToNode } from '../controllers/wallet-bootstrap.js'
 import { getBrowserTestnetResetFailure } from '../controllers/browser-testnet-reset.js'
 import { acquireBrowserStorageLease } from '../controllers/browser-storage.js'
 import { createBrowserNodeTabs, TAB_STORES } from '../controllers/browser-node-tabs.js'
@@ -250,13 +251,17 @@ export class LoginScreen extends LiteElement {
       const identity = JSON.parse(await new TextDecoder().decode(await globalThis.walletStore.get('identity')))
       const accounts = JSON.parse(await new TextDecoder().decode(await globalThis.walletStore.get('accounts')))
       const selectedAccount = await new TextDecoder().decode(await globalThis.walletStore.get('selectedAccount'))
-      const selectedAccountIndex = Number(
-        await new TextDecoder().decode(await globalThis.walletStore.get('selectedAccountIndex'))
-      )
+      const selectedAccountIndexText = await new TextDecoder().decode(await globalThis.walletStore.get('selectedAccountIndex'))
+      const selectedAccountIndex = identity.format === 'leofcoin:pq-wallet-profile' && selectedAccountIndexText !== '0'
+        ? NaN : Number(selectedAccountIndexText)
       wallet = { identity, accounts, selectedAccount, selectedAccountIndex }
     }
-    wallet.selectedAccountIndex = Number.isInteger(wallet.selectedAccountIndex) ? wallet.selectedAccountIndex : 0
-    wallet.selectedAccount = wallet.selectedAccount || wallet.accounts[wallet.selectedAccountIndex][1]
+    if (wallet.identity?.format === 'leofcoin:pq-wallet-profile') {
+      assertPqWalletSelection(wallet)
+    } else {
+      wallet.selectedAccountIndex = Number.isInteger(wallet.selectedAccountIndex) ? wallet.selectedAccountIndex : 0
+      wallet.selectedAccount = wallet.selectedAccount || wallet.accounts[wallet.selectedAccountIndex][1]
+    }
     globalThis.identityController = new IdentityController(network, wallet)
     return wallet
   }
@@ -326,30 +331,40 @@ export class LoginScreen extends LiteElement {
     this.shadowRoot.querySelector('input:focus')?.blur()
     this.#pages.select('import')
     this.headline = 'Import Wallet!'
-    this.subline = 'Paste your encrypted identity backup to restore the wallet'
+    this.subline = 'Paste your encrypted wallet backup or PQ wallet profile to restore the wallet'
     const encrypted = await this.#waitForKey()
     try {
       const identityController = new IdentityController(getSelectedNetwork().network)
 
-      let wallet = await identityController.import(password, encrypted)
-      const multiWIF = new Uint8Array(await encrypt(password, await wallet.multiWIF))
-
-      const external = await wallet.account(1).external(1)
-      const externalAddress = await external.address
-      const internal = await wallet.account(1).internal(1)
-      const internalAddress = await internal.address
-
-      wallet = {
-        identity: {
-          multiWIF: base58.encode(multiWIF),
-          walletId: await external.id
-        },
-        accounts: [['main account', externalAddress, internalAddress]]
+      const imported = await identityController.import(password, encrypted)
+      let wallet
+      if (imported instanceof PqWallet) {
+        wallet = {
+          identity: JSON.parse(await identityController.export(password)),
+          accounts: await imported.accounts,
+          selectedAccount: imported.selectedAccount,
+          selectedAccountIndex: 0
+        }
+      } else {
+        const multiWIF = new Uint8Array(await encrypt(password, await imported.multiWIF))
+        const external = await imported.account(1).external(1)
+        const externalAddress = await external.address
+        const internal = await imported.account(1).internal(1)
+        const internalAddress = await internal.address
+        wallet = {
+          identity: {
+            multiWIF: base58.encode(multiWIF),
+            walletId: await external.id
+          },
+          accounts: [['main account', externalAddress, internalAddress]],
+          selectedAccount: externalAddress,
+          selectedAccountIndex: 0
+        }
       }
       await globalThis.walletStore.put('identity', JSON.stringify(wallet.identity))
       await globalThis.walletStore.put('accounts', JSON.stringify(wallet.accounts))
-      await globalThis.walletStore.put('selectedAccount', wallet.accounts[0][1])
-      await globalThis.walletStore.put('selectedAccountIndex', '0')
+      await globalThis.walletStore.put('selectedAccount', wallet.selectedAccount)
+      await globalThis.walletStore.put('selectedAccountIndex', String(wallet.selectedAccountIndex))
       this.importing = false
       await this.#handleLogin(password)
     } catch (error) {
@@ -362,6 +377,7 @@ export class LoginScreen extends LiteElement {
   }
 
   async #startOwnedChain(password) {
+    assertClassicalWalletStartup(document.querySelector('app-shell').wallet)
     await acquireBrowserStorageLease()
     console.time('loading chain')
     const network = getSelectedNetwork()
@@ -461,9 +477,10 @@ export class LoginScreen extends LiteElement {
   }
 
   async loadChain(password, direct = true) {
-    if (globalThis.chain) return
-    pubsub.publish('node:starting', true)
     try {
+      assertClassicalWalletStartup(document.querySelector('app-shell').wallet)
+      if (globalThis.chain) return
+      pubsub.publish('node:starting', true)
       if (getBrowserTestnetResetFailure()) throw new Error(getBrowserTestnetResetFailure())
       if (direct) await this.#spawnChain(password)
       else await this.#spawnEndpoint(false)
@@ -485,7 +502,11 @@ export class LoginScreen extends LiteElement {
 
       await this.#handleAfterLogin(wallet)
       this.#dismiss()
-      this.loadChain(password)
+      if (wallet.identity.format === 'leofcoin:pq-wallet-profile') {
+        this.loadChain(undefined)
+      } else {
+        this.loadChain(password)
+      }
     } catch (e) {
       console.error(e)
       throw e

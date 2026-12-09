@@ -2,6 +2,7 @@ import { LitElement, html, css } from 'lit'
 import { customElement, property, state } from 'lit/decorators.js'
 import { formatUnits, parseUnits } from '@leofcoin/utils'
 import { previewTransfer, prepareTransfer, submitTransfer, networkStatus, errorMessage } from '../../controllers/transfer.js'
+import { formatShareableAddress } from '@leofcoin/lib/pq'
 import { listContacts } from '../../controllers/address-book.js'
 import { saveActivity } from '../../controllers/activity.js'
 import { getSelectedNetwork } from '../../network-selection.js'
@@ -64,7 +65,7 @@ export class WalletSend extends LitElement {
     const address = this.wallet?.selectedAccount
     if (!address) return
     try {
-      await navigator.clipboard.writeText(address)
+      await navigator.clipboard.writeText(formatShareableAddress(address))
       this.copyStatus = 'Address copied'
       setTimeout(() => (this.copyStatus = ''), 2000)
     } catch {

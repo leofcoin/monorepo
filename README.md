@@ -17,6 +17,44 @@ cache. Use `--jobs` to bound parallel builds. `npm run build` / `build:core`
 remain available for the existing core-only build used during releases.
 Building packages does not start a node or change genesis, identities or chain data.
 
+### Experimental PQ genesis
+
+After building the core packages, `node scripts/create-pq-genesis.js public-config.json`
+prints a reproducible PQ genesis bundle to stdout. The JSON input must contain
+exactly `creator`, `target`, `initial`, `allocations` and `dexFactory`.
+`creator` and allocation `address` values are checksummed `LFC-PQ1:` payment addresses;
+`target`, `initial` and allocation `amount` values are positive integer base-unit
+strings. Allocations must sum to `initial` and include the creator. Set
+`dexFactory` explicitly to `true` or `false`. Allocation order and this choice
+affect the genesis and chain ID. Never put passwords, seeds or private keys in
+the configuration. Review and distribute the same output bundle and chain ID
+to every node; the command does not create identities or start a chain.
+An input has this shape (replace every placeholder with reviewed values):
+
+```json
+{
+  "creator": "<creator PQ address>",
+  "target": "<target supply in base units>",
+  "initial": "<initial supply in base units>",
+  "allocations": [{ "address": "<creator PQ address>", "amount": "<initial supply in base units>" }],
+  "dexFactory": false
+}
+```
+
+This is a private-chain prototype, not a production-ready quantum-secure
+network. The browser wallet does not yet start a PQ chain, and other consensus
+and transport cryptography still needs a post-quantum cutover. PQ peer transport
+is disabled, including loopback bootstrap; only isolated offline operation is
+supported. The browser uses a private workspace snapshot of wallet v8. The shareable
+`LFC-PQ1:` payment form has a SHA-256 checksum and is decoded to the existing
+internal `lfc-pq1:` account before a transfer. The checksum does not authenticate
+the recipient or identify a genesis. PQ address QR codes are dense; the QR
+contains only the address, while payment amounts and notes are in the link.
+Experimental PQ beacon shares use a dedicated, chain-bound wallet-derived key,
+not randomized ML-DSA signatures. PQ activation through the persistent beacon
+lifecycle is disabled until certificates are verified against canonical
+validator state and the classical beacon is replaced.
+
 `@leofcoin/storage` is maintained locally in [packages/storage](./packages/storage).
 Both core build/test scripts include it before dependent packages; existing
 package imports and on-disk data remain compatible.

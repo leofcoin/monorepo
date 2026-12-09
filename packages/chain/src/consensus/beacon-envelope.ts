@@ -1,6 +1,7 @@
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { hkdf } from '@noble/hashes/hkdf.js'
 import { sha256 } from '@noble/hashes/sha2.js'
+import { PQ_NETWORK } from '@leofcoin/lib/pq'
 
 const encoder = new TextEncoder()
 const SCALAR_BYTES = 32
@@ -12,6 +13,7 @@ export type BeaconShareEnvelope = {
 }
 
 const context = (network: string, epoch: bigint, sender: string, recipient: string) => {
+  if (network === PQ_NETWORK) throw new Error('PQ network cannot use classical beacon share transport')
   if (!network || epoch < 0n || !sender || !recipient || sender === recipient) {
     throw new TypeError('invalid beacon share envelope context')
   }

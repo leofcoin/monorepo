@@ -555,7 +555,13 @@ const _ = {
       // )
     } else {
       const initialContracts = pqGenesis
-        ? Object.values(pqGenesis.bytecodes)
+        ? [
+            pqGenesis.bytecodes.contractFactory,
+            pqGenesis.bytecodes.nativeToken,
+            pqGenesis.bytecodes.nameService,
+            pqGenesis.bytecodes.validators,
+            ...(pqGenesis.bytecodes.dexFactory ? [pqGenesis.bytecodes.dexFactory] : [])
+          ]
         : [contractFactoryMessage, nativeTokenMessage, nameServiceMessage, validatorsMessage]
       if (!pqGenesis && addresses.dexFactory) {
         const message = (bytecodes as Record<string, string>).dexFactory

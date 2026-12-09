@@ -132,6 +132,46 @@ test('passkey settings and unlock use real WebAuthn PRF, retain accounts and pre
   assert.deepEqual(errors, [])
 })
 
+test('browser login unlocks a workspace v8 PQ profile without forwarding its password', {
+  skip: !runShellUiTests, timeout: 30000
+}, async t => {
+  const { PqWallet, PQ_NETWORK, PQ_SCHEME } = await import('@leofcoin/pq-wallet')
+  const password = 'isolated-pq-v8-login-password'
+  const wallet = PqWallet.fromSeed(new Uint8Array(64).fill(17), 7)
+  t.after(() => wallet.destroy())
+  const profile = {
+    format: 'leofcoin:pq-wallet-profile', version: 1, network: PQ_NETWORK, scheme: PQ_SCHEME,
+    accountIndex: wallet.accountIndex, walletId: wallet.id, address: wallet.selectedAccount,
+    encryptedBackup: await wallet.export(password)
+  }
+  const { evaluate, waitFor, errors } = await createShellFixture(t)
+  await evaluate(`
+    globalThis.pqLoginData = new Map(Object.entries({
+      identity: JSON.stringify(${JSON.stringify(profile)}),
+      accounts: JSON.stringify([['PQ account', ${JSON.stringify(profile.address)}, ${JSON.stringify(profile.address)}]]),
+      selectedAccount: ${JSON.stringify(profile.address)}, selectedAccountIndex: '0'
+    }));
+    globalThis.walletStore = { has: async key => pqLoginData.has(key),
+      get: async key => new TextEncoder().encode(pqLoginData.get(key)),
+      put: async (key, value) => pqLoginData.set(key, value), delete: async key => pqLoginData.delete(key) };
+    globalThis.pqLogin = document.createElement('login-screen'); document.body.append(pqLogin);
+    globalThis.pqLoginCalls = [];
+    pqLogin.loadChain = async credential => pqLoginCalls.push(credential === undefined ? 'none' : 'forwarded');
+    void pqLogin.requestLogin(true); true
+  `)
+  await waitFor(`pqLogin.shown && pqLogin.shadowRoot.querySelector('[data-route-action="login"]')`)
+  await evaluate(`pqLogin.shadowRoot.querySelector('.wallet-password').value = ${JSON.stringify(password)};
+    pqLogin.shadowRoot.querySelector('[data-route-action="login"]').click(); true`)
+  await waitFor('!pqLogin.busy && (!pqLogin.shown || pqLogin.loginError)')
+  assert.equal(await evaluate('pqLogin.loginError'), '')
+  assert.deepEqual(await evaluate('pqLoginCalls'), ['none'])
+  assert.equal(await evaluate('shell.wallet.selectedAccount'), profile.address)
+  assert.match(await evaluate(`try {
+    await (await identityController.signer(shell.wallet.selectedAccount)).sign(new Uint8Array(32))
+  } catch (error) { error.message }`), /validated chain binding/)
+  assert.deepEqual(errors, [])
+})
+
 test('Spaces UI joins, manages moderator channels, keeps histories separate and revokes future access', {
   skip: !runShellUiTests, timeout: 30000
 }, async t => {
@@ -590,6 +630,34 @@ test('payment links preserve query text and enforce the requested network', {
   assert.equal(await evaluate(`payPage.querySelector('img') === null`), true)
   await evaluate(`location.hash = '#!/wallet/pay'`)
   await waitFor(`payPage.to === '' && payPage.requestedNetwork === ''`)
+  assert.deepEqual(errors, [])
+})
+
+test('PQ receive shows a checksummed address and an address-only QR', {
+  skip: !runShellUiTests, timeout: 20000
+}, async t => {
+  const { PqIdentity, encodePqPaymentAddress, pqPublicKey } = await import('@leofcoin/lib/pq')
+  const identity = new PqIdentity(new Uint8Array(64).fill(42))
+  t.after(() => identity.destroy())
+  const account = identity.selectedAccount
+  const address = encodePqPaymentAddress(pqPublicKey(account))
+  const { evaluate, waitFor, errors } = await createShellFixture(t)
+  await evaluate(`shell.wallet = { selectedAccount: ${JSON.stringify(account)}, selectedAccountIndex: 0,
+    accounts: [['PQ', ${JSON.stringify(account)}, ${JSON.stringify(account)}]] };
+    location.hash = '#!/wallet/receive'; true`)
+  await waitFor(`shell.shadowRoot.querySelector('wallet-view')?.shadowRoot?.querySelector('wallet-receive')?.qrCodeDataUrl`)
+  await evaluate(`globalThis.receivePage = shell.shadowRoot.querySelector('wallet-view').shadowRoot.querySelector('wallet-receive'); true`)
+  assert.equal(await evaluate('receivePage.address'), address)
+  assert.equal(await evaluate(`new URL(receivePage.requestUrl).hash.includes('network=leofcoin%3Apq')`), true)
+  assert.equal(await evaluate(`receivePage.qrError`), '')
+  assert.match(await evaluate(`receivePage.shadowRoot.textContent`),
+    /QR contains only the address/)
+  const decoded = await evaluate(`await (async () => {
+    if (!globalThis.BarcodeDetector || !(await BarcodeDetector.getSupportedFormats()).includes('qr_code')) return null;
+    const image = new Image(); image.src = receivePage.qrCodeDataUrl; await image.decode();
+    return (await new BarcodeDetector({ formats: ['qr_code'] }).detect(image))[0]?.rawValue || '';
+  })()`)
+  if (decoded !== null) assert.equal(decoded, address)
   assert.deepEqual(errors, [])
 })
 

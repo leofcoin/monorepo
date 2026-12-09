@@ -1,5 +1,6 @@
 import { bls12_381 as bls } from '@noble/curves/bls12-381.js'
 import { sha256 } from '@noble/hashes/sha2.js'
+import { PQ_NETWORK } from '@leofcoin/lib/pq'
 
 const encoder = new TextEncoder()
 const Fr = bls.fields.Fr
@@ -129,6 +130,7 @@ export const deriveBeaconGroupPublicKey = (dealerCommitments: Uint8Array[][]): U
 }
 
 export const beaconMessage = (network: string, epoch: bigint, round: bigint, previousProof: Uint8Array) => {
+  if (network === PQ_NETWORK) throw new Error('PQ network cannot use the classical BLS beacon')
   if (!network || epoch < 0n || round < 0n) throw new TypeError('invalid beacon round')
   const prefix = encoder.encode(`leofcoin-beacon-v1:${network}:${epoch}:${round}:`)
   const message = new Uint8Array(prefix.length + previousProof.length)

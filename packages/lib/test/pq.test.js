@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { ml_dsa87 } from '@noble/post-quantum/ml-dsa.js'
 import { hkdf } from '@noble/hashes/hkdf.js'
 import { sha512 } from '@noble/hashes/sha2.js'
-import { PqIdentity, PQ_NETWORK, pqAddress, pqPublicKey, verifyPqDigest } from '../exports/pq.js'
+import { PqIdentity, PQ_NETWORK, pqAddress, pqPublicKey, verifyPqDigest,
+  encodePqPaymentAddress, decodePqPaymentAddress } from '../exports/pq.js'
 import { createPqGenesis, validatePqGenesis } from '../exports/pq-genesis.js'
 import { verifyIdentityDigest } from '../exports/identity-signature.js'
 import { signTransaction, createTransactionHash, MAX_TRANSACTION_BYTES } from '../exports/index.js'
@@ -16,6 +17,25 @@ import addresses from '@leofcoin/addresses'
 const chain = 'lfc:' + '12'.repeat(32)
 const other = 'lfc:' + '34'.repeat(32)
 const utf8 = new TextEncoder()
+
+test('PQ payment addresses round-trip and reject transcription errors and noncanonical encodings', () => {
+  const identity = new PqIdentity(new Uint8Array(64).fill(42))
+  const vector = encodePqPaymentAddress(pqPublicKey(identity.selectedAccount))
+  assert.equal(createHash('sha256').update(vector).digest('hex'),
+    'c67409d10cc2153dce17f952dba84a33b4987c1caa88f3433cbdcbe05359d4f7')
+  identity.destroy()
+  const key = Uint8Array.from(randomBytes(2592))
+  const address = encodePqPaymentAddress(key)
+  assert.deepEqual(decodePqPaymentAddress(address), key)
+  for (const index of [10, Math.floor(address.length / 2), address.length - 1]) {
+    const changed = address.slice(0, index) + (address[index] === 'A' ? 'B' : 'A') + address.slice(index + 1)
+    assert.throws(() => decodePqPaymentAddress(changed), /PQ payment address/)
+  }
+  for (const invalid of [address.toLowerCase(), address.slice(0, -1), address + 'A',
+    address.replace('LFC-PQ1:', 'LFC-PQ2:'), pqAddress(key)])
+    assert.throws(() => decodePqPaymentAddress(invalid), /PQ payment address/)
+  assert.throws(() => encodePqPaymentAddress(key.subarray(1)), /public key length/)
+})
 
 test('ML-DSA-87 seed recovery matches the specified HKDF and separates account indices', async () => {
   const seed = randomBytes(64), saved = seed.slice()
@@ -92,14 +112,18 @@ test('PQ genesis is deterministic, immutable, chain-ID verified, linked, and lea
       allocations: [{ address: pq.selectedAccount, amount: '100000' }] }
     const a = await createPqGenesis(input), b = await createPqGenesis(input)
     assert.deepEqual(a, b)
+    assert.ok(a.addresses.dexFactory && a.bytecodes.dexFactory)
     assert.ok(Object.isFrozen(a) && Object.isFrozen(a.addresses) && Object.isFrozen(a.bytecodes))
     assert.deepEqual(await validatePqGenesis(JSON.parse(JSON.stringify(a))), a)
-    const dexMessage = new ContractMessage(a.bytecodes.dexFactory)
-    assert.equal(await dexMessage.hash(), a.addresses.dexFactory)
+    const dex = await createPqGenesis({ ...input, dexFactory: true })
+    const dexMessage = new ContractMessage(dex.bytecodes.dexFactory)
+    assert.equal(await dexMessage.hash(), dex.addresses.dexFactory)
     assert.equal(dexMessage.decoded.creator, pq.selectedAccount)
+    assert.deepEqual(await validatePqGenesis(JSON.parse(JSON.stringify(dex))), dex)
     const legacy = await createPqGenesis({ ...input, dexFactory: false })
     assert.equal(legacy.addresses.dexFactory, undefined)
     assert.deepEqual(await validatePqGenesis(JSON.parse(JSON.stringify(legacy))), legacy)
+    assert.equal(a.chainId, dex.chainId)
     assert.notEqual(legacy.chainId, a.chainId)
     const changed = await createPqGenesis({ ...input, target: '2000000' })
     assert.notEqual(changed.chainId, a.chainId)
@@ -107,7 +131,7 @@ test('PQ genesis is deterministic, immutable, chain-ID verified, linked, and lea
       { ...a, chainId: changed.chainId },
       { ...a, addresses: { ...a.addresses, validators: original.validators } },
       { ...a, bytecodes: { ...a.bytecodes, validators: a.bytecodes.nativeToken } },
-      { ...a, bytecodes: { ...a.bytecodes, dexFactory: a.bytecodes.nativeToken } }
+      { ...dex, bytecodes: { ...dex.bytecodes, dexFactory: dex.bytecodes.nativeToken } }
     ]) await assert.rejects(validatePqGenesis(corrupt), /mismatch/)
     await assert.rejects(createPqGenesis({ ...input, creator: 'classical' }), /canonical/)
     await assert.rejects(createPqGenesis({ ...input, initial: '99999' }), /allocate/)

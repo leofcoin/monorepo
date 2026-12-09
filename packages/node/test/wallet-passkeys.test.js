@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { WalletPasskeys, PASSKEY_STORE_KEY, passkeyError } from '../src/controllers/wallet-passkeys.js'
+import { WalletPasskeys, PASSKEY_STORE_KEY, passkeyError, walletIdentityFingerprint } from '../src/controllers/wallet-passkeys.js'
 
 const encoder = new TextEncoder()
 const password = 'fixture-only-wallet-password-🔑'
@@ -8,10 +8,10 @@ const origin = 'https://wallet.example.test'
 const b64 = value => Buffer.from(value).toString('base64url')
 
 // Synthetic authenticator only. Real AES-GCM/HKDF operations are not mocked.
-async function fixture() {
+async function fixture(identity = { multiWIF: 'fixture-encrypted-identity', walletId: 'unchanged' }) {
   const id = crypto.getRandomValues(new Uint8Array(32))
   const secret = await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
-  const values = new Map([['identity', JSON.stringify({ multiWIF: 'fixture-encrypted-identity', walletId: 'unchanged' })], ['accounts', 'fixture-accounts']])
+  const values = new Map([['identity', JSON.stringify(identity)], ['accounts', 'fixture-accounts']])
   const store = { has: async key => values.has(key), get: async key => encoder.encode(values.get(key)),
     put: async (key, value) => values.set(key, value), delete: async key => values.delete(key) }
   const requests = [], state = { modify: credential => credential, beforeGet: async () => {}, createError: null, createExtensions: {} }
@@ -61,6 +61,43 @@ test('enrolls only after verified get + PRF, encrypts locally and unlocks the or
   }
   assert.notDeepEqual(f.requests[1][1].publicKey.challenge, f.requests[2][1].publicKey.challenge)
   assert.equal('password' in record, false)
+})
+
+test('fingerprints PQ wallet profiles without a classical MultiWIF field', async () => {
+  const profile = {
+    walletId: 'lfc-pq-id-v1-public-identity',
+    network: 'leofcoin:pq',
+    scheme: 'ML-DSA-87:v1',
+    address: 'lfc-pq1:public-address',
+    encryptedBackup: 'encrypted-pq-backup'
+  }
+  const fingerprint = await walletIdentityFingerprint(profile)
+  assert.match(fingerprint, /^[A-Za-z0-9_-]{43}$/)
+  assert.notEqual(
+    await walletIdentityFingerprint({ ...profile, encryptedBackup: 'replacement-backup' }),
+    fingerprint
+  )
+})
+
+test('passkey envelopes bind PQ wallet profiles and their encrypted backups', async () => {
+  const profile = {
+    format: 'leofcoin:pq-wallet-profile',
+    version: 1,
+    walletId: 'lfc-pq-id-v1-public-identity',
+    network: 'leofcoin:pq',
+    scheme: 'ML-DSA-87:v1',
+    accountIndex: 0,
+    address: 'lfc-pq1:public-address',
+    encryptedBackup: 'encrypted-pq-backup'
+  }
+  const f = await fixture(profile)
+  await f.api.enable(password)
+  assert.equal((await f.api.status()).enabled, true)
+  assert.equal((await f.api.unlock()).password, password)
+
+  f.values.set('identity', JSON.stringify({ ...profile, encryptedBackup: 'replacement-backup' }))
+  assert.equal((await f.api.status()).enabled, false)
+  await assert.rejects(f.api.unlock(), /different wallet/)
 })
 
 test('a wrong password never creates a credential or writes an unlock record', async () => {

@@ -20,7 +20,8 @@ export function reserveNode(config: { network?: string; genesis?: PqGenesis; ide
   if (!isPqIdentityProvider(config.identity)) throw new Error('PQ network requires an explicit PQ identity provider')
   config.identity.bindChainId(config.genesis.chainId)
   for (const name of ['peernet', 'chain', 'accountStore', 'walletStore', 'blockStore', 'transactionStore',
-    'chainStore', 'stateStore', 'accountsStore', 'contractStore', 'transactionPoolStore']) {
+    'chainStore', 'dataStore', 'messageStore', 'shareStore', 'stateStore', 'accountsStore', 'contractStore',
+    'transactionPoolStore']) {
     const realm = globalThis as typeof globalThis & Record<string, unknown>
     if (realm[name]) throw new Error(`PQ realm is not empty (${name}); use a new process/isolated browser realm`)
   }

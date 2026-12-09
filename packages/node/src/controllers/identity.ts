@@ -1,18 +1,114 @@
-import { decrypt, encrypt } from '@leofcoin/identity-utils'
+import { decrypt } from '@leofcoin/identity-utils'
 import base58 from '@vandeurenglenn/base58'
-import MultiWallet from '@leofcoin/multi-wallet'
+import { PqWallet, PQ_ADDRESS_PREFIX, PQ_NETWORK, PQ_PUBLIC_KEY_BYTES, PQ_SCHEME } from '@leofcoin/pq-wallet'
+import MultiWallet from '@leofcoin/multi-wallet-legacy'
 import * as qrcode from 'qrcode'
 import QrScanner from 'qr-scanner'
+
+const PQ_PROFILE_FORMAT = 'leofcoin:pq-wallet-profile'
+const PQ_PROFILE_VERSION = 1
+
+type PqWalletProfile = {
+  format: string
+  version: number
+  network: string
+  scheme: string
+  accountIndex: number
+  walletId: string
+  address: string
+  encryptedBackup: string
+}
+
+function parsePqWalletProfile(value: unknown): PqWalletProfile {
+  let profile = value
+  if (typeof value === 'string') {
+    if (value.length > 16000) throw new TypeError('Invalid PQ wallet profile')
+    try {
+      profile = JSON.parse(value)
+    } catch (error) {
+      throw new TypeError('Invalid PQ wallet profile', { cause: error })
+    }
+  }
+  if (!profile || typeof profile !== 'object' || Array.isArray(profile))
+    throw new TypeError('Invalid PQ wallet profile')
+
+  const record = profile as Record<string, unknown>
+  const { accountIndex, walletId, address, encryptedBackup } = record
+  if (
+    Object.keys(record).sort().join(',') !==
+      'accountIndex,address,encryptedBackup,format,network,scheme,version,walletId' ||
+    record.format !== PQ_PROFILE_FORMAT ||
+    record.version !== PQ_PROFILE_VERSION ||
+    record.network !== PQ_NETWORK ||
+    record.scheme !== PQ_SCHEME ||
+    typeof accountIndex !== 'number' ||
+    !Number.isSafeInteger(accountIndex) ||
+    accountIndex < 0 ||
+    accountIndex > 0xffffffff ||
+    typeof walletId !== 'string' ||
+    !/^lfc-pq-id-v1-[0-9a-f]{64}$/.test(walletId) ||
+    typeof address !== 'string' ||
+    address.length !== PQ_ADDRESS_PREFIX.length + PQ_PUBLIC_KEY_BYTES * 2 ||
+    !address.startsWith(PQ_ADDRESS_PREFIX) ||
+    !/^[0-9a-f]+$/.test(address.slice(PQ_ADDRESS_PREFIX.length)) ||
+    typeof encryptedBackup !== 'string' ||
+    encryptedBackup.length === 0 ||
+    encryptedBackup.length > 8192
+  )
+    throw new TypeError('Invalid PQ wallet profile')
+
+  return {
+    format: PQ_PROFILE_FORMAT,
+    version: PQ_PROFILE_VERSION,
+    network: PQ_NETWORK,
+    scheme: PQ_SCHEME,
+    accountIndex,
+    walletId,
+    address,
+    encryptedBackup
+  }
+}
+
+async function restorePqWallet(profile: PqWalletProfile, password: string) {
+  const wallet = new PqWallet(profile.accountIndex)
+  try {
+    await wallet.import(password, profile.encryptedBackup)
+    if (
+      wallet.accountIndex !== profile.accountIndex ||
+      wallet.id !== profile.walletId ||
+      wallet.selectedAccount !== profile.address
+    )
+      throw new TypeError('Encrypted PQ wallet backup does not match its profile')
+    return wallet
+  } catch (error) {
+    wallet.destroy()
+    throw error
+  }
+}
 
 export type WalletAccount = [name: string, external: string, internal: string]
 
 export default class IdentityController {
   #walletInput
   #wallet
+  #walletRevision = 0
 
   constructor(network, walletInput) {
     this.network = network
     this.#walletInput = walletInput
+  }
+
+  #replaceWallet(wallet: PqWallet | InstanceType<typeof MultiWallet> | undefined) {
+    if (this.#wallet instanceof PqWallet && this.#wallet !== wallet) this.#wallet.destroy()
+    this.#wallet = wallet
+  }
+
+  #installWallet(wallet: PqWallet | InstanceType<typeof MultiWallet>, revision: number) {
+    if (revision !== this.#walletRevision) {
+      if (wallet instanceof PqWallet) wallet.destroy()
+      throw new Error('Wallet changed while the operation was in progress.')
+    }
+    this.#replaceWallet(wallet)
   }
 
   /**
@@ -20,11 +116,19 @@ export default class IdentityController {
    * @param {string} password
    * @param {Number | Boolean} keepUnlocked
    */
-  async unlock(password, keepUnlocked = false) {
+  async unlock(password: string, keepUnlocked = false) {
+    const revision = ++this.#walletRevision
     try {
+      if (this.#walletInput?.identity?.format === PQ_PROFILE_FORMAT) {
+        const profile = parsePqWalletProfile(this.#walletInput.identity)
+        const wallet = await restorePqWallet(profile, password)
+        this.#installWallet(wallet, revision)
+        return
+      }
       const decrypted = await decrypt(password, base58.decode(this.#walletInput.identity.multiWIF))
-      this.#wallet = new MultiWallet(this.network)
-      await this.#wallet.fromMultiWif(decrypted)
+      const wallet = new MultiWallet(this.network)
+      await wallet.fromMultiWif(decrypted)
+      this.#installWallet(wallet, revision)
       // if (keepUnlocked) {
       //   setTimeout(() => {
       //     this.#wallet = undefined
@@ -33,7 +137,9 @@ export default class IdentityController {
 
       // }
     } catch (error) {
-      this.#wallet = undefined
+      if (revision !== this.#walletRevision)
+        throw new Error('Wallet changed while unlocking. Retry.', { cause: error })
+      this.#replaceWallet(undefined)
       throw new Error('Could not unlock the wallet. Check your password.', { cause: error })
     }
   }
@@ -44,6 +150,17 @@ export default class IdentityController {
 
   async signer(address: string) {
     if (!this.#wallet) throw new Error('Unlock your wallet before signing.')
+    if (this.#wallet instanceof PqWallet) {
+      if (address !== this.#wallet.selectedAccount)
+        throw new Error('Selected account does not belong to the unlocked wallet.')
+      const wallet = this.#wallet
+      const revision = this.#walletRevision
+      return { sign: async (hash: Uint8Array) => {
+        if (this.#walletRevision !== revision || this.#wallet !== wallet || wallet.selectedAccount !== address)
+          throw new Error('Wallet changed; select the account again before signing.')
+        return wallet.sign(hash)
+      } }
+    }
     const accounts = await this.accounts()
     for (const offset of [1, 0]) {
       for (const [index, [, externalAddress, internalAddress]] of accounts.entries()) {
@@ -104,13 +221,38 @@ export default class IdentityController {
   }
 
   async export(password) {
+    if (this.#wallet instanceof PqWallet) {
+      return JSON.stringify({
+        format: PQ_PROFILE_FORMAT,
+        version: PQ_PROFILE_VERSION,
+        network: PQ_NETWORK,
+        scheme: PQ_SCHEME,
+        accountIndex: this.#wallet.accountIndex,
+        walletId: this.#wallet.id,
+        address: this.#wallet.selectedAccount,
+        encryptedBackup: await this.#wallet.export(password)
+      })
+    }
     return this.#wallet.export(password)
   }
 
   async import(password, encrypted) {
-    this.#wallet = new MultiWallet(this.network)
-    await this.#wallet.import(password, encrypted)
-    return this.#wallet
+    if (typeof encrypted === 'string' && encrypted.trimStart().startsWith('{'))
+      return this.importProfile(password, encrypted)
+    const revision = ++this.#walletRevision
+    const wallet = new MultiWallet(this.network)
+    await wallet.import(password, encrypted)
+    this.#installWallet(wallet, revision)
+    return wallet
+  }
+
+  async importProfile(password, value) {
+    const revision = ++this.#walletRevision
+    const profile = parsePqWalletProfile(value)
+    const wallet = await restorePqWallet(profile, password)
+    this.#installWallet(wallet, revision)
+    this.#walletInput = { identity: profile }
+    return wallet
   }
 
   async accounts() {

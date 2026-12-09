@@ -1,5 +1,7 @@
 import { hkdf } from '@noble/hashes/hkdf.js'
 import { sha256 } from '@noble/hashes/sha2.js'
+import { isPqIdentityProvider, PQ_ADDRESS_PREFIX, PQ_NETWORK, type PqIdentityProvider } from '@leofcoin/lib/pq'
+import { assertChainId } from '@leofcoin/lib/chain-identity'
 
 import {
   beaconEpochDigest,
@@ -32,10 +34,13 @@ export type PrivateBeaconEpoch = {
   secretShare: string
 }
 
+export type BeaconSealingCredential = ((bytes: Uint8Array) => Promise<Uint8Array>) |
+  (PqIdentityProvider & { readonly chainId: string | undefined; deriveBeaconStorageKey(): Uint8Array | Promise<Uint8Array> })
+
 type SealedRecord = {
   ciphertext: number[]
   nonce: number[]
-  version: 1
+  version: 1 | 2
 }
 
 const parse = (value: unknown) => {
@@ -55,19 +60,46 @@ const revive = (value: unknown): unknown => {
   return value
 }
 
-const storageKey = (prefix: string, network: string, epoch: bigint) => `${prefix}${network}/${epoch}`
+const storageScope = (network: string, chainId?: string) => {
+  if (typeof network !== 'string' || !/^[a-z0-9][a-z0-9:-]{0,79}$/.test(network))
+    throw new Error('Invalid beacon storage network')
+  return network === PQ_NETWORK ? `${network}/${assertChainId(chainId)}` : network
+}
+
+const storageKey = (prefix: string, scope: string, epoch: bigint) => `${prefix}${scope}/${epoch}`
 
 const sealingContext = (network: string, validator: string) =>
-  encoder.encode(`leofcoin-beacon-storage-v1:${network}:${validator}`)
+  encoder.encode(`leofcoin-beacon-storage-v${network === PQ_NETWORK ? 2 : 1}:${network}:${validator}`)
 
-const sealingKey = async (network: string, validator: string, sign: (bytes: Uint8Array) => Promise<Uint8Array>) => {
+const credentialScope = (network: string, validator: string, credential: BeaconSealingCredential) => {
+  if (network !== PQ_NETWORK) return storageScope(network)
+  if (!isPqIdentityProvider(credential) || credential.selectedAccount !== validator ||
+    typeof credential.deriveBeaconStorageKey !== 'function')
+    throw new Error('PQ beacon private storage requires the matching identity and a dedicated recoverable key')
+  return storageScope(network, credential.chainId)
+}
+
+const sealingKey = async (network: string, validator: string, credential: BeaconSealingCredential) => {
+  credentialScope(network, validator, credential)
+  if (network === PQ_NETWORK && typeof credential !== 'function') {
+    const key = await credential.deriveBeaconStorageKey()
+    if (!(key instanceof Uint8Array) || key.length !== 32) {
+      if (key instanceof Uint8Array) key.fill(0)
+      throw new Error('PQ beacon storage key must contain 32 bytes')
+    }
+    return key
+  }
+  if (typeof credential !== 'function') throw new Error('Classical beacon storage requires a signer')
   const context = sealingContext(network, validator)
-  const signature = await sign(sha256(context))
+  const signature = await credential(sha256(context))
   return hkdf(sha256, signature, sha256(context), context, 32)
 }
 
-const aesKey = (raw: Uint8Array, usage: KeyUsage) =>
-  globalThis.crypto.subtle.importKey('raw', Uint8Array.from(raw), { name: 'AES-GCM' }, false, [usage])
+const aesKey = async (raw: Uint8Array, usage: KeyUsage) => {
+  const copy = Uint8Array.from(raw)
+  try { return await globalThis.crypto.subtle.importKey('raw', copy, { name: 'AES-GCM' }, false, [usage]) }
+  finally { copy.fill(0); raw.fill(0) }
+}
 
 const validateCertificate = (config: BeaconEpochConfig, certificate: BeaconActivationVote[]) => {
   const digest = beaconEpochDigest(config)
@@ -86,11 +118,30 @@ const validateCertificate = (config: BeaconEpochConfig, certificate: BeaconActiv
   if (voters.size < config.threshold) throw new Error('beacon epoch certificate is below threshold')
 }
 
-export const persistPublicBeaconEpoch = async (store: Store, network: string, active: ActiveBeaconEpoch) => {
+// This lifecycle and its certificates describe the classical BLS beacon only.
+const assertClassicalBeacon = (config: BeaconEpochConfig, network?: string) => {
+  if (network === PQ_NETWORK || config.validators.some((validator) => validator.startsWith(PQ_ADDRESS_PREFIX)))
+    throw new Error('PQ beacon activation requires verified certificates and a post-quantum beacon')
+}
+
+const copyActiveBeaconEpoch = ({ config, certificate }: ActiveBeaconEpoch): ActiveBeaconEpoch => ({
+  config: {
+    epoch: config.epoch,
+    threshold: config.threshold,
+    validators: [...config.validators],
+    dealers: config.dealers.map(({ validator, commitments }) => ({ validator, commitments: [...commitments] }))
+  },
+  certificate: certificate.map((vote) => ({ ...vote }))
+})
+
+export const persistPublicBeaconEpoch = async (store: Store, network: string, active: ActiveBeaconEpoch, chainId?: string) => {
+  const scope = storageScope(network, chainId)
+  if (network === PQ_NETWORK) throw new Error('PQ beacon activation requires verified certificates and a post-quantum beacon')
   const config = canonicalBeaconEpochConfig(active.config)
+  assertClassicalBeacon(config, network)
   validateCertificate(config, active.certificate)
   await store.put(
-    storageKey(PUBLIC_PREFIX, network, config.epoch),
+    storageKey(PUBLIC_PREFIX, scope, config.epoch),
     stringify({ config, certificate: active.certificate })
   )
 }
@@ -98,12 +149,15 @@ export const persistPublicBeaconEpoch = async (store: Store, network: string, ac
 export const loadPublicBeaconEpoch = async (
   store: Store,
   network: string,
-  epoch: bigint
+  epoch: bigint,
+  chainId?: string
 ): Promise<ActiveBeaconEpoch | undefined> => {
-  const key = storageKey(PUBLIC_PREFIX, network, epoch)
+  if (network === PQ_NETWORK) throw new Error('PQ beacon activation requires verified certificates and a post-quantum beacon')
+  const key = storageKey(PUBLIC_PREFIX, storageScope(network, chainId), epoch)
   if (!(await store.has(key))) return undefined
   const active = revive(parse(await store.get(key))) as ActiveBeaconEpoch
   const config = canonicalBeaconEpochConfig(active.config)
+  assertClassicalBeacon(config, network)
   validateCertificate(config, active.certificate)
   return { config, certificate: active.certificate }
 }
@@ -113,20 +167,21 @@ export const persistPrivateBeaconEpoch = async (
   network: string,
   validator: string,
   record: PrivateBeaconEpoch,
-  sign: (bytes: Uint8Array) => Promise<Uint8Array>,
+  credential: BeaconSealingCredential,
   randomNonce = () => globalThis.crypto.getRandomValues(new Uint8Array(12))
 ) => {
+  const scope = credentialScope(network, validator, credential)
   const nonce = randomNonce()
   if (nonce.length !== 12) throw new Error('beacon storage nonce must contain 12 bytes')
   const context = sealingContext(network, validator)
-  const key = await aesKey(await sealingKey(network, validator, sign), 'encrypt')
+  const key = await aesKey(await sealingKey(network, validator, credential), 'encrypt')
   const ciphertext = await globalThis.crypto.subtle.encrypt(
     { name: 'AES-GCM', iv: nonce, additionalData: context, tagLength: 128 },
     key,
     stringify(record)
   )
-  const sealed: SealedRecord = { version: 1, nonce: [...nonce], ciphertext: [...new Uint8Array(ciphertext)] }
-  await store.put(storageKey(PRIVATE_PREFIX, network, record.epoch), stringify(sealed))
+  const sealed: SealedRecord = { version: network === PQ_NETWORK ? 2 : 1, nonce: [...nonce], ciphertext: [...new Uint8Array(ciphertext)] }
+  await store.put(storageKey(PRIVATE_PREFIX, scope, record.epoch), stringify(sealed))
 }
 
 export const loadPrivateBeaconEpoch = async (
@@ -134,16 +189,16 @@ export const loadPrivateBeaconEpoch = async (
   network: string,
   validator: string,
   epoch: bigint,
-  sign: (bytes: Uint8Array) => Promise<Uint8Array>
+  credential: BeaconSealingCredential
 ): Promise<PrivateBeaconEpoch | undefined> => {
-  const storage = storageKey(PRIVATE_PREFIX, network, epoch)
+  const storage = storageKey(PRIVATE_PREFIX, credentialScope(network, validator, credential), epoch)
   if (!(await store.has(storage))) return undefined
   const sealed = parse(await store.get(storage)) as SealedRecord
-  if (sealed.version !== 1 || sealed.nonce.length !== 12 || sealed.ciphertext.length < 17) {
+  if (sealed.version !== (network === PQ_NETWORK ? 2 : 1) || sealed.nonce.length !== 12 || sealed.ciphertext.length < 17) {
     throw new Error('invalid sealed beacon epoch record')
   }
   const context = sealingContext(network, validator)
-  const key = await aesKey(await sealingKey(network, validator, sign), 'decrypt')
+  const key = await aesKey(await sealingKey(network, validator, credential), 'decrypt')
   const plaintext = await globalThis.crypto.subtle.decrypt(
     { name: 'AES-GCM', iv: new Uint8Array(sealed.nonce), additionalData: context, tagLength: 128 },
     key,
@@ -154,10 +209,11 @@ export const loadPrivateBeaconEpoch = async (
   return record
 }
 
-export const clearBeaconEpochStorage = async (stores: Store[], network: string) => {
+export const clearBeaconEpochStorage = async (stores: Store[], network: string, chainId?: string) => {
+  const scope = storageScope(network, chainId)
   for (const store of stores) {
     for (const key of await store.keys()) {
-      if (key.startsWith(`${PRIVATE_PREFIX}${network}/`) || key.startsWith(`${PUBLIC_PREFIX}${network}/`)) {
+      if (key.startsWith(`${PRIVATE_PREFIX}${scope}/`) || key.startsWith(`${PUBLIC_PREFIX}${scope}/`)) {
         await store.delete(key)
       }
     }
@@ -167,13 +223,15 @@ export const clearBeaconEpochStorage = async (stores: Store[], network: string) 
 /** Height-driven lifecycle. Failed future ceremonies never replace the last active key. */
 export class BeaconLifecycle {
   readonly epochLength: number
+  readonly #network?: string
   #active?: ActiveBeaconEpoch
   #pending = new Map<bigint, ActiveBeaconEpoch>()
 
-  constructor(epochLength: number) {
+  constructor(epochLength: number, network?: string) {
     if (!Number.isSafeInteger(epochLength) || epochLength < 2)
       throw new RangeError('beacon epoch length must be at least 2')
     this.epochLength = epochLength
+    this.#network = network
   }
 
   epochAtHeight(height: number): bigint {
@@ -187,14 +245,16 @@ export class BeaconLifecycle {
 
   stage(active: ActiveBeaconEpoch) {
     const config = canonicalBeaconEpochConfig(active.config)
+    assertClassicalBeacon(config, this.#network)
     validateCertificate(config, active.certificate)
-    this.#pending.set(config.epoch, { config, certificate: [...active.certificate] })
+    this.#pending.set(config.epoch, copyActiveBeaconEpoch({ config, certificate: active.certificate }))
   }
 
   restore(active: ActiveBeaconEpoch) {
     const config = canonicalBeaconEpochConfig(active.config)
+    assertClassicalBeacon(config, this.#network)
     validateCertificate(config, active.certificate)
-    this.#active = { config, certificate: [...active.certificate] }
+    this.#active = copyActiveBeaconEpoch({ config, certificate: active.certificate })
   }
 
   advance(height: number): ActiveBeaconEpoch | undefined {
@@ -204,16 +264,16 @@ export class BeaconLifecycle {
       this.#active = pending
       this.#pending.delete(epoch)
     }
-    return this.#active
+    return this.#active && copyActiveBeaconEpoch(this.#active)
   }
 
   get active(): ActiveBeaconEpoch | undefined {
-    return this.#active
+    return this.#active && copyActiveBeaconEpoch(this.#active)
   }
 }
 
-const storedEpochs = async (store: Store, prefix: string, network: string): Promise<bigint[]> => {
-  const scoped = `${prefix}${network}/`
+const storedEpochs = async (store: Store, prefix: string, scope: string): Promise<bigint[]> => {
+  const scoped = `${prefix}${scope}/`
   return (await store.keys())
     .filter((key) => key.startsWith(scoped))
     .map((key) => key.slice(scoped.length))
@@ -229,17 +289,20 @@ export const restoreBeaconLifecycle = async (
   validator: string,
   height: number,
   epochLength: number,
-  sign: (bytes: Uint8Array) => Promise<Uint8Array>
+  credential: BeaconSealingCredential
 ): Promise<{ lifecycle: BeaconLifecycle; privateEpoch?: PrivateBeaconEpoch }> => {
-  const lifecycle = new BeaconLifecycle(epochLength)
+  const scope = credentialScope(network, validator, credential)
+  if (network === PQ_NETWORK) throw new Error('PQ beacon activation requires verified certificates and a post-quantum beacon')
+  const lifecycle = new BeaconLifecycle(epochLength, network)
   const currentEpoch = lifecycle.epochAtHeight(height)
-  const epochs = await storedEpochs(publicStore, PUBLIC_PREFIX, network)
+  const epochs = await storedEpochs(publicStore, PUBLIC_PREFIX, scope)
   const activeEpoch = epochs.find((epoch) => epoch <= currentEpoch)
   if (activeEpoch === undefined) return { lifecycle }
 
-  const active = await loadPublicBeaconEpoch(publicStore, network, activeEpoch)
+  const active = await loadPublicBeaconEpoch(publicStore, network, activeEpoch,
+    network === PQ_NETWORK && typeof credential !== 'function' ? credential.chainId : undefined)
   if (!active) throw new Error('beacon public epoch disappeared during restore')
   lifecycle.restore(active)
-  const privateEpoch = await loadPrivateBeaconEpoch(privateStore, network, validator, activeEpoch, sign)
+  const privateEpoch = await loadPrivateBeaconEpoch(privateStore, network, validator, activeEpoch, credential)
   return privateEpoch ? { lifecycle, privateEpoch } : { lifecycle }
 }

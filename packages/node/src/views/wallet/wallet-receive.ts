@@ -4,6 +4,7 @@ import './../../elements/hero.js'
 import * as qrcode from 'qrcode'
 import { write, NFC_SUPPORT } from './../../integrations/nfc.js'
 import { getSelectedNetwork } from '../../network-selection.js'
+import { formatShareableAddress, PQ_NETWORK, PQ_PAYMENT_PREFIX } from '@leofcoin/lib/pq'
 
 type WalletState = {
   selectedAccount?: string
@@ -62,10 +63,11 @@ export class WalletReceive extends LitElement {
       return
     }
 
+    const network = this.address.startsWith(PQ_PAYMENT_PREFIX) ? PQ_NETWORK : getSelectedNetwork().network
     const params = new URLSearchParams({
       to: this.address,
       protocol: 'url',
-      network: getSelectedNetwork().network
+      network
     })
 
     if (this.amount) params.set('amount', this.amount)
@@ -77,7 +79,7 @@ export class WalletReceive extends LitElement {
     this.requestText = JSON.stringify(
       {
         action: 'pay',
-        network: getSelectedNetwork().network,
+        network,
         to: this.address,
         amount: this.amount || undefined,
         description: this.note || undefined,
@@ -88,7 +90,9 @@ export class WalletReceive extends LitElement {
     )
 
     try {
-      const qrCodeDataUrl = await qrcode.toDataURL(this.requestUrl)
+      const qrCodeDataUrl = this.address.startsWith(PQ_PAYMENT_PREFIX)
+        ? await qrcode.toDataURL(this.address, { errorCorrectionLevel: 'L' })
+        : await qrcode.toDataURL(this.requestUrl)
       if (revision === this.#requestRevision) {
         this.qrCodeDataUrl = qrCodeDataUrl
         this.qrError = ''
@@ -103,7 +107,7 @@ export class WalletReceive extends LitElement {
 
   #syncAddressFromWallet() {
     const account = this.wallet?.selectedAccount || this.wallet?.accounts?.[this.wallet.selectedAccountIndex || 0]?.[1] || ''
-    this.address = account
+    this.address = formatShareableAddress(account)
   }
 
   static styles = [
@@ -320,7 +324,9 @@ export class WalletReceive extends LitElement {
               this.note = (event.target as HTMLInputElement).value
             }} /></label>
 
-          <span class="hint">Share this QR or link to request a payment.</span>
+          <span class="hint">${this.address.startsWith(PQ_PAYMENT_PREFIX)
+            ? 'The QR contains only the address. Amount and note are included only in the request link.'
+            : 'Share this QR or link to request a payment.'}</span>
 
           <div class="actions">
             <button ?disabled=${!this.address} @click=${this.#copyAddress}>Copy address</button>

@@ -1,6 +1,7 @@
 import { parseUnits, formatUnits } from '@leofcoin/utils'
 import { calculateFee, signTransaction } from '@leofcoin/lib'
-import MultiWallet from '@leofcoin/multi-wallet'
+import { PQ_NETWORK, PQ_SIGNATURE_BYTES, decodePqPaymentAddress, pqAddress, pqPublicKey } from '@leofcoin/lib/pq'
+import MultiWallet from '@leofcoin/multi-wallet-legacy'
 import { getSelectedNetwork } from '../network-selection.js'
 import { BinaryWriter, varUintLength } from '@leofcoin/binary'
 import base58 from '@vandeurenglenn/base58'
@@ -9,6 +10,11 @@ export const errorMessage = (error) => error?.error?.message || error?.error || 
 
 export async function validateRecipientAddress(address, network = getSelectedNetwork().network) {
   address = String(address || '').trim()
+  if (network === PQ_NETWORK) {
+    try { decodePqPaymentAddress(address) }
+    catch { throw new Error('Enter a valid checksummed post-quantum Leofcoin address.') }
+    return address
+  }
   if (!/^[1-9A-HJ-NP-Za-km-z]{40,100}$/.test(address)) throw new Error('Enter a valid Leofcoin address.')
   try {
     await new MultiWallet(network).fromAddress(address, null, network)
@@ -38,7 +44,8 @@ export function networkStatus(chain, peernet) {
 async function transferInput({ chain, peernet, from, to, amount }) {
   if (!networkStatus(chain, peernet).ready)
     throw new Error('Wait until your node is connected and synced before sending.')
-  to = await validateRecipientAddress(to)
+  const network = peernet?.ledgerNetwork ?? getSelectedNetwork().network
+  to = await validateRecipientAddress(to, network)
   const value = String(amount || '').trim()
   if (!/^\d+(\.\d{1,18})?$/.test(value)) throw new Error('Enter a positive amount with at most 18 decimal places.')
   const units = parseUnits(value)
@@ -47,22 +54,25 @@ async function transferInput({ chain, peernet, from, to, amount }) {
     from,
     to: chain.nativeToken,
     method: 'transfer',
-    params: [to, units.toString()]
+    params: [network === PQ_NETWORK ? pqAddress(decodePqPaymentAddress(to)) : to, units.toString()]
   })
-  return { from, to, units, raw }
+  return { from, to, units, raw, network }
 }
 
-// Schnorr signatures have a fixed 64-byte body. Derive the framing from the
-// public account, not a private signer. An all-FF body bounds the base58 length;
-// exact fees are recalculated from the real signature at confirmation.
+// The all-FF body bounds the encoded signature length without signing.
 export async function previewTransfer(options) {
-  const { from, to, units, raw } = await transferInput(options)
-  const network = getSelectedNetwork().network
-  const publicWallet = new MultiWallet(network)
-  await publicWallet.fromAddress(from, null, network)
-  const version = publicWallet.version, codec = publicWallet.network.multiCodec
-  const writer = new BinaryWriter(varUintLength(version) + varUintLength(codec) + 64)
-  const signature = base58.encode(writer.writeVarUint(version).writeVarUint(codec).writeBytes(new Uint8Array(64).fill(255)).finish())
+  const { from, to, units, raw, network } = await transferInput(options)
+  let signature
+  if (network === PQ_NETWORK) {
+    pqPublicKey(from)
+    signature = base58.encode(new Uint8Array(PQ_SIGNATURE_BYTES).fill(255))
+  } else {
+    const publicWallet = new MultiWallet(network)
+    await publicWallet.fromAddress(from, null, network)
+    const version = publicWallet.version, codec = publicWallet.network.multiCodec
+    const writer = new BinaryWriter(varUintLength(version) + varUintLength(codec) + 64)
+    signature = base58.encode(writer.writeVarUint(version).writeVarUint(codec).writeBytes(new Uint8Array(64).fill(255)).finish())
+  }
   const fee = BigInt(await calculateFee({ ...raw, signature }))
   const value = await options.chain.balanceOf(from)
   if (value === undefined || value === null) throw new Error('Your balance is not available yet. Wait for sync and try again.')
