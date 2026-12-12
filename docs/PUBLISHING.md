@@ -27,51 +27,44 @@ without writing files.
 Version-only changes and changelog edits do not cause another bump. Changes to
 source, tests, build configuration, or package dependencies do.
 
-## Publish after merge
+## Stage after merge
 
-On a clean `main` branch, run:
+Use **Release packages → Run workflow → prepare** on main to open the version
+PR, or prepare it manually as above. Squash-merge the reviewed PR. A successful
+**Tests** push run on main triggers **Release packages**. The job checks that
+both **Tests** and **PQ network** passed for the exact commit checked out on
+main, builds and tests the packages, then uses `npm stage publish` with
+provenance and GitHub OIDC. It never directly publishes or approves a version.
 
-```sh
-npm run release:publish
-```
+Only pending or new public workspaces are staged, dependencies first. Already
+published versions are skipped even if another version is tagged latest.
+Preview the plan with `npm run release:stage -- --dry-run`. The legacy
+`release:publish` and `release` scripts also use staging.
 
-Publishing refuses to run from another branch or a dirty working tree. It builds
-and tests the repository, then publishes local package versions that are newer
-than npm. Workspace dependencies are published before their dependants.
+Review the Actions summary and the staged packages on npm. Once all required
+versions have passed npm validation, select them as a batch and approve on npm.
+Check the published versions before updating servers. Batch approval is not
+an atomic release.
 
-Publishing uses npm Trusted Publishing with GitHub Actions OIDC. It does not
-use a long-lived npm publish token.
+### Retry a partial upload
 
-## GitHub Actions
+An upload failure does not stop the remaining uploads, but the job reports
+failure. OIDC cannot list existing stages. Check npm before retrying: versions
+awaiting approval are not yet public and npm rejects duplicate stages.
+Use **Release packages → Run workflow → stage** on main with the optional
+`packages` input set to only the missing workspace names, for example
+`@leofcoin/storage,@leofcoin/chain`. Leaving it blank stages all pending versions.
 
-The **Release packages** workflow exposes the same process through
-`workflow_dispatch`:
+## Trusted publishers
 
-1. Run it with `prepare` to open a pull request containing the detected patch
-   bumps.
-2. Merge that pull request after CI succeeds.
-3. Run it with `publish` to build, test, and publish the merged versions.
+For **each** public workspace, configure the npm trusted publisher:
 
-Before publishing a package for the first time, configure its npm Trusted
-Publisher with:
-
-- Provider: GitHub Actions
-- Organization or user: `leofcoin`
-- Repository: `monorepo`
+- GitHub Actions: `leofcoin/monorepo`
 - Workflow filename: `release-packages.yml`
-- Allowed action: `npm publish`
+- Environment: leave empty
+- Allowed action: `npm stage publish` only. Remove direct `npm publish` permission.
 
-Every public workspace package must be configured once. The workflow requests
-GitHub's `id-token: write` permission, npm exchanges that identity for a
-short-lived credential, and npm attaches provenance to public packages
-automatically.
-
-With an interactive npm login that owns all workspace packages, configure them
-in one pass:
-
-```sh
-npm run release:trust
-```
-
-This invokes npm's official `npm trust github` command for every public
-workspace. It does not publish packages.
+Changing this workflow does not modify existing npm permissions. A maintainer
+authenticated to npm can use `npm run release:trust` to configure the public
+workspaces. Review any existing publishers first. Never put a long-lived npm
+token in the workflow.

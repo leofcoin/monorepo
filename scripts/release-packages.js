@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process'
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { assertPublishableWorkspaceGraph } from './release-dependencies.js'
+import { planStage, stagePackages, stageSummary } from './release-stage.js'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const command = process.argv[2] ?? 'status'
@@ -60,6 +61,7 @@ const registryMetadata = (name) => {
   try {
     const fields = [
       'version',
+      'versions',
       'gitHead',
       'time',
       'type',
@@ -78,7 +80,7 @@ const registryMetadata = (name) => {
       'peerDependencies',
       'peerDependenciesMeta',
     ]
-    const output = run('npm', ['view', name, ...fields, '--json'])
+    const output = run('npm', ['view', name, ...fields, '--json', '--prefer-online'])
     const metadata = JSON.parse(output)
     const version = Array.isArray(metadata.version) ? metadata.version.at(-1) : metadata.version
     return {
@@ -275,70 +277,28 @@ const prepare = () => {
   )
 }
 
-const topologicalPending = (items) => {
-  const pending = new Map(
-    items
-      .filter(({ state }) => state === 'pending' || state === 'unpublished')
-      .map((item) => [item.workspace.manifest.name, item]),
-  )
-  const ordered = []
-  const visiting = new Set()
-
-  const visit = (item) => {
-    const name = item.workspace.manifest.name
-    if (ordered.includes(item)) return
-    if (visiting.has(name)) throw new Error(`Circular workspace dependency involving ${name}`)
-    visiting.add(name)
-    const manifest = item.workspace.manifest
-    for (const dependencies of [
-      manifest.dependencies,
-      manifest.optionalDependencies,
-      manifest.peerDependencies,
-    ]) {
-      for (const dependency of Object.keys(dependencies ?? {})) {
-        if (pending.has(dependency)) visit(pending.get(dependency))
-      }
-    }
-    visiting.delete(name)
-    ordered.push(item)
-  }
-
-  for (const item of pending.values()) visit(item)
-  return ordered
-}
-
-const publish = () => {
-  const items = inspect()
-  const pending = topologicalPending(items)
-  if (!pending.length) {
-    print(items)
-    console.log('\nNothing to publish.')
-    return
-  }
-
-  if (!dryRun) {
+const stage = () => {
+  const plan = planStage(inspect(), process.env.RELEASE_PACKAGES)
+  if (plan.ordered.length && !dryRun) {
     const branch = run('git', ['branch', '--show-current'])
-    if (branch !== 'main') throw new Error(`Publishing is only allowed from main, not ${branch}.`)
-    const dirty = run('git', ['status', '--porcelain'])
-    if (dirty) throw new Error('Publishing requires a clean working tree.')
+    if (branch !== 'main') throw new Error(`Staging is only allowed from main, not ${branch}.`)
+    if (run('git', ['status', '--porcelain'])) throw new Error('Staging requires a clean working tree.')
     run('npm', ['run', 'build'], { stdio: 'inherit' })
     run('npm', ['test'], { stdio: 'inherit' })
   }
 
-  for (const item of pending) {
-    const { name, version } = item.workspace.manifest
-    console.log(`\nPublishing ${name}@${version}${dryRun ? ' (dry run)' : ''}...`)
-    run(
-      'npm',
-      ['publish', '--workspace', name, '--access', 'public', ...(dryRun ? ['--dry-run'] : [])],
-      { stdio: 'inherit' },
-    )
+  const results = stagePackages(plan, run, dryRun)
+  console.table(results)
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, stageSummary(results))
   }
+  if (results.some(({ status }) => status === 'failed')) process.exitCode = 1
 }
 
 const trust = () => {
   for (const workspace of workspaces) {
     console.log(`\nConfiguring trusted publishing for ${workspace.manifest.name}...`)
+    if (dryRun) continue
     run(
       'npm',
       [
@@ -349,7 +309,7 @@ const trust = () => {
         'leofcoin/monorepo',
         '--file',
         'release-packages.yml',
-        '--allow-publish',
+        '--allow-stage-publish',
         '--yes',
       ],
       { stdio: 'inherit' },
@@ -363,10 +323,10 @@ try {
   assertPublishableWorkspaceGraph(allWorkspaces.map(({ manifest }) => manifest))
   if (command === 'status') print(inspect())
   else if (command === 'prepare') prepare()
-  else if (command === 'publish') publish()
+  else if (command === 'stage' || command === 'publish') stage()
   else if (command === 'trust') trust()
   else
-    throw new Error(`Unknown command "${command}". Use status, prepare, publish, or trust.`)
+    throw new Error(`Unknown command "${command}". Use status, prepare, stage, or trust.`)
 } catch (error) {
   console.error(`release-packages: ${error.message}`)
   process.exitCode = 1
