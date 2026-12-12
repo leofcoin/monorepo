@@ -52,6 +52,28 @@ jobs:
           npm ci
           npm install --no-save --ignore-scripts .pq-deps/*.tgz
           npm run build:core
-      - name: Real Star, validator, cold sync and restart
+      - name: Assemble isolated server candidate from the built packages
+        run: |
+          mkdir "$RUNNER_TEMP/pq-server"
+          cp .pq-deps/*.tgz "$RUNNER_TEMP/pq-server/"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/pq-server" -w @leofcoin/addresses -w @leofcoin/lib -w @leofcoin/workers -w @leofcoin/chain -w @leofcoin/launch-chain
+          cp test/pq-network.integration.js "$RUNNER_TEMP/pq-server/"
+          mkdir "$RUNNER_TEMP/pq-server/fixtures"
+          cp test/fixtures/pq-network-peer.js "$RUNNER_TEMP/pq-server/fixtures/"
+          cp test/fixtures/pq-server/package.json "$RUNNER_TEMP/pq-server/"
+          cd "$RUNNER_TEMP/pq-server"
+          npm install --ignore-scripts --no-audit --no-fund ./*.tgz
+          npm ls @netpeer/swarm @leofcoin/peernet @leofcoin/chain
+      - name: Real Star, validator, cold sync and restart outside the workspace
         timeout-minutes: 4
-        run: node --test test/pq-network.integration.js
+        working-directory: ${{ runner.temp }}/pq-server
+        run: node --test pq-network.integration.js
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pq-server-experimental
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/pq-server/*.tgz
+            ${{ runner.temp }}/pq-server/package.json
+            ${{ runner.temp }}/pq-server/package-lock.json

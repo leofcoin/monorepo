@@ -2,11 +2,11 @@
 
 > launch chain & peernet (reuses exposed transports when already running)
 
-## PQ operator mode — offline only
+## PQ operator mode — offline by default
 
-This checkout adds an explicit **offline** ML-DSA-87 wallet and validator path.
-It is not a public server/Star upgrade: PQ peer transport, missing-content sync,
-and HTTP/WebSocket API listeners remain disabled. Do not replace a running
+This checkout adds an explicit ML-DSA-87 wallet and validator path.
+It is not a public server/Star upgrade: HTTP/WebSocket API listeners remain
+disabled even in the optional SPQ/1 test mode. Do not replace a running
 Peach server with this mode or delete existing chain data. It requires the
 matching packages from this checkout; older npm releases do not have this CLI.
 
@@ -43,13 +43,25 @@ leofcoin validator --network leofcoin:pq \
 The defaults are `~/.leofcoin/pq` and its private profile/password files, so
 restarts need no interactive password. The launcher validates the bounded
 genesis file before unlocking its wallet and uses its validator contract,
-not the bundled Peach contract. It never falls back to classical signing or
-starts Star discovery. `--star`, HTTP and WebSocket port overrides are errors
-in PQ mode; endpoints are off by default. `node` does not participate;
+not the bundled Peach contract. It never falls back to classical signing.
+HTTP and WebSocket port overrides are errors. `node` does not participate;
 `validator` still enforces the genesis validator contract. At present only an
 already registered local validator can operate offline: registration requiring
-another online validator cannot finalize without the blocked peer transport.
+another online validator cannot finalize offline.
 Only disposable private test chains are supported, not a network rollout.
+
+For private network tests, install the matching SPQ-enabled Swarm, Peernet,
+chain and launcher builds. Add `--experimental-pq-network --star wss://star.example.org`
+to the command above and to each other PQ node, replacing the example URL
+with your test Star. Without the flag, stars are rejected; without a Star,
+the flag is rejected. Only loopback allows plain `ws:`. SPQ/1 is experimental
+and unaudited. A Star can discover remote peers, even on loopback.
+
+At first opt-in the launcher generates a separate random host signing seed
+and saves it encrypted as `pq-routing.key` (0600), bound to the unlocked
+account and genesis. Never clone that file to another host. Losing it causes
+a fresh routing ID at next online start; an invalid existing file fails
+closed. The host ID is not a wallet address or permission to validate.
 
 ## usage
 

@@ -1,14 +1,22 @@
 import assert from 'node:assert/strict'
-import { fork } from 'node:child_process'
+import { execFileSync, fork } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import Server from '@netpeer/swarm/server'
 import { createPqGenesis } from '@leofcoin/lib/pq-genesis'
-import { initializePqWallet } from '../packages/launch-chain/exports/pq-profile.js'
+import { encodePqPaymentAddress, pqPublicKey } from '@leofcoin/lib/pq'
+import { fileURLToPath } from 'node:url'
+
+async function initializePqWallet({ root }) {
+  const cli = fileURLToPath(new URL('./cli.js', import.meta.resolve('@leofcoin/launch-chain/node')))
+  execFileSync(process.execPath, [cli, 'pq-wallet-init', '--root', root], { timeout: 15_000 })
+  const { address: account } = JSON.parse(await readFile(join(root, 'pq-wallet.json'), 'utf8'))
+  return { account, paymentAddress: encodePqPaymentAddress(pqPublicKey(account)) }
+}
 
 test('SPQ validator and independent node agree on a real transfer after cold sync and restart',
   { timeout: 150_000 }, async t => {

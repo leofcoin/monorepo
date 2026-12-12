@@ -22,7 +22,7 @@ const requirePrivateFilesystem = () => {
 export const pqDataDirectory = (root?: string) => resolve(homedir(), root || '.leofcoin/pq')
 
 const assertPrivate = (metadata: Awaited<ReturnType<typeof lstat>>, label: string) => {
-  if (process.platform !== 'win32' && ((metadata.mode & 0o077) !== 0 ||
+  if (process.platform !== 'win32' && ((Number(metadata.mode) & 0o077) !== 0 ||
     (typeof process.getuid === 'function' && metadata.uid !== process.getuid())))
     throw new Error(`${label} must be owned by this user and accessible only to this user`)
 }

@@ -1,12 +1,12 @@
 # PQ network rollout gates
 
-## Current status: offline experiment, not server-ready
+## Current status: experimental opt-in, not production-ready
 
 `leofcoin:pq` has ML-DSA-87 wallet, transaction, consensus-message and block
 producer signatures. This does **not** make the deployed server, Peernet,
 Spaces, or the complete protocol post-quantum secure. Do not update a public
-network expecting PQ peers to connect: PQ peer transport is deliberately
-disabled. No production genesis, funds migration, or remote deployment is
+network expecting PQ peers to connect: [private SPQ/1 tests](experimental-pq.md)
+require matching builds and explicit opt-in. No production genesis, funds migration, or remote deployment is
 performed by this work.
 
 The following boundaries are separate:
@@ -14,7 +14,7 @@ The following boundaries are separate:
 | Boundary | Current implementation | Deployment gate |
 | --- | --- | --- |
 | Ledger signatures | ML-DSA-87, explicit validated genesis/chain context, no classical fallback | Multi-process, multi-validator runtime/fault coverage and review |
-| Peer sessions | Swarm WebRTC, WebTransport relay and Star-circuit transports have no enforced PQ end-peer session | A versioned, authenticated confidential session implementation across Peernet/Swarm |
+| Peer sessions | Opt-in required SPQ/1 at Swarm's peer boundary | Independent review, released SDKs and real native/browser transport matrix |
 | Randomness beacon | Classical BLS threshold proofs/DKG and secp256k1 ECDH share envelopes | Reviewed PQ-compatible beacon design or an explicit consensus specification without that beacon |
 | Chat/Spaces | P-256 ECDH encryption-key agreement and P-256 ECDSA device/certificate signatures | Separately versioned PQ messaging/key-distribution protocol and migration |
 | Passkey unlock | WebAuthn PRF wraps an encrypted wallet-profile password | Remains device/browser authentication; not a replacement for PQ ledger signatures or sessions |
@@ -31,10 +31,11 @@ verified, not inferred from a URL or installed Node.js version.
 
 ## Preserve the existing fail-closed boundaries
 
-- `packages/chain/src/star-namespace.ts` rejects PQ stars, transport overrides,
-  and automatic startup, and installs an immutable rejecting `start` method.
-- `packages/chain/src/connection-monitor.ts` does not start PQ reconnect or
-  fallback discovery.
+- Without an SDK-issued session, the PQ chain rejects stars and automatic
+  startup and installs an immutable rejecting `start` method. Transport
+  overrides remain forbidden. Online sessions pin security and routing ID.
+- The PQ connection monitor only runs for SPQ-enabled nodes. It does not
+  probe external DNS or dial fallback network stars.
 - `packages/chain/src/consensus/beacon.ts`, `beacon-round.ts`, and
   `beacon-envelope.ts` reject the classical beacon path for `leofcoin:pq`.
 - `verifyPqBeaconActivationCertificate` verifies an immutable certificate of

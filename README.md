@@ -43,9 +43,10 @@ An input has this shape (replace every placeholder with reviewed values):
 
 This is a private-chain prototype, not a production-ready quantum-secure
 network. The browser wallet does not yet start a PQ chain, and other consensus
-and transport cryptography still needs a post-quantum cutover. PQ peer transport
-is disabled, including loopback bootstrap; only isolated offline operation is
-supported. The browser uses a private workspace snapshot of wallet v8. The shareable
+and transport cryptography still needs review. PQ peer transport is offline
+by default. [Experimental SPQ/1](docs/experimental-pq.md) requires matching
+Peernet and Swarm builds, explicit opt-in and an explicit Star. The browser
+uses a private workspace snapshot of wallet v8. The shareable
 `LFC-PQ1:` payment form has a SHA-256 checksum and is decoded to the existing
 internal `lfc-pq1:` account before a transfer. The checksum does not authenticate
 the recipient or identify a genesis. PQ address QR codes are dense; the QR
