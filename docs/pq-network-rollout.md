@@ -102,8 +102,7 @@ production-safe merely because its individual primitives are standardized.
    matrix. Only then enable a **disposable private** network behind an explicit
    release gate, with a reviewed rollback plan and operational visibility.
 
-The user requested verification in GitHub Actions; local tests/builds are not
-part of this workflow. A green build is a release prerequisite, not a
-cryptographic audit. No milestone here authorizes deleting old roots,
+GitHub Actions verifies these release boundaries. A green build is a release
+prerequisite, not a cryptographic audit. No milestone here authorizes deleting old roots,
 rewriting an existing public genesis, automatically migrating balances, or
 changing a deployed server.

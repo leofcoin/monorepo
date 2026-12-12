@@ -49,6 +49,7 @@ export const validateIntervalMinutes = (value: number): number => {
 }
 
 export const startValidator = async (options: ValidatorOptions = {}): Promise<ValidatorHandle> => {
+  if (options.signal?.aborted) throw options.signal.reason ?? new Error('validator startup aborted')
   const network = options.network ?? 'leofcoin:peach'
   const networkVersion = options.networkVersion ?? network.split(':')[1] ?? 'peach'
   const intervalMinutes = validateIntervalMinutes(options.intervalMinutes ?? 5)

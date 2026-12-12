@@ -6,6 +6,15 @@ import test from 'node:test'
 import { initializePqWallet, loadPqWallet, readBoundedFile, PQ_PROFILE_FILENAME, PQ_PASSWORD_FILENAME } from '../exports/pq-profile.js'
 import { parseCliOptions } from '../exports/cli-options.js'
 import { startNode } from '../exports/node.js'
+import { startValidator } from '../exports/validator.js'
+
+test('pre-aborted startup never opens or unlocks a node or validator wallet', async () => {
+  const reason = new Error('operator cancelled before startup')
+  const signal = AbortSignal.abort(reason)
+  for (const start of [startNode, startValidator]) {
+    await assert.rejects(start({ network: 'leofcoin:pq', signal }), error => error === reason)
+  }
+})
 
 test('PQ operator options are explicit and fail before opening a node realm', async () => {
   assert.equal(parseCliOptions(['pq-wallet-init']).command, 'pq-wallet-init')
