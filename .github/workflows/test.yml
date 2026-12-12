@@ -36,9 +36,13 @@ jobs:
         run: |
           export CHROME_BIN="$(command -v google-chrome)"
           test -n "$CHROME_BIN"
-          node --test packages/storage/test/browser-namespace-chrome.test.js packages/chain/test/unit/pq-browser-chrome.test.js test/pq-genesis-cli.test.js test/release-dependencies.test.js
+          node --test --test-concurrency=1 packages/storage/test/browser-namespace-chrome.test.js packages/chain/test/unit/pq-browser-chrome.test.js test/pq-genesis-cli.test.js test/release-dependencies.test.js
 
       - name: Run tests
+        env:
+          # Real browsers run once in the explicit gate above, not again when
+          # the hosted runner happens to supply a global CHROME_BIN value.
+          CHROME_BIN: ''
         run: npm test
 
       - name: Test shared genesis planner and browser controllers
