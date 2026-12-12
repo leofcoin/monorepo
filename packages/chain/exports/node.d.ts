@@ -1,4 +1,15 @@
+export type PqSession = {
+  readonly routingId: string
+  readonly security: { readonly mode: 'required-pq'; readonly provider: { readonly peerId: string } }
+  destroy(): void
+}
+
 export type NodeOptions = {
+  genesis?: import('@leofcoin/lib/pq-genesis').PqGenesis
+  identity?: object
+  pqSession?: PqSession
+  protocolVersion?: string
+  chainId?: string
   network?: string
   networkVersion?: string
   version?: string
@@ -14,6 +25,7 @@ export type NodeOptions = {
 }
 
 export default class Node {
+  static createPqSession(seed: Uint8Array, options: { allowExperimental: true }): Promise<PqSession>
   constructor(config?: NodeOptions, password?: string)
   ready: Promise<this>
 }

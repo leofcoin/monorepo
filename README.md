@@ -43,9 +43,10 @@ An input has this shape (replace every placeholder with reviewed values):
 
 This is a private-chain prototype, not a production-ready quantum-secure
 network. The browser wallet does not yet start a PQ chain, and other consensus
-and transport cryptography still needs a post-quantum cutover. PQ peer transport
-is disabled, including loopback bootstrap; only isolated offline operation is
-supported. The browser uses a private workspace snapshot of wallet v8. The shareable
+and transport cryptography still needs review. PQ peer transport is offline
+by default. [Experimental SPQ/1](docs/experimental-pq.md) requires matching
+Peernet and Swarm builds, explicit opt-in and an explicit Star. The browser
+uses a private workspace snapshot of wallet v8. The shareable
 `LFC-PQ1:` payment form has a SHA-256 checksum and is decoded to the existing
 internal `lfc-pq1:` account before a transfer. The checksum does not authenticate
 the recipient or identify a genesis. PQ address QR codes are dense; the QR
@@ -54,6 +55,14 @@ Experimental PQ beacon shares use a dedicated, chain-bound wallet-derived key,
 not randomized ML-DSA signatures. PQ activation through the persistent beacon
 lifecycle is disabled until certificates are verified against canonical
 validator state and the classical beacon is replaced.
+
+The explicit offline operator path is `npm run pq:wallet:init`, followed by
+`npm run pq:validator -- --genesis /absolute/path/pq-genesis.json` (or `pq:node`).
+It uses a dedicated encrypted host profile and private generated password;
+existing wallets are not migrated or replaced. See the
+[offline instructions](docs/experimental-pq.md#offline-operator-commands) and
+[remaining network rollout gates](docs/pq-network-rollout.md). **Do not update
+the public server expecting connected PQ nodes yet.**
 
 `@leofcoin/storage` is maintained locally in [packages/storage](./packages/storage).
 Both core build/test scripts include it before dependent packages; existing

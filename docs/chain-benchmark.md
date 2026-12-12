@@ -5,6 +5,9 @@ the current workspace. It is **not** a codec-only comparison: the workspace also
 contains consensus-state and recovery changes. Production code is never patched
 by the benchmark.
 
+Protocol 0.10 adds signed quorum certificates and persistent signing locks.
+Results below describe the previous protocol, not measured 0.10 performance.
+
 ## Capacity and admission upgrade: Peach 0.9
 
 The current protocol permits **2,048 transactions and 1 MiB of encoded

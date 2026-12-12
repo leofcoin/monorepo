@@ -12,6 +12,7 @@ import { chainDiscoveryOptions, chainPeernetOptions, assertDiscoveryNamespace, d
 import { startRecoveryTransport } from './recovery-transport.js'
 import { reserveNode } from './pq-runtime.js'
 import { PQ_NETWORK } from '@leofcoin/lib/pq'
+import { assertSession, sessionFactory } from './pq-transport.js'
 import { acquirePqBrowserStorageLease, pqBrowserPeernet } from './pq-browser-storage.js'
 
 declare global {
@@ -19,6 +20,7 @@ declare global {
 }
 
 class Node {
+  static readonly createPqSession = sessionFactory(Peernet)
   #node?: Peernet
 
   async _init(options: NodeOptions = {}, password?: string): Promise<this> {
@@ -27,12 +29,13 @@ class Node {
     let config = await chainDiscoveryOptions(options)
     const pq = config.network === PQ_NETWORK
     const SDK = pq ? Peernet : selectedSDK
+    if (config.pqSession) assertSession(SDK, config.pqSession)
     if ((pq ? Peernet.discoveryProtocolVersion : selectedVersion) !== 3)
       throw new Error('Install the app-ID Peernet release before starting this node')
     reserveNode(config)
     if (pq) await acquirePqBrowserStorageLease(config.genesis!.chainId)
     const autoStart = config.autoStart
-    config = { ...config, autoStart: false, routingId: await browserRoutingId(config) }
+    config = { ...config, autoStart: false, routingId: config.pqSession?.routingId ?? await browserRoutingId(config) }
     const peerOptions = {...chainPeernetOptions(config),identity:config.identity ?? new Identity(config.network)}
     const NodeSDK = pq ? pqBrowserPeernet(config.genesis!.chainId) : SDK
     if (!pq) globalThis.LeofcoinStorage = Storage
@@ -46,7 +49,7 @@ class Node {
     guardPeerMessages(this.#node)
     guardProviderDiscovery(this.#node)
     await nodeConfig(config)
-    if (autoStart) {
+    if (autoStart && !config.pqSession) {
       this.#node.autoStart = true
       await startRecoveryTransport(this.#node)
     }
@@ -67,7 +70,7 @@ const AsyncNode = new Proxy(Node, {
   }
 })
 
-const BrowserNode: new (config?: NodeOptions, password?: string) => Promise<Node> =
+const BrowserNode: { new (config?: NodeOptions, password?: string): Promise<Node>; createPqSession: typeof Node.createPqSession } =
   AsyncNode as typeof AsyncNode & (new (config?: NodeOptions, password?: string) => Promise<Node>)
 
 export default BrowserNode

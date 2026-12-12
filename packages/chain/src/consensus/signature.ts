@@ -13,12 +13,13 @@ export type ConsensusMessageData = {
 export const consensusSignableData = (
   validatorsAddress: string,
   type: ConsensusMessageType,
-  message: ConsensusMessageData
+  message: ConsensusMessageData,
+  chainId?: string
 ) => ({
   from: String(message.from),
   to: validatorsAddress,
   method: `consensus:${type}`,
-  params: [String(message.blockHash), String(message.index), String(message.round)],
+  params: [chainId ?? '', String(message.blockHash), String(message.index), String(message.round)],
   timestamp: 0
 })
 
@@ -26,10 +27,11 @@ export const signConsensusMessage = async (
   validatorsAddress: string,
   type: ConsensusMessageType,
   message: ConsensusMessageData,
-  identity: { sign: (input: Uint8Array) => Promise<Uint8Array> }
+  identity: { sign: (input: Uint8Array) => Promise<Uint8Array> },
+  chainId?: string
 ): Promise<string> => {
   if (!identity) throw new Error(`cannot sign ${type} without a local identity`)
-  const signed = await signTransaction(consensusSignableData(validatorsAddress, type, message), identity)
+  const signed = await signTransaction(consensusSignableData(validatorsAddress, type, message, chainId), identity)
   return signed.signature
 }
 
@@ -44,7 +46,7 @@ export const verifyConsensusMessage = async (
 
   try {
     return await verifyIdentityDigest(message.from, message.signature,
-      await createTransactionHash(consensusSignableData(validatorsAddress, type, message)), network, chainId)
+      await createTransactionHash(consensusSignableData(validatorsAddress, type, message, chainId)), network, chainId)
   } catch {
     return false
   }

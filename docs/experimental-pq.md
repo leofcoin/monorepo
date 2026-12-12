@@ -2,9 +2,91 @@
 
 **Disposable, private test chains only. Not a mainnet upgrade, funds migration,
 or claim that Leofcoin/Peernet is quantum-safe.** No production activation
-constants, old block replay rules, bundled genesis, or shared address exports
-are changed. Existing launch-chain/validator CLI and faucet tooling are not PQ
-launchers.
+constants, bundled genesis or shared address exports are changed.
+Protocol 0.10 requires signed commit certificates on both classical and PQ
+chains. It cannot replay 0.9 ledgers. Start this experiment with a fresh
+private genesis, a new chain ID and dedicated roots. Keep each signing journal
+with its wallet; never clone or roll back an active validator. The launcher is offline by default. Experimental peer networking
+does not enable public API listeners, the faucet, or a server-wide PQ upgrade.
+See [network rollout gates](pq-network-rollout.md) before planning deployment.
+
+## Offline operator commands
+
+After the workspace build, initialize a separate encrypted PQ host wallet on
+Linux/macOS (Windows private ACL support is not implemented):
+
+```sh
+npm run pq:wallet:init
+```
+
+The command refuses an existing profile or a non-empty data root. It creates
+`~/.leofcoin/pq/pq-wallet.json` and a private generated password file, without
+printing secrets or prompting on restart. Keep both files secure: the encrypted
+profile alone is not recoverable. An explicit `--password-file` uses that file
+instead of generating a password; it must be private and owned by the operator.
+This does not convert an existing classical wallet or preserve its address.
+
+Use the printed checksummed payment address in a reviewed public configuration,
+create the genesis once with `npm run genesis:pq -- public-config.json`, and
+save its public JSON output as `pq-genesis.json`. Then:
+
+```sh
+npm run pq:validator -- --genesis /absolute/path/pq-genesis.json
+# Or an offline full node, without validator participation:
+npm run pq:node -- --genesis /absolute/path/pq-genesis.json
+```
+
+Use the same explicit `--root` for initialization and startup when overriding
+the default. Existing wallets and chain roots are never reset by these commands.
+All processes must use the exact same validated public genesis to describe the
+same chain. Peach genesis credentials are never automatically reused for PQ.
+
+## Private SPQ/1 test network
+
+Use the registry releases of Peernet 4.2 and Swarm 0.12 from the lockfile. With an initialized
+wallet on each machine and a private multiplexed Star, for example:
+
+```sh
+# Genesis validator
+npm run pq:validator -- --genesis /etc/leofcoin/pq-genesis.json --experimental-pq-network --star wss://star.example.org
+# Another machine, separate wallet and root, same public genesis
+npm run pq:node -- --genesis /etc/leofcoin/pq-genesis.json --experimental-pq-network --star wss://star.example.org
+```
+
+Replace the example URL. A local fixture may use ws://127.0.0.1:44444.
+Each private root creates its own encrypted `pq-routing.key` once; never
+copy this file between machines. A corrupt file or mismatched chain/account
+fails closed. The routing ID authenticates a session key, not validator status.
+Offline mode does not read the file. See the [operator guide](../packages/launch-chain/README.md).
+
+For the Node/browser chain API use the same entry's
+`await Node.createPqSession(hostSeed, { allowExperimental: true })` and pass
+the result as `pqSession` with explicit `stars` to Node. Provide a separate
+32-byte random host seed from encrypted storage, wipe the caller buffer and
+destroy the session signer after closing the client. Never put the seed in
+localStorage, discovery, or the genesis. Only the owning browser realm runs
+the node; this does not enable PQ in the browser wallet UI.
+
+### Standalone server candidate (Linux, Node 24.15+)
+
+The PQ network workflow installs the packed chain packages outside the
+repository with the locked npm transports. It only uploads `pq-server-experimental` after
+the transfer, cold sync, restart and four-validator checks succeed. Review the
+source commit and artifact before running it. Unpack it in a new directory,
+not over the live Peach installation. The artifact includes no credentials
+or genesis. Use a disposable service account and a separate private root:
+
+```sh
+npm ci --ignore-scripts
+# Only for an empty root, once per host:
+npm run pq:wallet:init -- --root /var/lib/leofcoin/pq-test
+# After provisioning the shared genesis, use pq:node or pq:validator:
+npm run pq:node -- --root /var/lib/leofcoin/pq-test --genesis /etc/leofcoin/pq-genesis.json --star wss://star.example.org
+```
+
+Only the standalone candidate scripts include the experimental flag by
+default. A Star running Swarm v3 handles discovery without wallet keys.
+Do not point a public API proxy at this candidate: HTTP/WS endpoints are off.
 
 ## Boundary and cryptography
 
@@ -17,11 +99,10 @@ launchers.
   use a fresh process or browser realm, do not clear globals. Existing stores
   in the realm and repeated initialization are rejected. Persistent roots are
   pinned to their genesis before bootstrap.
-- Network: `leofcoin:pq`. Peer transport is disabled, including loopback
-  stars; `stars` must be empty, `autoStart` false, and transport overrides are
-  rejected. Recovery of missing content from peers and multi-validator
-  networking are unavailable. Existing configurations with stars must remove
-  them. There is no public deployment.
+- Network: `leofcoin:pq`. Without a session, `stars` must be empty and
+  `autoStart` false. Transport overrides are always rejected. Online mode
+  registers with Star during chain recovery after checking the genesis pin,
+  before consensus subscriptions. Registration is not a peer handshake.
 - FIPS 204 ML-DSA-87 via exactly `@noble/post-quantum@0.7.1`. The volatile
   provider takes a **64-byte wallet seed**, not a mnemonic or a secp256k1
   private key.
@@ -46,15 +127,14 @@ launchers.
   is no algorithm fallback or signature-suffix truncation in the PQ path.
   Beacon identity-message verification accepts the same explicit PQ chain
   context, but **BLS threshold proofs/DKG and ECDH share envelopes remain
-  classical**; no PQ beacon activation is added. Peer transport encryption and
-  authentication are not upgraded.
+  classical**; no PQ beacon activation is added.
 
 Peernet/Swarm's Star scopes discovery by network, protocol and genesis, not by
 trusted validator identity. Even a local Star can introduce remote peers:
 WebRTC uses public STUN/TURN defaults, and Swarm can discover a WebTransport
-relay or fall back to Star circuits. The chain wrapper blocks Peernet startup
-and its connection monitor in PQ mode rather than treating localhost signaling
-as transport isolation. This is not a process or OS network sandbox: untrusted
+relay or fall back to Star circuits. Online mode requires Swarm's SPQ/1
+boundary on every peer; the Star still sees discovery metadata. This is not
+a process or OS network sandbox: untrusted
 code in the same realm, other network clients, and host/browser egress must be
 controlled separately. Peernet initialization also probes a loopback storage
 daemon when not running under HTTPS. PQ browser startup rejects a detected
@@ -150,10 +230,12 @@ The opt-in Chrome test opens distinct offline PQ browser nodes and chains,
 checks their OPFS stores and exclusive locks, submits a single-validator
 transfer, and restarts a chain with its workers. It does not test the wallet
 login or peer transport.
-The native runtime test is single-validator:
-it does not establish Byzantine resilience or multi-validator network safety,
-timing, throughput, or recovery under partitions. Larger PQ identities and
+The standalone network workflow also registers four funded accounts on a
+private Star, checks that two cannot finalize, requires at least three
+signatures on recovery, and restarts a registered account as a non-signing
+observer. This exercises process loss, not arbitrary Byzantine behavior,
+all network partitions, sustained load, or native/browser interoperability. Larger PQ identities and
 signatures require further network/load/fault testing before any broader use.
-Enabling peers requires a reviewed PQ-authenticated, confidential transport
+Production use requires a reviewed PQ-authenticated, confidential transport
 and authenticated peer/chain binding, downgrade and replay protection, plus
 bounded reconnect/backpressure and multi-peer partition/recovery testing.

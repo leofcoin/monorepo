@@ -124,11 +124,8 @@ test('one-shot wallet commands use a normal node rather than validator participa
   assert.match(source, /: await startNode\(common\)/)
 })
 
-test('normalizes absolute CLI data roots for home-relative storage', async () => {
-  const source = await readFile(new URL('../src/cli.ts', import.meta.url), 'utf8')
-  assert.match(source, /isAbsolute\(root\) \? relative\(homedir\(\), root\) : root/)
-  assert.match(source, /root: dataRootFor/)
-})
+// Absolute root handling is exercised against real stores in installed-smoke.mjs
+// and installed-pq-smoke.mjs, not by matching a particular CLI source layout.
 
 test('does not block validator startup on heartbeat finalization', async () => {
   const source = await readFile(new URL('../src/validator.ts', import.meta.url), 'utf8')

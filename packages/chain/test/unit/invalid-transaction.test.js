@@ -22,12 +22,12 @@ const fixture = () => {
   return { chain: new Harness(), pool, errors, store }
 }
 
-test('wire-encoded invalid transaction hash is decoded once and removes only its pending entry', async () => {
+test('a peer hint never evicts a pending transaction', async () => {
   const f = fixture()
   await f.chain.receive(encodeWire('invalid-transaction', 'tx-hash'))
-  assert.deepEqual([...f.pool], ['other'])
+  assert.deepEqual([...f.pool], ['tx-hash', 'other'])
   assert.equal(f.errors.length, 0)
-  assert.deepEqual(f.chain.removed, ['tx-hash'])
+  assert.deepEqual(f.chain.removed, [])
   await f.chain.receive(encodeWire('invalid-transaction', 'tx-hash'))
   assert.equal(f.errors.length, 0)
 })
@@ -42,12 +42,12 @@ test('malformed peer messages are reported without unhandled rejection or pool c
   }
 })
 
-test('pool I/O failures remain explicit without crashing pubsub dispatch', async () => {
+test('peer hints do not touch the local pool', async () => {
   for (const operation of ['has', 'delete']) {
     const f = fixture()
     f.store[operation] = async () => { throw new Error('fixture disk failure') }
     await f.chain.receive(encodeWire('invalid-transaction', 'tx-hash'))
     assert.equal(f.pool.has('tx-hash'), true)
-    assert.match(f.errors[0][1].message, /disk failure/)
+    assert.equal(f.errors.length, 0)
   }
 })

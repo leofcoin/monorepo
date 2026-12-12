@@ -5,11 +5,13 @@ import { methods } from '../helpers/canonical-state-harness.js'
 import { PROTOCOL_VERSION } from '../../src/constants.ts'
 import { isBlockProtocolCompatible } from '../../src/consensus/protocol-version.ts'
 
+const series = PROTOCOL_VERSION.split('.').slice(0, 2).join('.')
+
 test('fresh protocol accepts its patch releases and rejects all prior testnet histories', () => {
-  assert.equal(isBlockProtocolCompatible('0.9.0', '0.9.0'), true)
-  assert.equal(isBlockProtocolCompatible('0.9.9', '0.9.0'), true)
-  for (const version of ['0.5.0', '0.6.0', '0.7.0', '0.8.0', '1.0.0', '0.9.bad', '0.9.0-extra', ''])
-    assert.equal(isBlockProtocolCompatible(version, '0.9.0'), false)
+  assert.equal(isBlockProtocolCompatible(PROTOCOL_VERSION, PROTOCOL_VERSION), true)
+  assert.equal(isBlockProtocolCompatible(`${series}.9`, PROTOCOL_VERSION), true)
+  for (const version of ['0.5.0', '0.6.0', '0.7.0', '0.8.0', '0.9.0', '1.0.0', `${series}.bad`, `${PROTOCOL_VERSION}-extra`, ''])
+    assert.equal(isBlockProtocolCompatible(version, PROTOCOL_VERSION), false)
 })
 
 test('version control never relabels incompatible state or masks storage failures', async () => {
@@ -39,7 +41,7 @@ test('version control never relabels incompatible state or masks storage failure
   version = undefined
   await instance.init()
   assert.deepEqual(writes, [['version', PROTOCOL_VERSION]])
-  assert.equal(instance.isVersionCompatible('0.9.bad'), false)
+  assert.equal(instance.isVersionCompatible(`${series}.bad`), false)
   assert.equal(instance.isVersionCompatible('0.8.0'), false)
-  assert.equal(instance.isVersionCompatible('0.9.9'), true)
+  assert.equal(instance.isVersionCompatible(`${series}.9`), true)
 })

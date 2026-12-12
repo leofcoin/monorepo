@@ -10,6 +10,7 @@ import {
   BlockMessage,
   BWMessage,
   StateMessage,
+  LastBlockMessage,
   PrevoteMessage,
   PrecommitMessage,
   ProposalMessage
@@ -37,6 +38,8 @@ import {
 } from '@leofcoin/lib'
 import VersionControl from './version-control.js'
 import ConnectionMonitor from './connection-monitor.js'
+import { requestRecoveryContent } from './recovery-transport.js'
+import { certificateKey, encodeCertificate, verifyCertificate, SigningJournal, type Phase, type Vote } from './consensus/finality.js'
 import { quorumThreshold } from './consensus/quorum.js'
 import { validateChainLink } from './consensus/chain-link.js'
 import type { CanonicalTransition } from './consensus/canonical-state-queue.js'
@@ -93,8 +96,6 @@ export default class Chain extends VersionControl {
 
   #participants = []
   #participating = false
-  #jail: Set<string> = new Set()
-  #jailReleaseTimers: Map<string, ReturnType<typeof setTimeout>> = new Map()
 
   #peerConnectionRetries = new Map()
   #maxPeerRetries = 5
@@ -112,9 +113,9 @@ export default class Chain extends VersionControl {
   /** Timer that advances #consensusRound when the proposer doesn't propose in time */
   #roundTimer: ReturnType<typeof setTimeout> | null = null
   /** prevotes collected per `height:round:blockHash` key */
-  #prevotes: Map<string, Set<string>> = new Map()
+  #prevotes: Map<string, Map<string, string>> = new Map()
   /** precommits collected per `height:round:blockHash` key */
-  #precommits: Map<string, Set<string>> = new Map()
+  #precommits: Map<string, Map<string, string>> = new Map()
   /** Index of the last block that reached 2f+1 precommits */
   #committedHeight: number = -1
   /** Heights currently applying to local state; prevents duplicate concurrent commits. */
@@ -124,6 +125,9 @@ export default class Chain extends VersionControl {
   // ────────────────────────────────────────────────────────────────────────────
 
   #connectionMonitor!: ConnectionMonitor
+  stopPeerMonitor() {
+    this.#connectionMonitor?.stop()
+  }
   #acceptingChainTraffic = false
   #peerHandshakes = new Map<string, { peer: unknown; promise: Promise<void> }>()
   readyResolve!: (value: boolean | PromiseLike<boolean>) => void
@@ -202,21 +206,79 @@ export default class Chain extends VersionControl {
     }
   }
 
-  #isJailed(address?: string): boolean {
-    return typeof address === 'string' && this.#jail.has(address)
+  #journal = new SigningJournal()
+  #activeAccount?: string
+  #validated = new Map<string, number>()
+  #validValue?: { index: number; hash: string; round: number; proof: Uint8Array }
+  #chainId!: string
+
+  async #canSign(index: number, round: number, from: string) {
+    if (!this.#participating || this.#activeAccount !== from || peernet.selectedAccount !== from ||
+      !this.loaded || this.state.chain !== 'loaded' || this.state.sync === 'syncing' ||
+      this.state.sync === 'errored' || this.#consensusRound !== round ||
+      nextBlockIndex((await this.lastBlock).index) !== index) return false
+    if (this.#peerHandshakes.size) return false
+    const members = await this.#getConsensusValidators(index)
+    return members.includes(from) && (members.length === 1 ||
+      (this.state.sync === 'synced' && peernet.peers.length > 0))
   }
 
-  async #signConsensusMessage(type: 'proposal' | 'prevote' | 'precommit', message: ConsensusMessageData): Promise<string> {
-    const identity = globalThis.peernet?.identity
-    return signConsensusMessage(this.chainAddresses.validators, type, message, identity)
+  async #signConsensusMessage(type: Phase, message: ConsensusMessageData, validRound = -1, proof?: Uint8Array): Promise<string> {
+    const index = Number(message.index), round = Number(message.round), from = String(message.from)
+    const identity = globalThis.peernet.identity
+    if (!await this.#canSign(index, round, from)) throw Error('Consensus signing is not active')
+    await this.#journal.reserve(globalThis.walletStore, this.#chainId, from, index, round, type,
+      String(message.blockHash), validRound, proof)
+    if (!await this.#canSign(index, round, from) || identity !== globalThis.peernet.identity)
+      throw Error('Consensus signer changed during reservation')
+    return signConsensusMessage(this.chainAddresses.validators, type, message, identity, this.#chainId)
   }
 
-  async #verifyConsensusMessage(
-    type: 'proposal' | 'prevote' | 'precommit',
-    message: { blockHash: unknown; index: unknown; round: unknown; from: unknown; signature?: unknown }
-  ): Promise<boolean> {
+  async #verifyConsensusMessage(type: Phase, message: ConsensusMessageData): Promise<boolean> {
     return verifyConsensusMessage(this.chainAddresses.validators, type, message,
-      this.genesis ? PQ_NETWORK : chainNetwork('leofcoin'), this.genesis?.chainId)
+      this.genesis ? PQ_NETWORK : chainNetwork('leofcoin'), this.#chainId)
+  }
+
+  async #isCurrentVote(message: Vote) {
+    const { blockHash, index, round } = message
+    return typeof blockHash === 'string' && blockHash.length > 0 && blockHash.length <= 128 &&
+      typeof index === 'bigint' && index >= 0n && Number.isSafeInteger(Number(index)) &&
+      typeof round === 'bigint' && round >= 0n && round <= BigInt(Number.MAX_SAFE_INTEGER) &&
+      index === BigInt(nextBlockIndex((await this.lastBlock).index))
+  }
+
+  async #requireFinality(hash: string, index: bigint, supplied?: Uint8Array) {
+    const validators = await this.#getConsensusValidators(Number(index))
+    const key = certificateKey(hash)
+    const check = async (proof: Uint8Array) => {
+      if (!(proof instanceof Uint8Array) || !proof.length) throw Error('Missing commit certificate')
+      await verifyCertificate(proof, hash, index, validators, quorumThreshold(validators.length),
+        vote => this.#verifyConsensusMessage('precommit', vote))
+      return proof
+    }
+    let certificate: Uint8Array
+    if (supplied !== undefined) certificate = await check(supplied)
+    else if (await globalThis.chainStore.has(key)) certificate = await check(await globalThis.chainStore.get(key))
+    else {
+      const request = new (globalThis.peernet.protos as PeerProtocols)['peernet-request']({
+        request: 'commitCertificate', requested: new TextEncoder().encode(hash)
+      })
+      const envelope = await globalThis.peernet.prepareMessage(request)
+      certificate = await requestRecoveryContent(globalThis.peernet, async (_, peer) =>
+        check(await decodeResponsePayload(await peer.request(envelope.encoded))))
+    }
+    await globalThis.chainStore.put(key, certificate)
+  }
+
+  async #receiveCommit(payload: Uint8Array) {
+    try {
+      const pair = decodeWire('lfc:commit:v1', payload)
+      if (!Array.isArray(pair) || pair.length !== 2 || !pair.every(value => value instanceof Uint8Array))
+        throw Error('Invalid certified block envelope')
+      await this.#addBlock(pair[0], pair[1])
+    } catch (error) {
+      debug(`Rejected block announcement: ${String(error)}`)
+    }
   }
 
   async #getConsensusValidators(nextBlockIndex?: number): Promise<string[]> {
@@ -449,7 +511,7 @@ export default class Chain extends VersionControl {
     try {
       const validators = await this.#getConsensusValidators()
 
-      if (this.#isJailed(peernet.selectedAccount) || !validators.includes(peernet.selectedAccount)) return
+      if (!this.#participating || !validators.includes(peernet.selectedAccount)) return
 
       // Apply cadence before every attempt. The canonical timestamp prevents a
       // newly triggered epoch from proposing too soon after the previous block;
@@ -487,7 +549,22 @@ export default class Chain extends VersionControl {
 
       this.#lastProposalAt = Date.now()
       const revision = this.#pendingTransactionsRevision
-      const proposed = await this.#createBlock()
+      let proposed: boolean
+      try {
+        // A locked block is durable even if the local mempool is empty or
+        // contains unrelated nonce gaps after a crash.
+        const valid = this.#validValue
+        if (valid?.index === nextIndex && valid.round < this.#consensusRound) {
+          const body = new BlockMessage(await peernet.get(valid.hash, 'block'))
+          if (await body.hash() !== valid.hash) throw Error('Invalid locked proposal body')
+          proposed = await this.#announceProposal(body, valid)
+        } else {
+          proposed = await this.#createBlock()
+        }
+      } catch (error) {
+        this.#armRoundTimer(nextIndex, this.#consensusRound)
+        throw error
+      }
       if (proposed || revision !== this.#pendingTransactionsRevision) {
         hasMore = await this.hasTransactionToHandle()
         hasMore ||= revision !== this.#pendingTransactionsRevision
@@ -551,7 +628,7 @@ export default class Chain extends VersionControl {
       }
     }
     await assertHashFormatState(globalThis.chainStore, globalThis.stateStore)
-    // this.node = await new Node()
+    this.#chainId = (await this.getChainIdentity()).chainId
     this.#participants = []
     this.#participating = false
     this.#connectionMonitor = new ConnectionMonitor()
@@ -567,6 +644,21 @@ export default class Chain extends VersionControl {
     // transport connects. Mutating gossip and consensus are subscribed only
     // after super.init() has validated and replayed the canonical history.
     await globalThis.peernet.addRequestHandler('version', this.#versionHandler.bind(this))
+    // Serve recovery content immediately. Only advertise a tip once the
+    // checkpoint has been validated and all chain handlers are installed.
+    await globalThis.peernet.addRequestHandler('lastBlock', async () => {
+      await this.ready
+      return new (globalThis.peernet.protos as PeerProtocols)['peernet-response']({
+        response: new LastBlockMessage(await this.lastBlock).encoded
+      })
+    })
+    await globalThis.peernet.addRequestHandler('commitCertificate', async (requested: Uint8Array) => {
+      const hash = requested instanceof Uint8Array && requested.length <= 128 ? new TextDecoder().decode(requested) : ''
+      const key = certificateKey(hash)
+      const response = /^[A-Za-z0-9]+$/.test(hash) && await globalThis.chainStore.has(key)
+        ? await globalThis.chainStore.get(key) : new Uint8Array()
+      return new (globalThis.peernet.protos as PeerProtocols)['peernet-response']({ response })
+    })
     await globalThis.peernet.addRequestHandler('chainIdentity', async () =>
       new (globalThis.peernet.protos as PeerProtocols)['peernet-response']({ response: await this.getChainIdentity() })
     )
@@ -593,14 +685,14 @@ export default class Chain extends VersionControl {
 
     await globalThis.peernet.addRequestHandler('transactionPool', this.#transactionPoolHandler.bind(this))
     await globalThis.peernet.addRequestHandler('stateInfo', async () => {
-      const lastblock = (await this.lastBlock) || { index: 0, hash: '0x0', previousHash: '0x0' }
+      const lastblock = (await this.lastBlock) || { index: -1, hash: '0x0', previousHash: '0x0' }
       const values = this.machine?.states?.info || {}
       return new (globalThis.peernet.protos as PeerProtocols)['peernet-response']({
         response: new StateMessage({ lastblock, values }).encoded
       })
     })
 
-    globalThis.peernet.subscribe('add-block', this.#addBlock.bind(this))
+    globalThis.peernet.subscribe('add-block', this.#receiveCommit.bind(this))
 
     globalThis.peernet.subscribe('invalid-transaction', this.#invalidTransaction.bind(this))
 
@@ -608,7 +700,7 @@ export default class Chain extends VersionControl {
 
     globalThis.peernet.subscribe('add-transaction', this.#addTransaction.bind(this))
 
-    globalThis.peernet.subscribe('validator:timeout', bytes => this.#validatorTimeout(decodeWire('validator:timeout', bytes)))
+    // Gossip cannot change validator eligibility. Only canonical membership can.
 
     // Tendermint consensus topics
     globalThis.peernet.subscribe('consensus:propose', this.#handleProposal.bind(this))
@@ -634,35 +726,12 @@ export default class Chain extends VersionControl {
     try {
       const hash: unknown = decodeWire('invalid-transaction', bytes)
       if (typeof hash !== 'string' || !hash) throw new Error('Invalid transaction hash in invalid-transaction message')
-      if (!(await globalThis.transactionPoolStore.has(hash))) {
-        debug(`transaction ${hash} not in pool`)
-        return
-      }
-      console.log(`removing invalid transaction: ${hash}`)
-      await globalThis.transactionPoolStore.delete(hash)
-      this.removePendingTransaction(hash)
+      debug('Ignoring untrusted invalid-transaction hint; local validation controls eviction')
     } catch (error) {
       // Pubsub does not await async handlers; report rejection without crashing
       // the node on malformed peer data or a failed local pool operation.
       console.error('Failed to handle invalid-transaction message:', error)
     }
-  }
-
-  async #validatorTimeout(validatorInfo: { address?: string; timeout?: number }): Promise<void> {
-    const address = validatorInfo?.address
-    if (!address) return
-
-    const timeout = Math.min(Math.max(Number(validatorInfo.timeout) || 0, 0), 60 * 60 * 1000)
-    const existingRelease = this.#jailReleaseTimers.get(address)
-    if (existingRelease) clearTimeout(existingRelease)
-
-    this.#jail.add(address)
-    const releaseTimer = setTimeout(() => {
-      this.#jail.delete(address)
-      this.#jailReleaseTimers.delete(address)
-    }, timeout)
-
-    this.#jailReleaseTimers.set(address, releaseTimer)
   }
 
   // ── Tendermint consensus handlers ────────────────────────────────────────
@@ -673,17 +742,28 @@ export default class Chain extends VersionControl {
    */
   #castVote = async (type: 'prevote' | 'precommit', blockHash: string, index: number, round: number) => {
     const voteKey = `${type}:${index}:${round}`
-    if (this.#castedVotes.has(voteKey)) return
+    const key = `${index}:${round}:${blockHash}`
+    const validRound = this.#validated.get(key)
+    if (validRound === undefined || this.#castedVotes.has(voteKey)) return
 
     const from = peernet.selectedAccount
     const unsignedVote = { blockHash, index: BigInt(index), round: BigInt(round), from }
-    const voteData = { ...unsignedVote, signature: await this.#signConsensusMessage(type, unsignedVote) }
     this.#castedVotes.add(voteKey)
+    let signature: string
+    try {
+      const proof = type === 'precommit' ? encodeCertificate(BigInt(round), this.#prevotes.get(key)!) : undefined
+      signature = await this.#signConsensusMessage(type, unsignedVote, validRound, proof)
+      if (proof && this.#committedHeight < index) this.#validValue = { index, round, hash: blockHash, proof }
+    } catch (error) {
+      this.#castedVotes.delete(voteKey)
+      throw error
+    }
+    const voteData = { ...unsignedVote, signature }
     const Message = type === 'prevote' ? PrevoteMessage : PrecommitMessage
     const message = new Message(voteData)
     const payload = message.encoded
     try {
-      globalThis.peernet.publish(`consensus:${type}`, payload)
+      await globalThis.peernet.publish(`consensus:${type}`, payload)
     } catch (e) {
       debug(`peernet publish failed: consensus:${type}: ${String((e as Error)?.message ?? e)}`)
     }
@@ -697,12 +777,16 @@ export default class Chain extends VersionControl {
    * Validates the proposer is correct for height/round, fetches + validates
    * the block from peernet, then casts a prevote.
    */
-  #handleProposal = async (payload: ConstructorParameters<typeof ProposalMessage>[0]) => {
+  #handleProposal = async (payload: Uint8Array) => {
     try {
-      const message = new ProposalMessage(payload)
+      const envelope = decodeWire('lfc:proposal:v1', payload)
+      if (!Array.isArray(envelope) || envelope.length !== 2 || !(envelope[0] instanceof Uint8Array)) return
+      const [encoded, proof] = envelope
+      const message = new ProposalMessage(encoded)
       const msg = message.decoded
       const { blockHash, index, round, from } = msg
 
+      if (!this.#participating || !await this.#isCurrentVote(msg) || Number(round) < this.#consensusRound) return
       if (!(await this.#verifyConsensusMessage('proposal', msg))) {
         debug(`[consensus] Ignoring proposal with invalid signature from ${from}`)
         return
@@ -722,6 +806,13 @@ export default class Chain extends VersionControl {
         return
       }
 
+      let validRound = -1
+      if (proof !== undefined) {
+        if (!(proof instanceof Uint8Array)) return
+        validRound = Number(await verifyCertificate(proof, blockHash, index, validators, quorumThreshold(validators.length),
+          vote => this.#verifyConsensusMessage('prevote', vote)))
+        if (validRound >= Number(round)) return
+      }
       // Fetch block from peernet and verify its hash
       try {
         const blockData = await globalThis.peernet.get(blockHash, 'block')
@@ -736,7 +827,7 @@ export default class Chain extends VersionControl {
           debug(`[consensus] Proposal height ${index} does not match block height ${blockMessage.decoded.index}`)
           return
         }
-        if (blockMessage.decoded.producer !== from) {
+        if (validRound < 0 && blockMessage.decoded.producer !== from) {
           debug(`[consensus] Proposal sender ${from} does not match block producer ${blockMessage.decoded.producer}`)
           return
         }
@@ -748,13 +839,23 @@ export default class Chain extends VersionControl {
             previousHash: String(blockMessage.decoded.previousHash)
           }) !== 'append') throw new Error('Proposal no longer extends the canonical tip')
           await this.#validateBlockValidators(blockMessage)
-          await this.#resolveBlockTransactions(blockMessage)
+          const transactions = await this.#resolveBlockTransactions(blockMessage)
+          // A validator that locks must be able to re-propose even if the
+          // producer disconnects. Persist the verified body and dependencies.
+          for (const tx of transactions) {
+            const hash = await tx.hash()
+            if (!await transactionStore.has(hash)) await transactionStore.put(hash, tx.encoded)
+          }
+          if (!await globalThis.blockStore.has(actualHash)) await globalThis.blockStore.put(actualHash, blockMessage.encoded)
         })
       } catch (e) {
         debug(`[consensus] Invalid proposed block ${blockHash}: ${String((e as Error)?.message ?? e)}`)
         return
       }
 
+      const key = `${index}:${round}:${blockHash}`
+      if (!await this.#isCurrentVote(msg) || Number(round) < this.#consensusRound || this.#validated.has(key)) return
+      this.#validated.set(key, validRound)
       this.#consensusRound = Number(round)
       if (this.#roundTimer) {
         clearTimeout(this.#roundTimer)
@@ -765,7 +866,7 @@ export default class Chain extends VersionControl {
       // need a deadline while awaiting votes; receiving a proposal is not finality.
       this.#armRoundTimer(Number(index), Number(round))
 
-      if (validators.includes(peernet.selectedAccount) && !this.#isJailed(peernet.selectedAccount)) {
+      if (validators.includes(peernet.selectedAccount)) {
         await this.#castVote('prevote', blockHash, Number(index), Number(round))
       }
     } catch (e) {
@@ -783,6 +884,7 @@ export default class Chain extends VersionControl {
       const msg = message.decoded
       const { blockHash, index, round, from } = msg
 
+      if (!this.#participating || !await this.#isCurrentVote(msg) || Number(round) < this.#consensusRound) return
       if (!(await this.#verifyConsensusMessage('prevote', msg))) {
         debug(`[consensus] Ignoring prevote with invalid signature from ${from}`)
         return
@@ -796,8 +898,8 @@ export default class Chain extends VersionControl {
       if (index <= localIndex) return
 
       const voteKey = `${index}:${round}:${blockHash}`
-      if (!this.#prevotes.has(voteKey)) this.#prevotes.set(voteKey, new Set())
-      this.#prevotes.get(voteKey)!.add(from)
+      if (!this.#prevotes.has(voteKey)) this.#prevotes.set(voteKey, new Map())
+      this.#prevotes.get(voteKey)!.set(from, msg.signature)
 
       const threshold = quorumThreshold(validators.length)
       const voteCount = this.#prevotes.get(voteKey)!.size
@@ -806,7 +908,7 @@ export default class Chain extends VersionControl {
       if (
         voteCount >= threshold &&
         validators.includes(peernet.selectedAccount) &&
-        !this.#isJailed(peernet.selectedAccount)
+        this.#validated.has(voteKey)
       ) {
         await this.#castVote('precommit', blockHash, Number(index), Number(round))
       }
@@ -826,6 +928,7 @@ export default class Chain extends VersionControl {
       const msg = message.decoded
       const { blockHash, index, round, from } = msg
 
+      if (!await this.#isCurrentVote(msg)) return
       if (!(await this.#verifyConsensusMessage('precommit', msg))) {
         debug(`[consensus] Ignoring precommit with invalid signature from ${from}`)
         return
@@ -836,8 +939,8 @@ export default class Chain extends VersionControl {
       if (index <= BigInt(this.#committedHeight)) return
 
       const voteKey = `${index}:${round}:${blockHash}`
-      if (!this.#precommits.has(voteKey)) this.#precommits.set(voteKey, new Set())
-      this.#precommits.get(voteKey)!.add(from)
+      if (!this.#precommits.has(voteKey)) this.#precommits.set(voteKey, new Map())
+      this.#precommits.get(voteKey)!.set(from, msg.signature)
 
       const threshold = quorumThreshold(validators.length)
       const voteCount = this.#precommits.get(voteKey)!.size
@@ -855,29 +958,13 @@ export default class Chain extends VersionControl {
         // path. Proposals never mutate canonical chain state before quorum.
         try {
           debug(`[consensus] ✅ Committing block ${blockHash} at height ${index}`)
+          const certificate = encodeCertificate(round, this.#precommits.get(voteKey)!)
           const blockData = await globalThis.peernet.get(blockHash, 'block')
-          await this.#addBlock(blockData)
-          this.#committedHeight = numericIndex
-          this.#consensusRound = 0
-          if (this.#proposalInFlight && this.#proposalInFlight.index <= numericIndex) this.#proposalInFlight = null
-          if (this.#roundTimer) {
-            clearTimeout(this.#roundTimer)
-            this.#roundTimer = null
-          }
-
-          // Prune vote state only after the canonical state transition succeeds.
-          for (const key of [...this.#prevotes.keys()]) {
-            if (BigInt(key.split(':')[0]) <= index) this.#prevotes.delete(key)
-          }
-          for (const key of [...this.#precommits.keys()]) {
-            if (BigInt(key.split(':')[0]) <= index) this.#precommits.delete(key)
-          }
-          for (const key of [...this.#castedVotes]) {
-            if (BigInt(key.split(':')[1]) <= index) this.#castedVotes.delete(key)
-          }
-
+          if (await new BlockMessage(blockData).hash() !== blockHash) throw Error('Commit block hash mismatch')
+          await this.#addBlock(blockData, certificate)
+          if ((await this.lastBlock).hash !== blockHash) return
           // Broadcast committed block so syncing / non-participating nodes can catch up.
-          globalThis.peernet.publish('add-block', blockData)
+          await globalThis.peernet.publish('add-block', encodeWire('lfc:commit:v1', [blockData, certificate]))
           globalThis.pubsub.publish('add-block', blockData)
         } catch (e) {
           debug(`[consensus] Failed to commit block ${blockHash}: ${String((e as Error)?.message ?? e)}`)
@@ -1050,6 +1137,13 @@ export default class Chain extends VersionControl {
     }, 3000)
 
     if (!lastBlock || !lastBlock.hash || lastBlock.hash === '0x0') {
+      // Two fresh peers have already checked protocol compatibility. Complete
+      // initial sync before the first registration can expand the voting set.
+      if (lastBlock?.hash === '0x0' && Number(lastBlock.index) === -1 &&
+          localBlock?.hash === '0x0' && Number(localBlock.index) === -1 &&
+          (this.state.sync === undefined || this.state.sync === 'connectionless')) {
+        await this.syncChain(lastBlock)
+      }
       debug(`peer has no lastBlock: ${peerId}`)
       return
     }
@@ -1174,8 +1268,8 @@ export default class Chain extends VersionControl {
     return accounts
   }
 
-  async #addBlock(block: BlockMessage | Uint8Array) {
-    return this.withCanonicalState((transition) => this.#applyBlock(block, transition))
+  async #addBlock(block: BlockMessage | Uint8Array, certificate?: Uint8Array) {
+    return this.withCanonicalState((transition) => this.#applyBlock(block, transition, true, certificate))
   }
 
   protected applyRecoveredBlock(block: BlockMessage, transition: CanonicalTransition): Promise<void> {
@@ -1187,7 +1281,7 @@ export default class Chain extends VersionControl {
     return this.machine.execute(this.chainAddresses.validators, 'recordValidatorSnapshot', [index], globalThis.peernet.selectedAccount)
   }
 
-  async #applyBlock(block: BlockMessage | Uint8Array, transition: CanonicalTransition, schedule = true) {
+  async #applyBlock(block: BlockMessage | Uint8Array, transition: CanonicalTransition, schedule = true, certificate?: Uint8Array) {
     // Store the original received encoded bytes for validation
     const receivedEncoded = block instanceof BlockMessage ? block.encoded : block
 
@@ -1232,6 +1326,8 @@ export default class Chain extends VersionControl {
 
     console.log(`[chain] ✅ Block data integrity verified: ${hash}`)
     await this.#validateBlockValidators(blockMessage)
+
+    await this.#requireFinality(hash, BigInt(blockIndex), certificate)
 
     // NOW SAFE TO PROCEED with transaction processing
     // Authenticate both the content-addressed reference and transaction sender
@@ -1356,6 +1452,7 @@ export default class Chain extends VersionControl {
     }
     if (obsolete.length)
       await globalThis.transactionPoolStore.batch(obsolete.map(hash => ({ type: 'del', key: hash })))
+    this.#pruneConsensus(blockIndex)
     // Any durable commit supersedes older local proposals, even when another
     // round/proposer won. Keep observers/sync commits on the same cleanup path.
     if (this.#proposalInFlight && this.#proposalInFlight.index <= Number(blockMessage.decoded.index)) this.#proposalInFlight = null
@@ -1374,14 +1471,57 @@ export default class Chain extends VersionControl {
     if (schedule) await this.#handleBlockCommit(blockIndex)
   }
 
+  async #announceProposal(block: BlockMessage, valid?: { proof: Uint8Array; round: number }) {
+    const index = Number(block.decoded.index), round = this.#consensusRound
+    const from = peernet.selectedAccount
+    const members = await this.#getConsensusValidators(index)
+    if (members[(index + round) % members.length] !== from || !await this.#canSign(index, round, from)) {
+      this.#armRoundTimer(index, round)
+      return false
+    }
+    const hash = await block.hash()
+    await globalThis.peernet.put(hash, block.encoded, 'block')
+    const proposal = { blockHash: hash, index: BigInt(index), round: BigInt(round), from }
+    const signature = await this.#signConsensusMessage('proposal', proposal, valid?.round)
+    const message = new ProposalMessage({ ...proposal, signature })
+    const payload = encodeWire('lfc:proposal:v1', [message.encoded, valid?.proof])
+    this.#proposalInFlight = { hash, index, round }
+    this.#armRoundTimer(index, round)
+    await globalThis.peernet.publish('consensus:propose', payload)
+    // Local proposals undergo exactly the same validation before voting.
+    await this.#handleProposal(payload)
+    return true
+  }
+
+  async #restoreSigningState(address: string) {
+    await Promise.all([...this.#peerHandshakes.values()].map(({ promise }) => promise))
+    const last = await this.#journal.read(globalThis.walletStore, this.#chainId, address)
+    const index = nextBlockIndex((await this.lastBlock).index)
+    if (!last || last.height < index) return
+    if (last.height > index) throw Error('Signing journal ahead of local chain; synchronize before participating')
+    if (last.lock) {
+      const members = await this.#getConsensusValidators(index)
+      const round = await verifyCertificate(last.lock.proof, last.lock.hash, BigInt(index), members,
+        quorumThreshold(members.length), vote => this.#verifyConsensusMessage('prevote', vote))
+      if (Number(round) !== last.lock.round) throw Error('Invalid persisted consensus lock')
+      this.#validValue = { index, ...last.lock }
+    }
+    // Never regenerate a proposal with a different timestamp in a used round.
+    this.#consensusRound = Math.max(this.#consensusRound, last.round + 1)
+  }
+
+  #pruneConsensus(height: number) {
+    this.#committedHeight = height
+    if (this.#validValue && this.#validValue.index <= height) this.#validValue = undefined
+    for (const map of [this.#validated, this.#prevotes, this.#precommits])
+      for (const key of map.keys()) if (Number(key.split(':')[0]) <= height) map.delete(key)
+    for (const key of this.#castedVotes)
+      if (Number(key.split(':')[1]) <= height) this.#castedVotes.delete(key)
+  }
+
   async participate(address: string) {
     this.#assertRecoveryComplete()
-    // TODO: validate participant
-    // hold min amount of 50k ART for 7 days
-    // lock the 50k
-    // introduce peer-reputation
-    // peerReputation(peerId)
-    // {bandwith: {up, down}, uptime}
+    if (!address || address !== peernet.selectedAccount) throw Error('Validator must be the selected account')
     try {
       if (!(await this.staticCall(this.chainAddresses.validators, 'has', [address]))) {
         const minimumBalance = BigInt(await this.staticCall(this.chainAddresses.validators, 'minimumBalance'))
@@ -1417,8 +1557,11 @@ export default class Chain extends VersionControl {
         this.#participating = false
         return false
       }
+      await this.#restoreSigningState(address)
+      this.#activeAccount = address
       this.#participating = true
-      if ((await this.hasTransactionToHandle()) && !this.#runningEpoch && this.#participating) await this.#runEpoch()
+      if ((this.#validValue || await this.hasTransactionToHandle()) && !this.#runningEpoch && this.#participating)
+        await this.#runEpoch()
       return true
     } catch (error) {
       this.#participating = false
@@ -1591,45 +1734,10 @@ export default class Chain extends VersionControl {
 
       if (!block.producer || !block.producerProof) throw new Error('block producer identity is not available')
 
-      let blockMessage = await new BlockMessage(block)
-
-      const hash = await blockMessage.hash()
-
-      await globalThis.peernet.put(hash, blockMessage.encoded, 'block')
-      this.#proposalInFlight = { hash, index: block.index, round: this.#consensusRound }
-      debug(`proposed block: ${hash} @${block.index}`)
-
-      // Phase 2: announce proposal for consensus voting instead of direct add-block
-      console.log(`[consensus] 📤 Proposing block #${block.index} | hash: ${hash} | round: ${this.#consensusRound}`)
-      const unsignedProposal = {
-        blockHash: hash,
-        index: BigInt(block.index),
-        round: BigInt(this.#consensusRound),
-        from: peernet.selectedAccount
-      }
-      const proposalData = {
-        ...unsignedProposal,
-        signature: await this.#signConsensusMessage('proposal', unsignedProposal)
-      }
-      const proposalMessage = new ProposalMessage(proposalData)
-      const proposalPayload = proposalMessage.encoded
-      try {
-        globalThis.peernet.publish('consensus:propose', proposalPayload)
-      } catch (publishError) {
-        debug(`peernet publish failed: consensus:propose: ${String((publishError as Error)?.message ?? publishError)}`)
-      }
-      // Proposer casts their own prevote immediately
-      await this.#castVote('prevote', hash, block.index, this.#consensusRound)
-
-      if (!this.#roundTimer && this.#proposalInFlight?.hash === hash) {
-        this.#armRoundTimer(Number(block.index), this.#consensusRound)
-      }
+      return await this.#announceProposal(new BlockMessage(block))
     } catch (error) {
       throw new Error(`block proposal #${block.index} failed: ${(error as Error)?.message ?? error}`, { cause: error })
     }
-    return true
-    // data = await this.machine.execute(to, method, params)
-    // transactionStore.put(message.hash, message.encoded)
   }
 
   async #sendTransaction(input: TransactionInput) {

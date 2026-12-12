@@ -17,11 +17,12 @@ const run = (command, args, cwd, timeout = 180_000) => execFileSync(command, arg
 try {
   const dependencies = {}
   const artifacts = new Set()
-  for (const name of ['addresses', 'lib', 'workers', 'chain', 'launch-chain']) {
+  for (const name of ['crypto', 'storage', 'addresses', 'lib', 'workers', 'chain', 'launch-chain']) {
     const directory = join(packages, name)
-    assert.ok(existsSync(join(directory, 'exports')), `build ${name} before test:package`)
+    const entry = name === 'crypto' ? 'crypto.js' : 'exports/'
+    assert.ok(existsSync(join(directory, entry)), `missing ${name} entry before test:package`)
     const [packed] = JSON.parse(run(npm, ['pack', '--json', '--pack-destination', temporary], directory))
-    assert.ok(packed.files.some(file => file.path.startsWith('exports/')))
+    assert.ok(packed.files.some(file => file.path.startsWith(entry)), `missing ${name} package entry`)
     assert.ok(packed.files.every(file => !file.path.startsWith('node_modules/')))
     dependencies[packed.name] = `file:${join(temporary, packed.filename)}`
     artifacts.add(`node_modules/${packed.name}`)
@@ -49,6 +50,18 @@ try {
   }
   const cli = join(temporary, 'node_modules/@leofcoin/launch-chain/exports/cli.js')
   assert.match(run(process.execPath, [cli, '--help'], temporary), /leofcoin node/)
+  const installedManifest = JSON.parse(readFileSync(join(temporary, 'node_modules/@leofcoin/launch-chain/package.json'), 'utf8'))
+  assert.ok(!installedManifest.dependencies['@leofcoin/pq-wallet'], 'private wallet must be bundled, not fetched from npm')
+  assert.ok(!lock.packages['node_modules/@leofcoin/pq-wallet'], 'standalone install cannot depend on a private workspace')
+  if (process.platform !== 'win32') {
+    const pqRoot = join(temporary, 'isolated-pq')
+    const initialized = run(process.execPath, [cli, 'pq-wallet-init', '--root', pqRoot], temporary)
+    assert.match(initialized, /OFFLINE PQ wallet created/)
+    assert.ok(!initialized.includes(readFileSync(join(pqRoot, '.pq-wallet-password'), 'utf8').trim()), 'CLI must not print its password')
+    const pqSmokePath = join(temporary, 'pq-smoke.mjs')
+    writeFileSync(pqSmokePath, readFileSync(new URL('./installed-pq-smoke.mjs', import.meta.url), 'utf8'))
+    assert.match(run(process.execPath, [pqSmokePath], temporary, 30_000), /STANDALONE_PQ_OFFLINE_READY/)
+  }
   const smoke = readFileSync(new URL('./installed-smoke.mjs', import.meta.url), 'utf8')
   // Workers inherit execArgv: --input-type=module would break their file entry.
   const smokePath = join(temporary, 'smoke.mjs')

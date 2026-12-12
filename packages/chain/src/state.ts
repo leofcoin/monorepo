@@ -5,8 +5,7 @@ import {
   TransactionMessage,
   BlockMessage,
   BWMessage,
-  BWRequestMessage,
-  LastBlockMessage
+  BWRequestMessage
 } from '@leofcoin/messages'
 import { formatBytes } from '@leofcoin/utils'
 import Contract from './contract.js'
@@ -150,7 +149,7 @@ export default abstract class State extends Contract {
   }
 
   get lastBlock(): Promise<ChainTip> | ChainTip {
-    return this.#machine ? this.#machine.lastBlock : { index: 0, hash: '0x0', previousHash: '0x0' }
+    return this.#machine ? this.#machine.lastBlock : { index: -1, hash: '0x0', previousHash: '0x0' }
   }
 
   get lastBlockHeight() {
@@ -201,12 +200,6 @@ export default abstract class State extends Contract {
     })
   }
 
-  #lastBlockHandler = async () => {
-    return new (globalThis.peernet.protos as PeerProtocols)['peernet-response']({
-      response: new LastBlockMessage(await this.lastBlock).encoded
-    })
-  }
-
   #knownBlocksHandler = async () => {
     return new (globalThis.peernet.protos as PeerProtocols)['peernet-response']({
       response: { blocks: await globalThis.blockStore.keys() }
@@ -215,15 +208,20 @@ export default abstract class State extends Contract {
 
   async init() {
     this.jobber = new Jobber(this.resolveTimeout)
-    await globalThis.peernet.addRequestHandler('lastBlock', this.#lastBlockHandler)
     await globalThis.peernet.addRequestHandler('knownBlocks', this.#knownBlocksHandler)
     await globalThis.peernet.addRequestHandler('chainState', this.#chainStateHandler)
     // Recovery may need block/transaction bodies before chain:ready exists.
     // Start only the data transport. Local, complete history can still recover
     // offline; a missing body waits for startup/discovery with a fixed deadline.
-    void startRecoveryTransport(globalThis.peernet).catch(error => {
-      console.warn('[recovery] transport unavailable:', (error as Error)?.message ?? error)
-    })
+    if (this.genesis && (globalThis.peernet as { pqSessionEnabled?: boolean }).pqSessionEnabled) {
+      // Do not report a networked PQ validator ready if the required session
+      // boundary or Star registration failed. No wait for remote peers here.
+      await startRecoveryTransport(globalThis.peernet)
+    } else if (!this.genesis) {
+      void startRecoveryTransport(globalThis.peernet).catch(error => {
+        console.warn('[recovery] transport unavailable:', (error as Error)?.message ?? error)
+      })
+    }
     try {
       const identity = await createChainIdentity(this.genesis ? 'leofcoin:pq' : chainNetwork(), this.chainAddresses)
       const required = Object.values(this.chainAddresses)
@@ -618,18 +616,14 @@ export default abstract class State extends Contract {
         const target = suffix.at(-1)
         if (!target || Number(target.index) !== remoteIndex)
           throw new Error(`Sync target height does not match block ${remoteBlockHash} at index ${remoteIndex}`)
-        // Resolve and persist only a hash-checked extension before installing its
-        // recovery marker. Rejected peer forks must not poison future restarts.
-        await this.resolveBlock(remoteBlockHash)
-        for (const block of suffix) {
-          await globalThis.blockStore.put(block.hash, new BlockMessage(block).encoded)
+        // Keep peer candidates separate from canonical caches and restart markers.
+        // Each block installs its own recovery marker only after authorization.
+        try {
+          await this.#loadBlocks(suffix, transition)
+        } catch (error) {
+          if (this.#loaded) this.#chainState = 'loaded'
+          throw error
         }
-        await globalThis.chainStore.put('recoveryTarget', remoteBlockHash)
-
-        const blocksSynced = remoteIndex - localIndex
-        debug(`Resolved ${blocksSynced} new block(s)`)
-        debug(`Loading blocks from index ${localIndex + 1} to ${remoteIndex}`)
-        await this.#loadBlocks(this.#blocks.slice(localIndex + 1, remoteIndex + 1), transition)
 
         // Update state with the latest block
         const appliedTip = await this.canonicalTip()
@@ -708,7 +702,7 @@ export default abstract class State extends Contract {
       }))
     )
 
-    let latest: ChainTip = { index: 0, hash: '0x0', previousHash: '0x0' }
+    let latest: ChainTip = { index: -1, hash: '0x0', previousHash: '0x0' }
 
     promises = promises.sort((a, b) => Number(b.value.index) - Number(a.value.index))
 
@@ -768,6 +762,9 @@ export default abstract class State extends Contract {
       if (tip.hash !== block.hash || Number(tip.index) !== Number(block.index))
         throw new Error('Recovery did not apply the expected canonical block')
       block.loaded = true
+      this.#blocks[Number(block.index)] = block
+      this.#blockHashMap.set(block.hash, block.index)
+      transition.checkpoint()
       publishObserverEvent(globalThis.pubsub, 'block-loaded', { ...block })
     }
     this.#chainState = 'loaded'

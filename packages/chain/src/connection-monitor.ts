@@ -196,7 +196,7 @@ export default class ConnectionMonitor {
   start(version: string) {
     this.#version = version
     // Offline PQ nodes must not reconnect, dial fallback stars, or probe the internet.
-    if (chainNetwork() === PQ_NETWORK) {
+    if (chainNetwork() === PQ_NETWORK && !(globalThis.peernet as { pqSessionEnabled?: boolean })?.pqSessionEnabled) {
       console.warn('PQ peer transport disabled; connection monitor not started')
       return
     }
@@ -396,7 +396,7 @@ export default class ConnectionMonitor {
     console.log('🔁 Restoring network')
 
     try {
-      const online = await this.#isOnLine(1500)
+      const online = chainNetwork() === PQ_NETWORK || await this.#isOnLine(1500)
       if (!online) {
         console.warn('⚠️ No internet detected, skipping restore')
         this.#reconnecting = false
@@ -436,7 +436,7 @@ export default class ConnectionMonitor {
       // Approach 3: Explicitly dial star servers if available (only if client.reinit() didn't succeed)
       try {
         const networkName = chainNetwork()
-        if (networkName && typeof networkName === 'string') {
+        if (networkName && networkName !== PQ_NETWORK && typeof networkName === 'string') {
           // Try to import network config
           const { default: networks } = await import('@leofcoin/networks')
           const [mainKey, subKey] = networkName.split(':')

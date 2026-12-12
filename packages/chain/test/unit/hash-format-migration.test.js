@@ -39,11 +39,11 @@ test('monorepo resolves one canonical codec and automatic-transport peernet grap
 })
 
 test('canonical hash protocol accepts fresh/current roots and rejects old or unversioned state without writes', async () => {
-  assert.equal(PROTOCOL_VERSION, '0.9.0')
+  const series = PROTOCOL_VERSION.split('.').slice(0, 2).join('.')
   await assertHashFormatState(store())
-  await assertHashFormatState(store({ version: '0.9.0', lastBlock: 'current' }))
-  await assertHashFormatState(store({ version: '0.9.9' }))
-  for (const version of ['0.8.0', '0.7.0', '0.6.0', '0.5.0', '0.4.0', '0.3.0', '0.2.0', '1.0.0', '0.9.bad', '0.9.00', 'not-a-version', '']) {
+  await assertHashFormatState(store({ version: PROTOCOL_VERSION, lastBlock: 'current' }))
+  await assertHashFormatState(store({ version: `${series}.9` }))
+  for (const version of ['0.9.0', '0.8.0', '0.7.0', '0.6.0', '0.5.0', '0.4.0', '0.3.0', '0.2.0', '1.0.0', '0.9.bad', '0.10.00', 'not-a-version', '']) {
     await assert.rejects(assertHashFormatState(store({ version })), /incompatible with runtime protocol/)
   }
   await assert.rejects(assertHashFormatState(store({ lastBlock: 'old' })), /no protocol version/)

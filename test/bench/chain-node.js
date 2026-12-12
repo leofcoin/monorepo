@@ -75,7 +75,7 @@ const peer = globalThis.peernet
 const publish = peer.publish.bind(peer), subscribe = peer.subscribe.bind(peer)
 peer.publish = (topic, ...args) => {
   if (blockedTopics.has(topic)) return
-  if (topic === 'consensus:propose') send({ type: 'proposal', ...new ProposalMessage(args[0]).decoded })
+  if (topic === 'consensus:propose') send({ type: 'proposal', ...new ProposalMessage(publishedBaseline ? args[0] : decodeWire('lfc:proposal:v1', args[0])[0]).decoded })
   if (crashTopic === topic) {
     crashTopic = undefined
     process.send(encodeWire('chain-benchmark', { type: 'injected-crash', topic }), () => process.exit(86))

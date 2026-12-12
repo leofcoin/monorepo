@@ -1,0 +1,49 @@
+name: PQ network
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  spq:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - name: Build chain and launcher with registry transports
+        run: |
+          npm ci
+          npm run build:core
+      - name: Assemble isolated server candidate from the built packages
+        run: |
+          mkdir "$RUNNER_TEMP/pq-server"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/pq-server" -w @leofcoin/crypto -w @leofcoin/storage -w @leofcoin/addresses -w @leofcoin/lib -w @leofcoin/workers -w @leofcoin/chain -w @leofcoin/launch-chain
+          cp test/pq-network.integration.js "$RUNNER_TEMP/pq-server/"
+          mkdir "$RUNNER_TEMP/pq-server/fixtures"
+          cp test/fixtures/pq-network-peer.js test/fixtures/pq-quorum-peer.js "$RUNNER_TEMP/pq-server/fixtures/"
+          cp test/fixtures/pq-server/package.json "$RUNNER_TEMP/pq-server/"
+          cd "$RUNNER_TEMP/pq-server"
+          peernet=$(node -p "require(process.env.GITHUB_WORKSPACE + '/package-lock.json').packages['node_modules/@leofcoin/peernet'].version")
+          swarm=$(node -p "require(process.env.GITHUB_WORKSPACE + '/package-lock.json').packages['node_modules/@netpeer/swarm'].version")
+          npm install --ignore-scripts --no-audit --no-fund --save-exact ./*.tgz "@leofcoin/peernet@$peernet" "@netpeer/swarm@$swarm"
+          npm ls @netpeer/swarm @leofcoin/peernet @leofcoin/chain
+      - name: SPQ quorum, minority stall, observer isolation, cold sync and restart
+        timeout-minutes: 7
+        working-directory: ${{ runner.temp }}/pq-server
+        run: node --test pq-network.integration.js
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pq-server-experimental
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/pq-server/*.tgz
+            ${{ runner.temp }}/pq-server/package.json
+            ${{ runner.temp }}/pq-server/package-lock.json

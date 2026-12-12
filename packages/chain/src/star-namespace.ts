@@ -4,6 +4,7 @@ import { DEFAULT_NODE_OPTIONS, CHAIN_APP_ID, PROTOCOL_VERSION, type NodeOptions 
 import { nodeDataRoot } from './routing-identity.js'
 import { PQ_NETWORK } from '@leofcoin/lib/pq'
 import { validatePqGenesis } from '@leofcoin/lib/pq-genesis'
+import { pqStars } from './pq-transport.js'
 export { chainNetwork } from './ledger-network.js'
 
 type DiscoveryOptions = NodeOptions & { network: string }
@@ -14,6 +15,9 @@ export async function chainDiscoveryOptions(options: NodeOptions = {}): Promise<
   // them as competing SDK options, and never accept contradictory labels.
   const {networkVersion,version,...input} = options as NodeOptions & {networkVersion?:string;version?:string}
   const config = {...DEFAULT_NODE_OPTIONS,...input}
+  if (Object.hasOwn(input, 'security')) throw new Error('Use a local pqSession, not raw security options')
+  if (input.pqSession !== undefined && (!input.pqSession || config.network !== PQ_NETWORK))
+    throw new Error('A PQ session requires leofcoin:pq')
   if (typeof config.network !== 'string' || !config.network) throw new Error('Chain discovery requires a network')
   if (Object.hasOwn(options,'protocol') || Object.hasOwn(options,'discoveryNetwork')) throw new Error('Use network and protocolVersion for discovery')
   if (config.network === PQ_NETWORK) {
@@ -21,12 +25,18 @@ export async function chainDiscoveryOptions(options: NodeOptions = {}): Promise<
     // A loopback signaling server does not constrain the peers, ICE servers,
     // or relays it advertises. Check the same snapshot that will be forwarded,
     // before awaiting genesis validation or allowing caller-owned arrays to change.
-    if (input.stars !== undefined && (!Array.isArray(input.stars) || input.stars.length !== 0))
-      throw new Error('PQ peer transport is disabled; local or public stars are forbidden')
     if (config.transport !== undefined) throw new Error('PQ peer transport is disabled; transport options are forbidden')
-    if (config.autoStart !== false) throw new Error('PQ peer transport is disabled; autoStart must be false')
-    config.stars = []
-    Object.freeze(config.stars)
+    if (config.pqSession) {
+      if (config.routingId !== undefined || config.routingAccount !== undefined)
+        throw new Error('PQ routing identity must come from the session')
+      config.stars = pqStars(input.stars)
+    } else {
+      if (input.stars !== undefined && (!Array.isArray(input.stars) || input.stars.length !== 0))
+        throw new Error('PQ peer transport is disabled; local or public stars are forbidden')
+      if (config.autoStart !== false) throw new Error('PQ peer transport is disabled; autoStart must be false')
+      config.stars = []
+      Object.freeze(config.stars)
+    }
     config.genesis = await validatePqGenesis(config.genesis)
   } else if (config.genesis) throw new Error('PQ genesis forbidden on classical networks')
   if (networkVersion !== undefined && networkVersion !== (config.network.split(':')[1] ?? 'mainnet'))
@@ -41,6 +51,14 @@ export async function chainDiscoveryOptions(options: NodeOptions = {}): Promise<
 /** Keep recovery and reconnect paths from starting the classical peer transport. */
 export function disablePqPeerTransport(peer: object, config: DiscoveryOptions) {
   if (config.network !== PQ_NETWORK) return
+  if (config.pqSession) {
+    const bound = peer as { id?: string; security?: unknown }
+    if (bound.id !== config.pqSession.routingId || bound.security !== config.pqSession.security ||
+        Object.getOwnPropertyDescriptor(peer, 'security')?.writable !== false)
+      throw new Error('Peernet did not bind the required PQ session')
+    Object.defineProperty(peer, 'pqSessionEnabled', { value: true })
+    return
+  }
   Object.defineProperty(peer, 'start', {
     value: async () => { throw new Error('PQ peer transport is disabled pending a reviewed authenticated transport') },
     writable: false,
@@ -50,12 +68,13 @@ export function disablePqPeerTransport(peer: object, config: DiscoveryOptions) {
 
 /** Adapt chain wallet/ledger configuration; never pass its legacy aliases to Peernet. */
 export function chainPeernetOptions(config: DiscoveryOptions) {
-  const {network,protocolVersion,chainId,...options} = config
+  const {network,protocolVersion,chainId,pqSession,...options} = config
   delete options.genesis
   delete options.identity
   const name = network.split(':')[1] ?? 'mainnet'
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) throw new Error('Invalid chain network name')
-  return {...options,root:nodeDataRoot(config),network:`${CHAIN_APP_ID}:${name}`,protocolVersion,chainId}
+  return {...options,...(pqSession ? { security: pqSession.security } : {}),
+    root:nodeDataRoot(config),network:`${CHAIN_APP_ID}:${name}`,protocolVersion,chainId}
 }
 
 export function assertDiscoveryNamespace(peer: {namespace?:unknown}, config: DiscoveryOptions) {

@@ -60,7 +60,7 @@ test('all consensus vote kinds and beacon identity messages enforce PQ context a
   try {
     const message = { from: identity.selectedAccount, blockHash: 'block', index: 0n, round: 0n }
     for (const type of ['proposal', 'prevote', 'precommit']) {
-      const signature = await signConsensusMessage('validators', type, message, identity)
+      const signature = await signConsensusMessage('validators', type, message, identity, chainId)
       const signed = { ...message, signature }
       assert.equal(await verifyConsensusMessage('validators', type, signed, PQ_NETWORK, chainId), true)
       assert.equal(await verifyConsensusMessage('validators', type, signed, PQ_NETWORK, otherId), false)

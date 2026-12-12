@@ -290,6 +290,22 @@ test('pool recovery rejects mismatched hashes and invalid signatures and continu
   assert.ok(validator.logs.some(args => args.join(' ').includes('invalid signature')))
 })
 
+test('a matching empty peer completes the initial sync before membership expands', async () => {
+  const receiver = createNode()
+  receiver.chain.state.sync = undefined
+  const empty = { index: -1n, hash: '0x0' }
+  receiver.chain.lastBlock = empty
+  receiver.peernet.getConnection = () => ({
+    version: receiver.chain.version,
+    request: async method => {
+      assert.equal(method, 'lastBlock')
+      return empty
+    }
+  })
+  await receiver.chain.connect('browser')
+  assert.deepEqual(receiver.chain.synced, [empty])
+})
+
 test('recovers pending transactions from compatible peers before the first block exists', async () => {
   const browser = createNode()
   const receiver = createNode()

@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { chainDiscoveryOptions, disablePqPeerTransport } from '../../exports/star-namespace.js'
 import { disablePqPeerTransport as disableBrowserPqPeerTransport } from '../../exports/browser/star-namespace.js'
 import BrowserNode from '../../exports/browser/node-browser.js'
+import Node from '../../exports/node.js'
 import { PqIdentity as BrowserIdentity, createPqGenesis as createBrowserGenesis } from '../../exports/browser/pq.js'
 import ConnectionMonitor from '../../exports/connection-monitor.js'
 import { PQ_NETWORK, PqIdentity } from '@leofcoin/lib/pq'
@@ -20,6 +21,12 @@ test('PQ discovery refuses local and remote stars and transport overrides', asyn
     const genesis = await createPqGenesis({ creator: identity.selectedAccount, target: '100', initial: '100',
       allocations: [{ address: identity.selectedAccount, amount: '100' }] })
     const config = { network: PQ_NETWORK, genesis }
+    await assert.rejects(new Node({ ...config, identity, stars: ['wss://star.example'], pqSession: {} }).ready,
+      /live local SPQ session/)
+    await assert.rejects(chainDiscoveryOptions({ ...config, security: { mode: 'required-pq' } }), /raw security/)
+    await assert.rejects(chainDiscoveryOptions({ ...config, pqSession: {}, stars: ['ws://star.example'] }), /wss:/)
+    await assert.rejects(chainDiscoveryOptions({ ...config, pqSession: {}, routingId: 'other' }), /routing identity/)
+    await assert.rejects(chainDiscoveryOptions({ network: 'leofcoin:peach', pqSession: {} }), /requires leofcoin:pq/)
     assert.deepEqual((await chainDiscoveryOptions(config)).stars, [])
     for (const stars of [['wss://star.leofcoin.org'], ['ws://127.0.0.1:1234'], ['ws://localhost:1234'],
       ['ws://[::1]:1234'], null, '']) {

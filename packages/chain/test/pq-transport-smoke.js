@@ -30,6 +30,7 @@ try {
     globalThis.peernet.stars = ['ws://127.0.0.1:1234']
     await assert.rejects(globalThis.peernet.start(), /PQ peer transport is disabled/)
     assert.equal(globalThis.peernet.client, undefined)
+    assert.equal(globalThis.wrtc, undefined, 'offline PQ startup must not load a classical native transport')
     console.log('PQ_TRANSPORT_DISABLED')
   }
   identity.destroy()

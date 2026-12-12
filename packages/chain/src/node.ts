@@ -10,6 +10,8 @@ import { nodeRoutingId } from './routing-identity-node.js'
 import { chainDiscoveryOptions, chainPeernetOptions, assertDiscoveryNamespace, disablePqPeerTransport } from './star-namespace.js'
 import { startRecoveryTransport } from './recovery-transport.js'
 import { reserveNode } from './pq-runtime.js'
+import { PQ_NETWORK } from '@leofcoin/lib/pq'
+import { assertSession, sessionFactory } from './pq-transport.js'
 
 declare global {
   var Peernet: typeof import('@leofcoin/peernet').default | undefined
@@ -18,6 +20,7 @@ declare global {
 }
 
 export default class Node {
+  static readonly createPqSession = sessionFactory(Peernet)
   #node?: Peernet
   ready: Promise<this>
 
@@ -26,9 +29,11 @@ export default class Node {
   }
 
   async _init(options: NodeOptions = { autoStart: false }, password?: string) {
-    const SDK = globalThis.Peernet ?? Peernet
-    if (SDK.discoveryProtocolVersion !== 3) throw new Error('Install the app-ID Peernet release before starting this node')
+    const selectedSDK = globalThis.Peernet ?? Peernet
     let config = await chainDiscoveryOptions(options)
+    const SDK = config.pqSession ? Peernet : selectedSDK
+    if (config.pqSession) assertSession(SDK, config.pqSession)
+    if (SDK.discoveryProtocolVersion !== 3) throw new Error('Install the app-ID Peernet release before starting this node')
     reserveNode(config)
     const autoStart = config.autoStart
     config = { ...config, autoStart: false }
@@ -36,7 +41,7 @@ export default class Node {
     // Swarm otherwise resolves its own older optional dependency.
     const backend = config.transport?.webrtc?.backend ||
       process.env.NETPEER_SWARM_WRTC_BACKEND || 'vandeurenglenn'
-    if (backend === 'vandeurenglenn' && !globalThis.RTCPeerConnection && !globalThis.wrtc) {
+    if ((config.network !== PQ_NETWORK || config.pqSession) && backend === 'vandeurenglenn' && !globalThis.RTCPeerConnection && !globalThis.wrtc) {
       globalThis.wrtc = await import('@vandeurenglenn/wrtc')
       globalThis.__swarmWrtcImpl = backend
     }
@@ -44,7 +49,7 @@ export default class Node {
       const [network, networkVersion] = config.network.split(':')
       config.root = `.${network}/${networkVersion || 'mainnet'}/${config.storeNamespace}`
     }
-    config = { ...config, routingId: await nodeRoutingId(config) }
+    config = { ...config, routingId: config.pqSession?.routingId ?? await nodeRoutingId(config) }
     const peerOptions = {...chainPeernetOptions(config),identity:config.identity ?? new Identity(config.network)}
     // Construct exactly the SDK whose discovery version was checked above.
     this.#node = await new SDK(peerOptions, password)
@@ -56,7 +61,8 @@ export default class Node {
     guardPeerMessages(this.#node)
     guardProviderDiscovery(this.#node)
     await nodeConfig(config)
-    if (autoStart) {
+    // PQ discovery starts in State.init, after the persisted genesis pin.
+    if (autoStart && !config.pqSession) {
       this.#node.autoStart = true
       await startRecoveryTransport(this.#node)
     }

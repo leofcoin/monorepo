@@ -139,6 +139,12 @@ const appendFixtureBlock = async () => {
   const message = new BlockMessage(encoded)
   const hash = await message.hash()
 
+  const { signConsensusMessage } = await import('../../packages/chain/src/consensus/signature.ts')
+  const { encodeCertificate, certificateKey } = await import('../../packages/chain/src/consensus/finality.ts')
+  const signature = await signConsensusMessage(addresses.validators, 'precommit',
+    { index: BigInt(index), round: 0n, from: producer, blockHash: hash },
+    fixtureWallet, (await chain.getChainIdentity()).chainId)
+  await globalThis.chainStore.put(certificateKey(hash), encodeCertificate(0n, new Map([[producer, signature]])))
   await globalThis.peernet.put(hash, message.encoded, 'block')
   await chain.withCanonicalState(transition => chain.applyRecoveredBlock(message, transition))
   return { hash, index }

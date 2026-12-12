@@ -19,7 +19,7 @@ const fixture = (overrides = {}) => async (url, options) => {
   if (new URL(url).pathname === '/chainIdentity') return response(overrides.identity ?? identity)
   const body = decodeWire('rpc', options.body)
   assert.equal(body.chainId, identity.chainId)
-  const tip = makeTip(overrides.protocolVersion ?? '0.9.0')
+  const tip = makeTip(overrides.protocolVersion ?? '0.10.0')
   if (new URL(url).pathname === '/explorer/status')
     return response({ chainId: identity.chainId, tip: { hash: overrides.tipHash ?? await tip.hash(), index: 10n } })
   if (new URL(url).pathname === '/explorer/block')
