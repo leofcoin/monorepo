@@ -1,6 +1,7 @@
 import Chain from '@leofcoin/chain/chain'
 import { signTransaction } from '@leofcoin/lib'
 import networks from '@leofcoin/networks'
+import { decodePqPaymentAddress, pqAddress, PQ_NETWORK } from '@leofcoin/lib/pq'
 import launch from './index.js'
 import { interactiveBatch, type BatchInteraction } from './batch.js'
 
@@ -10,6 +11,7 @@ export type LocalNodeOptions = {
   stars?: string[]
   root?: string
   password?: string
+  genesisFile?: string
   httpPort?: number | false
   wsPort?: number | false
   signal?: AbortSignal
@@ -26,13 +28,17 @@ export type LocalNodeHandle = {
 }
 
 export const startNode = async (options: LocalNodeOptions = {}): Promise<LocalNodeHandle> => {
+  if (options.signal?.aborted) throw options.signal.reason ?? new Error('node startup aborted')
   const network = options.network ?? 'leofcoin:peach'
   const networkVersion = options.networkVersion ?? network.split(':')[1] ?? 'peach'
+  if (network !== PQ_NETWORK && options.genesisFile) throw new Error('--genesis is only supported for leofcoin:pq')
   const stars = options.stars ?? networks.leofcoin.peach.stars
   const controller = new AbortController()
   options.signal?.addEventListener('abort', () => controller.abort(options.signal?.reason), { once: true })
 
-  const launched = await launch(
+  const launched = network === PQ_NETWORK
+    ? await (await import('./pq-node.js')).launchPqNode(options)
+    : await launch(
     {
       mode: 'direct', network, networkVersion, stars, root: options.root,
       http: options.httpPort === false ? [] : [{ port: options.httpPort ?? 8080 }],
@@ -45,6 +51,11 @@ export const startNode = async (options: LocalNodeOptions = {}): Promise<LocalNo
   const chain = launched.chain
   const chainRuntime = chain as any
   const peernet = (globalThis as any).peernet
+  if (network === PQ_NETWORK) controller.signal.addEventListener('abort', () => peernet.identity.destroy(), { once: true })
+  if (controller.signal.aborted) {
+    if (network === PQ_NETWORK) peernet.identity.destroy()
+    throw controller.signal.reason ?? new Error('node startup aborted')
+  }
   const account = peernet?.selectedAccount
   if (!account) throw new Error('node identity has no selected account')
   let batchActive = false
@@ -53,6 +64,7 @@ export const startNode = async (options: LocalNodeOptions = {}): Promise<LocalNo
   const transfer = async (to: string, amount: bigint): Promise<string> => {
     if (batchActive) throw new Error('Wallet is reserved for an interactive batch')
     if (!to) throw new Error('transfer recipient is required')
+    if (network === PQ_NETWORK && to.startsWith('LFC-PQ1:')) to = pqAddress(decodePqPaymentAddress(to))
     if (amount <= 0n) throw new Error('transfer amount must be greater than zero')
     activeTransfers++
     try {
@@ -74,6 +86,7 @@ export const startNode = async (options: LocalNodeOptions = {}): Promise<LocalNo
     transfer,
     get walletBusy() { return batchActive },
     batch: async interaction => {
+      if (network === PQ_NETWORK) throw new Error('Interactive batch is only available on Peach testnet')
       if (batchActive) throw new Error('A wallet batch is already active')
       if (activeTransfers) throw new Error('Wait for the active wallet transfer to finish before starting a batch')
       batchActive = true

@@ -10,6 +10,7 @@ import { nodeRoutingId } from './routing-identity-node.js'
 import { chainDiscoveryOptions, chainPeernetOptions, assertDiscoveryNamespace, disablePqPeerTransport } from './star-namespace.js'
 import { startRecoveryTransport } from './recovery-transport.js'
 import { reserveNode } from './pq-runtime.js'
+import { PQ_NETWORK } from '@leofcoin/lib/pq'
 
 declare global {
   var Peernet: typeof import('@leofcoin/peernet').default | undefined
@@ -36,7 +37,7 @@ export default class Node {
     // Swarm otherwise resolves its own older optional dependency.
     const backend = config.transport?.webrtc?.backend ||
       process.env.NETPEER_SWARM_WRTC_BACKEND || 'vandeurenglenn'
-    if (backend === 'vandeurenglenn' && !globalThis.RTCPeerConnection && !globalThis.wrtc) {
+    if (config.network !== PQ_NETWORK && backend === 'vandeurenglenn' && !globalThis.RTCPeerConnection && !globalThis.wrtc) {
       globalThis.wrtc = await import('@vandeurenglenn/wrtc')
       globalThis.__swarmWrtcImpl = backend
     }

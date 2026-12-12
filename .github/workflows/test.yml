@@ -29,6 +29,15 @@ jobs:
       - name: Build all workspaces with Rage
         run: npm run build-all
 
+      - name: Verify PQ browser lifecycle and release boundaries
+        timeout-minutes: 5
+        env:
+          PQ_CHROME_NO_SANDBOX: '1'
+        run: |
+          export CHROME_BIN="$(command -v google-chrome)"
+          test -n "$CHROME_BIN"
+          node --test packages/storage/test/browser-namespace-chrome.test.js packages/chain/test/unit/pq-browser-chrome.test.js test/pq-genesis-cli.test.js test/release-dependencies.test.js
+
       - name: Run tests
         run: npm test
 

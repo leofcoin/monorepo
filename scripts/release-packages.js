@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { assertPublishableWorkspaceGraph } from './release-dependencies.js'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const command = process.argv[2] ?? 'status'
@@ -41,7 +42,7 @@ const nextPatch = (version) => {
 
 const readJson = (path) => JSON.parse(readFileSync(path, 'utf8'))
 
-const workspaces = readdirSync(join(root, 'packages'), { withFileTypes: true })
+const allWorkspaces = readdirSync(join(root, 'packages'), { withFileTypes: true })
   .filter((entry) => entry.isDirectory())
   .map((entry) => {
     const directory = join(root, 'packages', entry.name)
@@ -52,7 +53,8 @@ const workspaces = readdirSync(join(root, 'packages'), { withFileTypes: true })
       return undefined
     }
   })
-  .filter(({ manifest } = {}) => manifest && manifest.name && manifest.private !== true)
+  .filter(({ manifest } = {}) => manifest && manifest.name)
+const workspaces = allWorkspaces.filter(({ manifest }) => manifest.private !== true)
 
 const registryMetadata = (name) => {
   try {
@@ -356,6 +358,9 @@ const trust = () => {
 }
 
 try {
+  // Validate the entire graph, not only changed packages, before registry calls
+  // or partial publication can make a broken release externally visible.
+  assertPublishableWorkspaceGraph(allWorkspaces.map(({ manifest }) => manifest))
   if (command === 'status') print(inspect())
   else if (command === 'prepare') prepare()
   else if (command === 'publish') publish()

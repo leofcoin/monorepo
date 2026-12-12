@@ -84,6 +84,7 @@ test('real browser PQ nodes isolate stores, ownership and restart', {
   t.after(() => { server.closeAllConnections(); server.close() })
   const profile = await mkdtemp(join(tmpdir(), 'leofcoin-pq-browser-'))
   const chrome = spawn(process.env.CHROME_BIN, [
+    ...(process.env.PQ_CHROME_NO_SANDBOX === '1' ? ['--no-sandbox'] : []),
     '--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
     '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'
   ], { stdio: ['ignore', 'ignore', 'pipe'] })

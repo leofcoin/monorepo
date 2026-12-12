@@ -1,0 +1,124 @@
+import { constants } from 'node:fs'
+import { link, lstat, mkdir, open, readdir, unlink } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { PqWallet, generateSecurePassword } from '@leofcoin/pq-wallet'
+import type { PqIdentityProvider } from '@leofcoin/lib/pq'
+
+export interface PqOperatorWallet extends PqIdentityProvider {
+  readonly paymentAddress: string
+  destroy(): void
+}
+
+export const PQ_PROFILE_FILENAME = 'pq-wallet.json'
+export const PQ_PASSWORD_FILENAME = '.pq-wallet-password'
+const MAX_PROFILE_BYTES = 64 * 1024
+const requirePrivateFilesystem = () => {
+  if (process.platform === 'win32')
+    throw new Error('PQ filesystem profiles require verified private POSIX permissions; Windows ACL support is not implemented')
+}
+
+export const pqDataDirectory = (root?: string) => resolve(homedir(), root || '.leofcoin/pq')
+
+const assertPrivate = (metadata: Awaited<ReturnType<typeof lstat>>, label: string) => {
+  if (process.platform !== 'win32' && ((metadata.mode & 0o077) !== 0 ||
+    (typeof process.getuid === 'function' && metadata.uid !== process.getuid())))
+    throw new Error(`${label} must be owned by this user and accessible only to this user`)
+}
+
+export async function readBoundedFile(file: string, maximumBytes: number, privateFile = false): Promise<string> {
+  if (privateFile) requirePrivateFilesystem()
+  const metadata = await lstat(file)
+  if (!metadata.isFile() || metadata.isSymbolicLink()) throw new Error('Expected a regular file, not a symlink')
+  if (privateFile) assertPrivate(metadata, 'PQ credential file')
+  const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+  try {
+    const opened = await handle.stat()
+    if (!opened.isFile() || opened.ino !== metadata.ino || opened.dev !== metadata.dev)
+      throw new Error('Credential or genesis file changed while opening')
+    if (privateFile) assertPrivate(opened, 'PQ credential file')
+    if (opened.size > maximumBytes) throw new Error('Credential or genesis file is too large')
+    const buffer = Buffer.alloc(maximumBytes + 1)
+    try {
+      let total = 0
+      while (total < buffer.length) {
+        const { bytesRead } = await handle.read(buffer, total, buffer.length - total, total)
+        if (!bytesRead) break
+        total += bytesRead
+      }
+      if (total > maximumBytes) throw new Error('Credential or genesis file is too large')
+      return new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, total))
+    } finally { buffer.fill(0) }
+  } finally { await handle.close() }
+}
+
+async function privateDirectory(root: string) {
+  await mkdir(root, { recursive: true, mode: 0o700 })
+  const metadata = await lstat(root)
+  if (!metadata.isDirectory() || metadata.isSymbolicLink()) throw new Error('PQ data root must be a real directory')
+  assertPrivate(metadata, 'PQ data root')
+}
+
+// Hard-link publication is atomic and refuses an existing destination, unlike rename.
+async function writePrivateExclusive(file: string, content: string) {
+  const temporary = `${file}.tmp-${globalThis.crypto.randomUUID()}`
+  const handle = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600)
+  try {
+    await handle.writeFile(content, 'utf8')
+    await handle.sync()
+    await handle.close()
+    await link(temporary, file)
+  } finally {
+    await handle.close().catch(() => {})
+    await unlink(temporary).catch(() => {})
+  }
+}
+
+export async function initializePqWallet(options: { root?: string; password?: string } = {}) {
+  requirePrivateFilesystem()
+  const root = pqDataDirectory(options.root)
+  await privateDirectory(root)
+  const profileFile = join(root, PQ_PROFILE_FILENAME)
+  const passwordFile = join(root, PQ_PASSWORD_FILENAME)
+  try {
+    await lstat(profileFile)
+    throw new Error('PQ wallet profile already exists; initialization never replaces it')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+  if ((await readdir(root)).some(name => name !== PQ_PASSWORD_FILENAME))
+    throw new Error('PQ wallet initialization requires an empty dedicated root; existing data is never modified')
+  let password = options.password
+  if (password === undefined) {
+    try { password = (await readBoundedFile(passwordFile, 4096, true)).trim() }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      password = generateSecurePassword()
+      await writePrivateExclusive(passwordFile, `${password}\n`)
+    }
+  }
+  const wallet = new PqWallet()
+  try {
+    // The encrypted profile is the recovery artifact. Never print recovery phrases.
+    await wallet.generate()
+    const profile = await wallet.exportProfile(password)
+    await writePrivateExclusive(profileFile, `${JSON.stringify(profile)}\n`)
+    return { account: wallet.selectedAccount, paymentAddress: wallet.paymentAddress,
+      profileFile, passwordFile: options.password === undefined ? passwordFile : undefined }
+  } finally { wallet.destroy() }
+}
+
+export async function loadPqWallet(options: { root?: string; password?: string }): Promise<PqOperatorWallet> {
+  requirePrivateFilesystem()
+  const root = pqDataDirectory(options.root)
+  const metadata = await lstat(root)
+  if (!metadata.isDirectory() || metadata.isSymbolicLink()) throw new Error('PQ data root must be a real directory')
+  assertPrivate(metadata, 'PQ data root')
+  const password = options.password ?? (await readBoundedFile(join(root, PQ_PASSWORD_FILENAME), 4096, true)).trim()
+  const profile = JSON.parse(await readBoundedFile(join(root, PQ_PROFILE_FILENAME), MAX_PROFILE_BYTES, true))
+  const wallet = new PqWallet()
+  try {
+    await wallet.importProfile(password, profile)
+    return wallet
+  } catch (error) { wallet.destroy(); throw error }
+}

@@ -44,6 +44,7 @@ test('real OPFS scopes stores and workers without clearing another namespace', {
   }).listen(0, '127.0.0.1')
   await once(server, 'listening')
   const chrome = spawn(process.env.CHROME_BIN, [
+    ...(process.env.PQ_CHROME_NO_SANDBOX === '1' ? ['--no-sandbox'] : []),
     '--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
     '--disable-crash-reporter', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'
   ], { env: { ...process.env, TMPDIR: profile }, stdio: ['ignore', 'ignore', 'pipe'] })
