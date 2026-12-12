@@ -624,18 +624,14 @@ export default abstract class State extends Contract {
         const target = suffix.at(-1)
         if (!target || Number(target.index) !== remoteIndex)
           throw new Error(`Sync target height does not match block ${remoteBlockHash} at index ${remoteIndex}`)
-        // Resolve and persist only a hash-checked extension before installing its
-        // recovery marker. Rejected peer forks must not poison future restarts.
-        await this.resolveBlock(remoteBlockHash)
-        for (const block of suffix) {
-          await globalThis.blockStore.put(block.hash, new BlockMessage(block).encoded)
+        // Keep peer candidates separate from canonical caches and restart markers.
+        // Each block installs its own recovery marker only after authorization.
+        try {
+          await this.#loadBlocks(suffix, transition)
+        } catch (error) {
+          if (this.#loaded) this.#chainState = 'loaded'
+          throw error
         }
-        await globalThis.chainStore.put('recoveryTarget', remoteBlockHash)
-
-        const blocksSynced = remoteIndex - localIndex
-        debug(`Resolved ${blocksSynced} new block(s)`)
-        debug(`Loading blocks from index ${localIndex + 1} to ${remoteIndex}`)
-        await this.#loadBlocks(this.#blocks.slice(localIndex + 1, remoteIndex + 1), transition)
 
         // Update state with the latest block
         const appliedTip = await this.canonicalTip()
@@ -774,6 +770,9 @@ export default abstract class State extends Contract {
       if (tip.hash !== block.hash || Number(tip.index) !== Number(block.index))
         throw new Error('Recovery did not apply the expected canonical block')
       block.loaded = true
+      this.#blocks[Number(block.index)] = block
+      this.#blockHashMap.set(block.hash, block.index)
+      transition.checkpoint()
       publishObserverEvent(globalThis.pubsub, 'block-loaded', { ...block })
     }
     this.#chainState = 'loaded'

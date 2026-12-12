@@ -1,4 +1,4 @@
-export type CanonicalTransition = { markMutating(): void }
+export type CanonicalTransition = { markMutating(): void; checkpoint(): void }
 
 /** One writer for gossip, consensus commits and catch-up on this state machine. */
 export class CanonicalStateQueue {
@@ -17,7 +17,7 @@ export class CanonicalStateQueue {
       }
       let mutating = false
       try {
-        return await operation({ markMutating: () => { mutating = true } })
+        return await operation({ markMutating: () => { mutating = true }, checkpoint: () => { mutating = false } })
       } catch (error) {
         // Validation failures do not poison the queue. Once mutations may have
         // happened, never replay on top of an uncertain, partially applied state.

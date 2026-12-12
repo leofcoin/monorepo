@@ -6,6 +6,9 @@ import Pubsub from '@vandeurenglenn/little-pubsub'
 import MultiWallet from '@leofcoin/multi-wallet'
 import addresses from '@leofcoin/addresses'
 import bytecodes from '@leofcoin/lib/bytecodes.json' with { type: 'json' }
+import { encodeWire } from '@leofcoin/binary'
+import { signConsensusMessage } from '../src/consensus/signature.ts'
+import { encodeCertificate, certificateKey } from '../src/consensus/finality.ts'
 import { BlockMessage, ContractMessage, TransactionMessage } from '@leofcoin/messages'
 import { createChainIdentity } from '@leofcoin/lib/chain-identity'
 import { calculateFee, calculateMonetaryPolicy, distributeTransactionFee, signTransaction } from '@leofcoin/lib'
@@ -61,6 +64,13 @@ globalThis.peernet = {
 }
 const required = [addresses.contractFactory, addresses.nativeToken, addresses.nameService, addresses.validators]
 const { chainId } = await createChainIdentity(network, addresses)
+async function certify(message, identity) {
+  const blockHash = await message.hash()
+  const { index, producer: from } = message.decoded
+  const signature = await signConsensusMessage(addresses.validators, 'precommit',
+    { index, round: 0n, from, blockHash }, identity, chainId)
+  return encodeCertificate(0n, new Map([[from, signature]]))
+}
 const close = async machine => { machine?.close(); await db.close() }
 
 const conflictingTarget = async () => {
@@ -184,6 +194,7 @@ if (mode === 'prepare') {
     const message = new BlockMessage(block)
     previousHash = await message.hash()
     await blockStore.put(previousHash, message.encoded)
+    await chainStore.put(certificateKey(previousHash), await certify(message, wallet))
     supply += policy.subsidy - burned
   }
   await chainStore.put('lastBlock', previousHash)
@@ -390,7 +401,10 @@ try {
       producer: sender, producerProof: '', protocolVersion: PROTOCOL_VERSION }
     block.producerProof = (await signTransaction({ from: sender, to: addresses.validators, method: 'produceBlock',
       params: [await new BlockMessage(block).hash()], timestamp: block.timestamp }, signer)).signature
-    await handlers.get('add-block')(new BlockMessage(block).encoded)
+    const candidate = new BlockMessage(block)
+    await handlers.get('add-block')(candidate.encoded)
+    assert.equal((await chain.lastBlock).hash, before.lastBlock.hash, 'a bare proposal is never final')
+    await handlers.get('add-block')(encodeWire('lfc:commit:v1', [candidate.encoded, await certify(candidate, signer)]))
     assert.equal(await chain.staticCall(first, 'value'), 19n, 'a committed transaction invalidates the old read cache')
     assert.equal(await transactionPoolStore.has(pending.hash), false)
     assert.equal((await readCheckpoint(stateStore, chainId, required)).snapshot.states[first].value, 19n)

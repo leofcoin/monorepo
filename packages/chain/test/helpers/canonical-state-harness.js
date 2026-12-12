@@ -128,6 +128,9 @@ export const createApplicationHarness = (options = {}) => {
     chainAddresses = addresses
     #canonicalStateQueue = new CanonicalStateQueue()
     #blocks = []
+    #blockHashMap = new Map()
+    async #requireFinality() {}
+    #pruneConsensus() {}
     #machine = boundary.machine
     #chainState = 'loaded'
     #loaded = true

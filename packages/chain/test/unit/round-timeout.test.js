@@ -76,7 +76,8 @@ function activationFixture(stage) {
     }
     async #getConsensusValidators() { this.fail('validators'); return ['validator'] }
     #assertRecoveryComplete() {}
-    #isJailed() { return false }
+    #activeAccount
+    async #restoreSigningState() {}
     async #sleep() {}
     #armRoundTimer() {}
     async #createBlock() {
