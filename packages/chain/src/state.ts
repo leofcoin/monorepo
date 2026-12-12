@@ -221,9 +221,15 @@ export default abstract class State extends Contract {
     // Recovery may need block/transaction bodies before chain:ready exists.
     // Start only the data transport. Local, complete history can still recover
     // offline; a missing body waits for startup/discovery with a fixed deadline.
-    void startRecoveryTransport(globalThis.peernet).catch(error => {
-      console.warn('[recovery] transport unavailable:', (error as Error)?.message ?? error)
-    })
+    if (this.genesis && (globalThis.peernet as { pqSessionEnabled?: boolean }).pqSessionEnabled) {
+      // Do not report a networked PQ validator ready if the required session
+      // boundary or Star registration failed. No wait for remote peers here.
+      await startRecoveryTransport(globalThis.peernet)
+    } else if (!this.genesis) {
+      void startRecoveryTransport(globalThis.peernet).catch(error => {
+        console.warn('[recovery] transport unavailable:', (error as Error)?.message ?? error)
+      })
+    }
     try {
       const identity = await createChainIdentity(this.genesis ? 'leofcoin:pq' : chainNetwork(), this.chainAddresses)
       const required = Object.values(this.chainAddresses)

@@ -12,6 +12,7 @@ export type LocalNodeOptions = {
   root?: string
   password?: string
   genesisFile?: string
+  experimentalPqNetwork?: boolean
   httpPort?: number | false
   wsPort?: number | false
   signal?: AbortSignal
@@ -30,6 +31,8 @@ export type LocalNodeHandle = {
 export const startNode = async (options: LocalNodeOptions = {}): Promise<LocalNodeHandle> => {
   if (options.signal?.aborted) throw options.signal.reason ?? new Error('node startup aborted')
   const network = options.network ?? 'leofcoin:peach'
+  if (options.experimentalPqNetwork && network !== PQ_NETWORK)
+    throw new Error('Experimental PQ networking requires leofcoin:pq')
   const networkVersion = options.networkVersion ?? network.split(':')[1] ?? 'peach'
   if (network !== PQ_NETWORK && options.genesisFile) throw new Error('--genesis is only supported for leofcoin:pq')
   const stars = options.stars ?? networks.leofcoin.peach.stars
@@ -37,7 +40,7 @@ export const startNode = async (options: LocalNodeOptions = {}): Promise<LocalNo
   options.signal?.addEventListener('abort', () => controller.abort(options.signal?.reason), { once: true })
 
   const launched = network === PQ_NETWORK
-    ? await (await import('./pq-node.js')).launchPqNode(options)
+    ? await (await import('./pq-node.js')).launchPqNode({ ...options, signal: controller.signal })
     : await launch(
     {
       mode: 'direct', network, networkVersion, stars, root: options.root,
@@ -51,9 +54,7 @@ export const startNode = async (options: LocalNodeOptions = {}): Promise<LocalNo
   const chain = launched.chain
   const chainRuntime = chain as any
   const peernet = (globalThis as any).peernet
-  if (network === PQ_NETWORK) controller.signal.addEventListener('abort', () => peernet.identity.destroy(), { once: true })
   if (controller.signal.aborted) {
-    if (network === PQ_NETWORK) peernet.identity.destroy()
     throw controller.signal.reason ?? new Error('node startup aborted')
   }
   const account = peernet?.selectedAccount

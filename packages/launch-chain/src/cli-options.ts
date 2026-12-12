@@ -7,6 +7,7 @@ export type CliOptions = {
   root?: string
   passwordFile?: string
   genesisFile?: string
+  experimentalPqNetwork?: boolean
   intervalMinutes?: number
   httpPort: number | false
   wsPort: number | false
@@ -41,6 +42,7 @@ export const parseCliOptions = (args: string[]): CliOptions => {
     else if (argument === '--root') options.root = value(index++, argument)
     else if (argument === '--password-file') options.passwordFile = value(index++, argument)
     else if (argument === '--genesis') options.genesisFile = value(index++, argument)
+    else if (argument === '--experimental-pq-network') options.experimentalPqNetwork = true
     else if (argument === '--interval') {
       options.intervalMinutes = Number(value(index++, argument))
       if (!Number.isFinite(options.intervalMinutes) || options.intervalMinutes < 1) throw new Error('--interval must be at least one minute')
@@ -58,6 +60,8 @@ export const parseCliOptions = (args: string[]): CliOptions => {
   }
 
   options.command = command ?? 'help'
+  if (options.experimentalPqNetwork && args.includes('--no-stars'))
+    throw new Error('--experimental-pq-network conflicts with --no-stars')
   if (stars.length > 0) options.stars = stars
   return options
 }

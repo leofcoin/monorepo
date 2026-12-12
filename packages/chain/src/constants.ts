@@ -8,6 +8,8 @@ export const CHAIN_APP_ID = 'e0e759e2-3f0b-4d6b-9bb6-b547f655545b'
 export const MACHINE_STATE_VERSION = '1' // Bump when state encoding changes
 
 export type NodeOptions = {
+  /** Issued by this runtime's Node.createPqSession, never a discovery field. */
+  pqSession?: import('./pq-transport.js').PqSession
   genesis?: PqGenesis
   identity?: object
   network?: string

@@ -124,6 +124,9 @@ export default class Chain extends VersionControl {
   // ────────────────────────────────────────────────────────────────────────────
 
   #connectionMonitor!: ConnectionMonitor
+  stopPeerMonitor() {
+    this.#connectionMonitor?.stop()
+  }
   #acceptingChainTraffic = false
   #peerHandshakes = new Map<string, { peer: unknown; promise: Promise<void> }>()
   readyResolve!: (value: boolean | PromiseLike<boolean>) => void

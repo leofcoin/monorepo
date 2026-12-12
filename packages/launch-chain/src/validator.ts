@@ -10,6 +10,7 @@ export type ValidatorOptions = {
   root?: string
   password?: string
   genesisFile?: string
+  experimentalPqNetwork?: boolean
   intervalMinutes?: number
   registrationTimeoutMs?: number
   httpPort?: number | false
@@ -65,6 +66,7 @@ export const startValidator = async (options: ValidatorOptions = {}): Promise<Va
     root: options.root,
     password: options.password,
     genesisFile: options.genesisFile,
+    experimentalPqNetwork: options.experimentalPqNetwork,
     httpPort: options.httpPort,
     wsPort: options.wsPort,
     signal: controller.signal

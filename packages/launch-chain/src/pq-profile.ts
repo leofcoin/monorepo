@@ -7,6 +7,7 @@ import type { PqIdentityProvider } from '@leofcoin/lib/pq'
 
 export interface PqOperatorWallet extends PqIdentityProvider {
   readonly paymentAddress: string
+  deriveRoutingStorageKey(): Uint8Array
   destroy(): void
 }
 
@@ -121,4 +122,37 @@ export async function loadPqWallet(options: { root?: string; password?: string }
     await wallet.importProfile(password, profile)
     return wallet
   } catch (error) { wallet.destroy(); throw error }
+}
+
+// Each host gets an independent random signing seed, even with a cloned wallet.
+// The wrapping key (not the seed) is tied to the wallet account and genesis.
+export async function loadRoutingSeed(root: string, wallet: PqOperatorWallet): Promise<Uint8Array> {
+  requirePrivateFilesystem()
+  const directory = pqDataDirectory(root)
+  await privateDirectory(directory)
+  const file = join(directory, 'pq-routing.key')
+  const raw = wallet.deriveRoutingStorageKey()
+  const { subtle } = globalThis.crypto
+  let key: CryptoKey
+  try { key = await subtle.importKey('raw', new Uint8Array(raw), 'AES-GCM', false, ['encrypt', 'decrypt']) }
+  finally { raw.fill(0) }
+  const additionalData = new TextEncoder().encode('leofcoin:pq-routing:v1')
+  const read = async () => {
+    const record = await readBoundedFile(file, 128, true)
+    if (!/^v1:[0-9a-f]{120}$/.test(record)) throw new Error('Invalid PQ routing key file; refusing replacement')
+    const bytes = Buffer.from(record.slice(3), 'hex')
+    const iv = bytes.subarray(0, 12)
+    return new Uint8Array(await subtle.decrypt({ name: 'AES-GCM', iv, additionalData }, key, bytes.subarray(12)))
+  }
+  try { return await read() }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const seed = crypto.getRandomValues(new Uint8Array(32))
+  try {
+    const sealed = await subtle.encrypt({ name: 'AES-GCM', iv, additionalData }, key, seed)
+    const record = Buffer.concat([iv, new Uint8Array(sealed)])
+    try { await writePrivateExclusive(file, 'v1:' + record.toString('hex')) }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
+  } finally { seed.fill(0) }
+  return read()
 }

@@ -468,6 +468,19 @@ export default class PqWallet {
     });
   }
 
+  deriveRoutingStorageKey(): Uint8Array {
+    this.#assertLive();
+    if (!this.#secretKey || !this.#chainId)
+      throw new Error("PQ routing storage requires a live, chain-bound wallet");
+    return hkdf(
+      sha512,
+      this.#secretKey,
+      utf8.encode("leofcoin:pq-routing-storage-key:v1"),
+      utf8.encode(`${this.network}\0${this.#chainId}\0${this.selectedAccount}`),
+      32,
+    );
+  }
+
   deriveBeaconStorageKey(): Uint8Array {
     this.#assertLive();
     if (!this.#secretKey || !this.#chainId)

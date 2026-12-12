@@ -1,0 +1,57 @@
+name: PQ network
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  spq:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Use immutable candidate sources until both packages are released.
+      - uses: actions/checkout@v7
+        with:
+          repository: netpeer/swarm
+          ref: a8387d10ee7ee20192ee6e9a4752bb2a1b6ed246
+          path: .pq-deps/swarm
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: leofcoin/peernet
+          ref: d2ee5308eef4b9876baaf3fb7594ed1c5c49aad6
+          path: .pq-deps/peernet
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            .pq-deps/*/package-lock.json
+      - name: Pack SPQ Swarm
+        working-directory: .pq-deps/swarm
+        run: |
+          npm ci
+          npm run build
+          npm pack --ignore-scripts --pack-destination ..
+      - name: Pack and verify Peernet against the candidate Swarm
+        working-directory: .pq-deps/peernet
+        run: |
+          npm ci
+          npm install --no-save --ignore-scripts ../netpeer-swarm-*.tgz
+          npm run build
+          node --test test/session-security.test.js
+          npm pack --ignore-scripts --pack-destination ..
+      - name: Build chain and launcher with both packed candidates
+        run: |
+          npm ci
+          npm install --no-save --ignore-scripts .pq-deps/*.tgz
+          npm run build:core
+      - name: Real Star, validator, cold sync and restart
+        timeout-minutes: 4
+        run: node --test test/pq-network.integration.js
