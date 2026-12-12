@@ -1,24 +1,32 @@
 name: Release packages
 
 on:
+  workflow_run:
+    workflows: [Tests]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       action:
-        description: Prepare a version PR or publish merged versions
+        description: Prepare a version PR or stage merged versions
         required: true
         type: choice
         options:
           - prepare
-          - publish
+          - stage
+      packages:
+        description: Optional comma-separated public workspace names to retry (stage only)
+        type: string
+        required: false
 
-permissions:
-  contents: write
-  id-token: write
-  pull-requests: write
+permissions: {}
 
 jobs:
   prepare:
-    if: inputs.action == 'prepare'
+    if: inputs.action == 'prepare' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+      pull-requests: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -34,7 +42,7 @@ jobs:
       - run: npm install --global npm@11.17.0
       - run: npm ci
       - name: Validate publishable workspace graph
-        run: node --test test/release-dependencies.test.js
+        run: node --test test/release-dependencies.test.js test/release-stage.test.js
       - run: npm run release:prepare
 
       - name: Create release pull request
@@ -59,13 +67,49 @@ jobs:
             --title "Prepare changed package releases" \
             --body "Automatically detected and patch-bumped packages changed since their published npm gitHead."
 
-  publish:
-    if: inputs.action == 'publish'
+  stage:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.action == 'stage' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    concurrency: npm-stage-main
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: main
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Require green main checks on the exact release commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          if [[ "$(git rev-parse HEAD)" != "$RELEASE_SHA" ]]; then
+            echo "::error::main has advanced. Wait for the new commit's checks."
+            exit 1
+          fi
+          for workflow in test.yml pq-network.yml; do
+            for attempt in {1..50}; do
+              result=$(gh run list --workflow "$workflow" --branch main --event push --commit "$RELEASE_SHA" \
+                --limit 1 --json conclusion,status --jq '.[0] | .conclusion // .status')
+              case "$result" in
+                success) break ;;
+                queued|in_progress|waiting|pending|"") sleep 15 ;;
+                *) break ;;
+              esac
+            done
+            if [[ "$result" != success ]]; then
+              echo "::error::$workflow is not green for $RELEASE_SHA ($result)."
+              exit 1
+            fi
+          done
 
       - uses: actions/setup-node@v7
         with:
@@ -76,5 +120,8 @@ jobs:
       - run: npm install --global npm@11.17.0
       - run: npm ci
       - name: Validate publishable workspace graph
-        run: node --test test/release-dependencies.test.js
-      - run: npm run release:publish
+        run: node --test test/release-dependencies.test.js test/release-stage.test.js
+      - name: Stage pending npm packages for review
+        env:
+          RELEASE_PACKAGES: ${{ inputs.packages }}
+        run: npm run release:stage
