@@ -43,8 +43,7 @@ same chain. Peach genesis credentials are never automatically reused for PQ.
 
 ## Private SPQ/1 test network
 
-Use the matching candidate builds pinned in `.github/workflows/pq-network.yml`
-until the Swarm and Peernet releases include SPQ/1. With an initialized
+Use the registry releases of Peernet 4.2 and Swarm 0.12 from the lockfile. With an initialized
 wallet on each machine and a private multiplexed Star, for example:
 
 ```sh
@@ -70,8 +69,8 @@ the node; this does not enable PQ in the browser wallet UI.
 
 ### Standalone server candidate (Linux, Node 24.15+)
 
-The PQ network workflow packs the exact candidate dependencies, installs
-them outside the repository, and only uploads `pq-server-experimental` after
+The PQ network workflow installs the packed chain packages outside the
+repository with the locked npm transports. It only uploads `pq-server-experimental` after
 the transfer, cold sync, restart and four-validator checks succeed. Review the
 source commit and artifact before running it. Unpack it in a new directory,
 not over the live Peach installation. The artifact includes no credentials

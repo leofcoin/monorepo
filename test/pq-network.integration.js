@@ -11,6 +11,18 @@ import { createPqGenesis } from '@leofcoin/lib/pq-genesis'
 import { encodePqPaymentAddress, pqPublicKey } from '@leofcoin/lib/pq'
 import { fileURLToPath } from 'node:url'
 
+test('standalone server uses one registry copy of each locked transport', async () => {
+  const lock = JSON.parse(await readFile(new URL('./package-lock.json', import.meta.url), 'utf8'))
+  for (const name of ['@leofcoin/peernet', '@netpeer/swarm']) {
+    const key = 'node_modules/' + name
+    const copies = Object.keys(lock.packages).filter(path => path === key || path.endsWith('/' + key))
+    assert.deepEqual(copies, [key], name)
+    const installed = lock.packages[key]
+    assert.ok(installed.resolved.startsWith('https://registry.npmjs.org/' + name + '/'))
+    assert.equal(installed.version, lock.packages[''].dependencies[name])
+  }
+})
+
 async function initializePqWallet({ root }) {
   const cli = fileURLToPath(new URL('./cli.js', import.meta.resolve('@leofcoin/launch-chain/node')))
   execFileSync(process.execPath, [cli, 'pq-wallet-init', '--root', root], { timeout: 15_000 })

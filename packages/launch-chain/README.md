@@ -50,8 +50,8 @@ already registered local validator can operate offline: registration requiring
 another online validator cannot finalize offline.
 Only disposable private test chains are supported, not a network rollout.
 
-For private network tests, install the matching SPQ-enabled Swarm, Peernet,
-chain and launcher builds. Add `--experimental-pq-network --star wss://star.example.org`
+For private network tests, use the matching chain and launcher with
+Peernet 4.2 and Swarm 0.12 from npm. Add `--experimental-pq-network --star wss://star.example.org`
 to the command above and to each other PQ node, replacing the example URL
 with your test Star. Without the flag, stars are rejected; without a Star,
 the flag is rejected. Only loopback allows plain `ws:`. SPQ/1 is experimental
@@ -137,7 +137,7 @@ If startup fails, the CLI reports the error and exits with status 1 even when
 partially started workers or transports still hold the process open.
 
 For development, after building, `npm run test:package -w @leofcoin/launch-chain`
-checks a clean install of the locally packed addresses, lib, workers, chain and
+checks a clean install of the locally packed crypto, storage, addresses, lib, workers, chain and
 launcher with registry dependencies, npm CLI entry and real-genesis offline
 startup using temporary storage. It is not proof of public peer sync or validator
 finality.
