@@ -213,8 +213,8 @@ Nested static-call execution rules are stricter than in older runtimes: coordina
 the rollout across all validators before producing blocks; do not mix execution
 policies within one active network.
 This is state separation, not an OS security sandbox or a full audit of arbitrary
-JavaScript host-escape resistance. Consensus quorum certificates and durable
-validator vote locks remain separate follow-up work.
+JavaScript host-escape resistance. Protocol 0.10 finality certificates and
+validator locks protect consensus separately; they do not sandbox contracts.
 
 ## Local batch admission
 

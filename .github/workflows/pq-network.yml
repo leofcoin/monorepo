@@ -65,7 +65,7 @@ jobs:
           npm install --ignore-scripts --no-audit --no-fund ./*.tgz
           npm ls @netpeer/swarm @leofcoin/peernet @leofcoin/chain
       - name: SPQ quorum, minority stall, observer isolation, cold sync and restart
-        timeout-minutes: 4
+        timeout-minutes: 7
         working-directory: ${{ runner.temp }}/pq-server
         run: node --test pq-network.integration.js
       - uses: actions/upload-artifact@v4

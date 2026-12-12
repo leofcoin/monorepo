@@ -71,13 +71,25 @@ function activationFixture(stage) {
     chainAddresses = addresses
     async staticCall() { return true }
     async hasTransactionToHandle() {
+      if (boundary.stage === 'locked') return false
       if (this.proposals) this.fail('pool')
       return true
     }
     async #getConsensusValidators() { this.fail('validators'); return ['validator'] }
     #assertRecoveryComplete() {}
     #activeAccount
-    async #restoreSigningState() {}
+    #validValue
+    async #restoreSigningState() {
+      if (boundary.stage === 'locked') {
+        this.#consensusRound = 1
+        this.#validValue = { hash: 'locked', index: 0, round: 0 }
+      }
+    }
+    async #announceProposal(body, valid) {
+      this.resumed = { hash: await body.hash(), round: valid.round }
+      this.#proposalInFlight = { index: valid.index }
+      return true
+    }
     async #sleep() {}
     #armRoundTimer() {}
     async #createBlock() {
@@ -95,9 +107,9 @@ function activationFixture(stage) {
     ${activationMethods}
   }`
   const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
-  const Activation = new Function('boundary', 'peernet', 'addresses', 'nextBlockIndex', 'proposalDelay',
-    `${js};return Activation`)(boundary, { selectedAccount: 'validator' }, { validators: 'registry' },
-    nextBlockIndex, proposalDelay)
+  const Activation = new Function('boundary', 'peernet', 'addresses', 'nextBlockIndex', 'proposalDelay', 'BlockMessage',
+    `${js};return Activation`)(boundary, { selectedAccount: 'validator', get: async hash => hash }, { validators: 'registry' },
+    nextBlockIndex, proposalDelay, class { constructor(hash) { this.hash = async () => hash } })
   return { chain: new Activation(), failure }
 }
 
@@ -129,4 +141,11 @@ test('a transaction arriving during gap selection triggers another attempt', asy
   const { chain } = activationFixture('gap-arrival')
   assert.equal(await chain.participate('validator'), true)
   assert.equal(chain.proposals, 2)
+})
+
+test('restart resumes a locked block before selecting transactions from an empty pool', async () => {
+  const { chain } = activationFixture('locked')
+  assert.equal(await chain.participate('validator'), true)
+  assert.deepEqual(chain.resumed, { hash: 'locked', round: 0 })
+  assert.equal(chain.proposals, 0)
 })

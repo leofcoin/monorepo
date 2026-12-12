@@ -5,8 +5,7 @@ import {
   TransactionMessage,
   BlockMessage,
   BWMessage,
-  BWRequestMessage,
-  LastBlockMessage
+  BWRequestMessage
 } from '@leofcoin/messages'
 import { formatBytes } from '@leofcoin/utils'
 import Contract from './contract.js'
@@ -150,7 +149,7 @@ export default abstract class State extends Contract {
   }
 
   get lastBlock(): Promise<ChainTip> | ChainTip {
-    return this.#machine ? this.#machine.lastBlock : { index: 0, hash: '0x0', previousHash: '0x0' }
+    return this.#machine ? this.#machine.lastBlock : { index: -1, hash: '0x0', previousHash: '0x0' }
   }
 
   get lastBlockHeight() {
@@ -201,12 +200,6 @@ export default abstract class State extends Contract {
     })
   }
 
-  #lastBlockHandler = async () => {
-    return new (globalThis.peernet.protos as PeerProtocols)['peernet-response']({
-      response: new LastBlockMessage(await this.lastBlock).encoded
-    })
-  }
-
   #knownBlocksHandler = async () => {
     return new (globalThis.peernet.protos as PeerProtocols)['peernet-response']({
       response: { blocks: await globalThis.blockStore.keys() }
@@ -215,7 +208,6 @@ export default abstract class State extends Contract {
 
   async init() {
     this.jobber = new Jobber(this.resolveTimeout)
-    await globalThis.peernet.addRequestHandler('lastBlock', this.#lastBlockHandler)
     await globalThis.peernet.addRequestHandler('knownBlocks', this.#knownBlocksHandler)
     await globalThis.peernet.addRequestHandler('chainState', this.#chainStateHandler)
     // Recovery may need block/transaction bodies before chain:ready exists.
@@ -710,7 +702,7 @@ export default abstract class State extends Contract {
       }))
     )
 
-    let latest: ChainTip = { index: 0, hash: '0x0', previousHash: '0x0' }
+    let latest: ChainTip = { index: -1, hash: '0x0', previousHash: '0x0' }
 
     promises = promises.sort((a, b) => Number(b.value.index) - Number(a.value.index))
 

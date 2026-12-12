@@ -2,8 +2,11 @@
 
 **Disposable, private test chains only. Not a mainnet upgrade, funds migration,
 or claim that Leofcoin/Peernet is quantum-safe.** No production activation
-constants, old block replay rules, bundled genesis, or shared address exports
-are changed. The launcher is offline by default. Experimental peer networking
+constants, bundled genesis or shared address exports are changed.
+Protocol 0.10 requires signed commit certificates on both classical and PQ
+chains. It cannot replay 0.9 ledgers. Start this experiment with a fresh
+private genesis, a new chain ID and dedicated roots. Keep each signing journal
+with its wallet; never clone or roll back an active validator. The launcher is offline by default. Experimental peer networking
 does not enable public API listeners, the faucet, or a server-wide PQ upgrade.
 See [network rollout gates](pq-network-rollout.md) before planning deployment.
 
@@ -69,7 +72,7 @@ the node; this does not enable PQ in the browser wallet UI.
 
 The PQ network workflow packs the exact candidate dependencies, installs
 them outside the repository, and only uploads `pq-server-experimental` after
-the validator transfer, cold sync and restart check succeeds. Review the
+the transfer, cold sync, restart and four-validator checks succeed. Review the
 source commit and artifact before running it. Unpack it in a new directory,
 not over the live Peach installation. The artifact includes no credentials
 or genesis. Use a disposable service account and a separate private root:
@@ -228,9 +231,11 @@ The opt-in Chrome test opens distinct offline PQ browser nodes and chains,
 checks their OPFS stores and exclusive locks, submits a single-validator
 transfer, and restarts a chain with its workers. It does not test the wallet
 login or peer transport.
-The native runtime test is single-validator:
-it does not establish Byzantine resilience or multi-validator network safety,
-timing, throughput, or recovery under partitions. Larger PQ identities and
+The standalone network workflow also registers four funded accounts on a
+private Star, checks that two cannot finalize, requires at least three
+signatures on recovery, and restarts a registered account as a non-signing
+observer. This exercises process loss, not arbitrary Byzantine behavior,
+all network partitions, sustained load, or native/browser interoperability. Larger PQ identities and
 signatures require further network/load/fault testing before any broader use.
 Production use requires a reviewed PQ-authenticated, confidential transport
 and authenticated peer/chain binding, downgrade and replay protection, plus

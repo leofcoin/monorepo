@@ -10,6 +10,7 @@ import {
   BlockMessage,
   BWMessage,
   StateMessage,
+  LastBlockMessage,
   PrevoteMessage,
   PrecommitMessage,
   ProposalMessage
@@ -550,7 +551,16 @@ export default class Chain extends VersionControl {
       const revision = this.#pendingTransactionsRevision
       let proposed: boolean
       try {
-        proposed = await this.#createBlock()
+        // A locked block is durable even if the local mempool is empty or
+        // contains unrelated nonce gaps after a crash.
+        const valid = this.#validValue
+        if (valid?.index === nextIndex && valid.round < this.#consensusRound) {
+          const body = new BlockMessage(await peernet.get(valid.hash, 'block'))
+          if (await body.hash() !== valid.hash) throw Error('Invalid locked proposal body')
+          proposed = await this.#announceProposal(body, valid)
+        } else {
+          proposed = await this.#createBlock()
+        }
       } catch (error) {
         this.#armRoundTimer(nextIndex, this.#consensusRound)
         throw error
@@ -634,6 +644,14 @@ export default class Chain extends VersionControl {
     // transport connects. Mutating gossip and consensus are subscribed only
     // after super.init() has validated and replayed the canonical history.
     await globalThis.peernet.addRequestHandler('version', this.#versionHandler.bind(this))
+    // Serve recovery content immediately. Only advertise a tip once the
+    // checkpoint has been validated and all chain handlers are installed.
+    await globalThis.peernet.addRequestHandler('lastBlock', async () => {
+      await this.ready
+      return new (globalThis.peernet.protos as PeerProtocols)['peernet-response']({
+        response: new LastBlockMessage(await this.lastBlock).encoded
+      })
+    })
     await globalThis.peernet.addRequestHandler('commitCertificate', async (requested: Uint8Array) => {
       const hash = requested instanceof Uint8Array && requested.length <= 128 ? new TextDecoder().decode(requested) : ''
       const key = certificateKey(hash)
@@ -667,7 +685,7 @@ export default class Chain extends VersionControl {
 
     await globalThis.peernet.addRequestHandler('transactionPool', this.#transactionPoolHandler.bind(this))
     await globalThis.peernet.addRequestHandler('stateInfo', async () => {
-      const lastblock = (await this.lastBlock) || { index: 0, hash: '0x0', previousHash: '0x0' }
+      const lastblock = (await this.lastBlock) || { index: -1, hash: '0x0', previousHash: '0x0' }
       const values = this.machine?.states?.info || {}
       return new (globalThis.peernet.protos as PeerProtocols)['peernet-response']({
         response: new StateMessage({ lastblock, values }).encoded
@@ -1119,7 +1137,7 @@ export default class Chain extends VersionControl {
     }, 3000)
 
     if (!lastBlock || !lastBlock.hash || lastBlock.hash === '0x0') {
-      // Two fresh peers have already compared their chain and protocol. Complete
+      // Two fresh peers have already checked protocol compatibility. Complete
       // initial sync before the first registration can expand the voting set.
       if (lastBlock?.hash === '0x0' && Number(lastBlock.index) === -1 &&
           localBlock?.hash === '0x0' && Number(localBlock.index) === -1 &&
@@ -1542,7 +1560,8 @@ export default class Chain extends VersionControl {
       await this.#restoreSigningState(address)
       this.#activeAccount = address
       this.#participating = true
-      if ((await this.hasTransactionToHandle()) && !this.#runningEpoch && this.#participating) await this.#runEpoch()
+      if ((this.#validValue || await this.hasTransactionToHandle()) && !this.#runningEpoch && this.#participating)
+        await this.#runEpoch()
       return true
     } catch (error) {
       this.#participating = false
@@ -1653,12 +1672,6 @@ export default class Chain extends VersionControl {
 
     const localBlock = await this.lastBlock
     block.index = nextBlockIndex(localBlock?.index)
-    const valid = this.#validValue
-    if (valid?.index === block.index && valid.round < this.#consensusRound) {
-      const body = new BlockMessage(await peernet.get(valid.hash, 'block'))
-      if (await body.hash() !== valid.hash) throw Error('Invalid locked proposal body')
-      return this.#announceProposal(body, valid)
-    }
 
     block.previousHash = localBlock.hash || '0x0'
     // block.timestamp = Date.now()
