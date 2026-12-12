@@ -1119,6 +1119,13 @@ export default class Chain extends VersionControl {
     }, 3000)
 
     if (!lastBlock || !lastBlock.hash || lastBlock.hash === '0x0') {
+      // Two fresh peers have already compared their chain and protocol. Complete
+      // initial sync before the first registration can expand the voting set.
+      if (lastBlock?.hash === '0x0' && Number(lastBlock.index) === -1 &&
+          localBlock?.hash === '0x0' && Number(localBlock.index) === -1 &&
+          (this.state.sync === undefined || this.state.sync === 'connectionless')) {
+        await this.syncChain(lastBlock)
+      }
       debug(`peer has no lastBlock: ${peerId}`)
       return
     }
