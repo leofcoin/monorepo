@@ -7,6 +7,15 @@ import { promisify } from 'node:util'
 import test from 'node:test'
 import { validatorPasswordFile } from '../../../../scripts/validator-config.js'
 
+test('PQ validator uses its private host profile, never classical genesis credentials', () => {
+  assert.equal(validatorPasswordFile(['--network', 'leofcoin:pq'], {}), undefined)
+  assert.equal(validatorPasswordFile([], {
+    LEOFCOIN_NETWORK: 'leofcoin:pq',
+    GENESIS_PASSWORD_FILE: '/classical/password',
+    LFC_GENESIS_CREDENTIALS_DIR: '/classical/credentials'
+  }), undefined)
+})
+
 const execute = promisify(execFile)
 
 test('repository validator defaults to the generated Peach password file independently of cwd', () => {

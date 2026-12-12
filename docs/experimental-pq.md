@@ -3,8 +3,43 @@
 **Disposable, private test chains only. Not a mainnet upgrade, funds migration,
 or claim that Leofcoin/Peernet is quantum-safe.** No production activation
 constants, old block replay rules, bundled genesis, or shared address exports
-are changed. Existing launch-chain/validator CLI and faucet tooling are not PQ
-launchers.
+are changed. The launcher now has an explicit offline PQ path; it does not
+enable peers, public API listeners, the faucet, or a server-wide PQ upgrade.
+See [network rollout gates](pq-network-rollout.md) before planning deployment.
+
+## Offline operator commands
+
+After the workspace build, initialize a separate encrypted PQ host wallet on
+Linux/macOS (Windows private ACL support is not implemented):
+
+```sh
+npm run pq:wallet:init
+```
+
+The command refuses an existing profile or a non-empty data root. It creates
+`~/.leofcoin/pq/pq-wallet.json` and a private generated password file, without
+printing secrets or prompting on restart. Keep both files secure: the encrypted
+profile alone is not recoverable. An explicit `--password-file` uses that file
+instead of generating a password; it must be private and owned by the operator.
+This does not convert an existing classical wallet or preserve its address.
+
+Use the printed checksummed payment address in a reviewed public configuration,
+create the genesis once with `npm run genesis:pq -- public-config.json`, and
+save its public JSON output as `pq-genesis.json`. Then:
+
+```sh
+npm run pq:validator -- --genesis /absolute/path/pq-genesis.json
+# Or an offline full node, without validator participation:
+npm run pq:node -- --genesis /absolute/path/pq-genesis.json
+```
+
+Use the same explicit `--root` for initialization and startup when overriding
+the default. Existing wallets and chain roots are never reset by these commands.
+All processes must use the exact same validated public genesis to describe the
+same chain, but **cannot currently connect to each other** in PQ mode. Only a
+single eligible offline validator can progress; do not treat this launcher as
+a connected multi-validator deployment. Peach genesis credentials are never
+automatically reused for PQ.
 
 ## Boundary and cryptography
 

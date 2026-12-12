@@ -49,6 +49,18 @@ try {
   }
   const cli = join(temporary, 'node_modules/@leofcoin/launch-chain/exports/cli.js')
   assert.match(run(process.execPath, [cli, '--help'], temporary), /leofcoin node/)
+  const installedManifest = JSON.parse(readFileSync(join(temporary, 'node_modules/@leofcoin/launch-chain/package.json'), 'utf8'))
+  assert.ok(!installedManifest.dependencies['@leofcoin/pq-wallet'], 'private wallet must be bundled, not fetched from npm')
+  assert.ok(!lock.packages['node_modules/@leofcoin/pq-wallet'], 'standalone install cannot depend on a private workspace')
+  if (process.platform !== 'win32') {
+    const pqRoot = join(temporary, 'isolated-pq')
+    const initialized = run(process.execPath, [cli, 'pq-wallet-init', '--root', pqRoot], temporary)
+    assert.match(initialized, /OFFLINE PQ wallet created/)
+    assert.ok(!initialized.includes(readFileSync(join(pqRoot, '.pq-wallet-password'), 'utf8').trim()), 'CLI must not print its password')
+    const pqSmokePath = join(temporary, 'pq-smoke.mjs')
+    writeFileSync(pqSmokePath, readFileSync(new URL('./installed-pq-smoke.mjs', import.meta.url), 'utf8'))
+    assert.match(run(process.execPath, [pqSmokePath], temporary, 30_000), /STANDALONE_PQ_OFFLINE_READY/)
+  }
   const smoke = readFileSync(new URL('./installed-smoke.mjs', import.meta.url), 'utf8')
   // Workers inherit execArgv: --input-type=module would break their file entry.
   const smokePath = join(temporary, 'smoke.mjs')

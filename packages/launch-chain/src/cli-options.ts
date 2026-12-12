@@ -1,4 +1,4 @@
-export type CliCommand = 'node' | 'validator' | 'account' | 'balance' | 'status' | 'transfer' | 'batch' | 'help' | 'version'
+export type CliCommand = 'node' | 'validator' | 'account' | 'balance' | 'status' | 'transfer' | 'batch' | 'pq-wallet-init' | 'help' | 'version'
 
 export type CliOptions = {
   command: CliCommand
@@ -6,6 +6,7 @@ export type CliOptions = {
   network?: string
   root?: string
   passwordFile?: string
+  genesisFile?: string
   intervalMinutes?: number
   httpPort: number | false
   wsPort: number | false
@@ -13,7 +14,7 @@ export type CliOptions = {
   stars?: string[]
 }
 
-const commands = new Set<CliCommand>(['node', 'validator', 'account', 'balance', 'status', 'transfer', 'batch', 'help', 'version'])
+const commands = new Set<CliCommand>(['node', 'validator', 'account', 'balance', 'status', 'transfer', 'batch', 'pq-wallet-init', 'help', 'version'])
 
 const port = (name: string, value: string): number => {
   const parsed = Number(value)
@@ -39,6 +40,7 @@ export const parseCliOptions = (args: string[]): CliOptions => {
     else if (argument === '--network') options.network = value(index++, argument)
     else if (argument === '--root') options.root = value(index++, argument)
     else if (argument === '--password-file') options.passwordFile = value(index++, argument)
+    else if (argument === '--genesis') options.genesisFile = value(index++, argument)
     else if (argument === '--interval') {
       options.intervalMinutes = Number(value(index++, argument))
       if (!Number.isFinite(options.intervalMinutes) || options.intervalMinutes < 1) throw new Error('--interval must be at least one minute')

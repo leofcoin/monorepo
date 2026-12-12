@@ -1,5 +1,6 @@
 import addresses from '@leofcoin/addresses'
 import Chain from '@leofcoin/chain/chain'
+import { PQ_NETWORK } from '@leofcoin/lib/pq'
 import { startNode } from './node.js'
 
 export type ValidatorOptions = {
@@ -8,6 +9,7 @@ export type ValidatorOptions = {
   stars?: string[]
   root?: string
   password?: string
+  genesisFile?: string
   intervalMinutes?: number
   registrationTimeoutMs?: number
   httpPort?: number | false
@@ -47,6 +49,7 @@ export const validateIntervalMinutes = (value: number): number => {
 }
 
 export const startValidator = async (options: ValidatorOptions = {}): Promise<ValidatorHandle> => {
+  if (options.signal?.aborted) throw options.signal.reason ?? new Error('validator startup aborted')
   const network = options.network ?? 'leofcoin:peach'
   const networkVersion = options.networkVersion ?? network.split(':')[1] ?? 'peach'
   const intervalMinutes = validateIntervalMinutes(options.intervalMinutes ?? 5)
@@ -61,10 +64,12 @@ export const startValidator = async (options: ValidatorOptions = {}): Promise<Va
     stars: options.stars,
     root: options.root,
     password: options.password,
+    genesisFile: options.genesisFile,
     httpPort: options.httpPort,
     wsPort: options.wsPort,
     signal: controller.signal
   })
+  try {
   const chain = node.chain
   const chainRuntime = chain as any
   const peernet = (globalThis as any).peernet
@@ -73,11 +78,12 @@ export const startValidator = async (options: ValidatorOptions = {}): Promise<Va
   if (!account) throw new Error('validator identity has no selected account')
   logger.log(`validator account: ${account}`)
 
-  const isRegistered = () => chainRuntime.staticCall(addresses.validators, 'has', [account])
+  const validators = network === PQ_NETWORK ? peernet.pqGenesis.addresses.validators : addresses.validators
+  const isRegistered = () => chainRuntime.staticCall(validators, 'has', [account])
   if (!(await isRegistered())) {
     const [balanceValue, minimumValue] = await Promise.all([
       chainRuntime.balanceOf(account),
-      chainRuntime.staticCall(addresses.validators, 'minimumBalance')
+      chainRuntime.staticCall(validators, 'minimumBalance')
     ])
     const balance = BigInt(balanceValue)
     const minimumBalance = BigInt(minimumValue)
@@ -140,4 +146,9 @@ export const startValidator = async (options: ValidatorOptions = {}): Promise<Va
 
   return { account, chain, endpoints: node.endpoints, transfer,
     batch: node.batch, get walletBusy() { return node.walletBusy }, stop }
+  } catch (error) {
+    controller.abort(error)
+    node.stop()
+    throw error
+  }
 }

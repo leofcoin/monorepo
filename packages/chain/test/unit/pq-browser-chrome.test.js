@@ -84,9 +84,10 @@ test('real browser PQ nodes isolate stores, ownership and restart', {
   t.after(() => { server.closeAllConnections(); server.close() })
   const profile = await mkdtemp(join(tmpdir(), 'leofcoin-pq-browser-'))
   const chrome = spawn(process.env.CHROME_BIN, [
+    ...(process.env.PQ_CHROME_NO_SANDBOX === '1' ? ['--no-sandbox'] : []),
     '--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
-    '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'
-  ], { stdio: ['ignore', 'ignore', 'pipe'] })
+    '--disable-crash-reporter', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'
+  ], { env: { ...process.env, TMPDIR: profile }, stdio: ['ignore', 'ignore', 'pipe'] })
   const closed = new Promise(resolve => chrome.once('close', resolve))
   t.after(async () => {
     if (chrome.exitCode === null && chrome.signalCode === null) chrome.kill()
@@ -95,10 +96,14 @@ test('real browser PQ nodes isolate stores, ownership and restart', {
   })
   const endpoint = await new Promise((resolve, reject) => {
     let output = ''
-    const timer = setTimeout(() => reject(new Error('Chrome startup timed out')), 10000)
+    const timer = setTimeout(() => reject(new Error(`Chrome startup timed out: ${output.trim()}`)), 45000)
     chrome.once('error', error => { clearTimeout(timer); reject(error) })
+    chrome.once('close', (code, signal) => {
+      clearTimeout(timer)
+      reject(new Error(`Chrome exited before its debugger was ready (${code ?? signal}): ${output.trim()}`))
+    })
     chrome.stderr.on('data', chunk => {
-      output += chunk
+      output = (output + chunk).slice(-8192)
       const match = output.match(/DevTools listening on (ws:\/\/[^\s]+)/)
       if (match) { clearTimeout(timer); resolve(match[1]) }
     })
