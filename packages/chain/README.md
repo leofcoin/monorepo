@@ -94,8 +94,20 @@ I/O errors still stop recovery explicitly without discarding the target.
 The tip is checkpointed before updating the chain marker or announcing success.
 Local transaction bytes are not considered evidence of prior execution;
 committed sender nonces prevent executing a transfer twice.
-Peach protocol 0.9 starts at block zero of a fresh ledger. Old 0.5/0.6/0.7/0.8 ledgers
-cannot be replayed or relabelled as 0.9. Each sender's nonces must be consecutive
+Protocol 0.10 requires a separate signed precommit certificate for each block.
+The certificate commits to chain ID, phase, height, round and hash; distinct
+parent-set signatures must exceed two thirds. It is not part of the block hash.
+Gossip carries the certificate with the block and cold sync retrieves it by
+hash. Preserve chain storage (including certificates) for historical replay.
+Missing proofs are not reconstructed from a producer signature.
+
+Signing reservations and round locks live in private wallet storage. Use only
+one active installation per validator key. Do not copy, roll back or discard
+that journal and continue signing for the same genesis. Different routing IDs
+are not protection against two machines signing for the same wallet.
+
+Peach protocol 0.10 starts at block zero of a fresh ledger. Old 0.5–0.9 ledgers
+cannot be replayed or relabelled as 0.10. Each sender's nonces must be consecutive
 from the parent state. Validators check this before prevoting and before any
 block mutation; proposers defer later transactions until missing earlier nonces
 arrive. Priority does not override a sender's nonce order. A missing nonce can
@@ -105,7 +117,7 @@ indefinitely. Stored transaction bytes alone do not prove that a transaction
 was committed.
 
 Block proposals target one second; idle nodes still do not produce empty blocks.
-Protocol 0.9 permits up to 2,048 transactions and 1 MiB of encoded transaction
+Protocol 0.10 permits up to 2,048 transactions and 1 MiB of encoded transaction
 bodies per block, replacing 0.8's 1,024 transactions and 512 KiB. Individual
 transactions remain capped at 32 KiB. Both block limits apply independently;
 large calls can fill the byte budget before the count budget. These are consensus
@@ -120,7 +132,7 @@ redistributed existing LFC, not newly minted LFC.
 
 Stop validators and archive their complete old data roots before resetting any
 ledger stores. Preserve wallet/account credentials and node routing metadata.
-Deploy matching 0.9 runtime, library and worker artifacts to every node, and use
+Deploy matching 0.10 runtime, library and worker artifacts to every node, and use
 the same bundled genesis contracts and allocations. This capacity upgrade does
 not regenerate contracts, chain IDs or wallets; the wallet network remains
 `leofcoin:peach`. Discovery and block/peer validation enforce the new protocol

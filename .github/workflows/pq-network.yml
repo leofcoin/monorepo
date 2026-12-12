@@ -59,12 +59,12 @@ jobs:
           npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/pq-server" -w @leofcoin/addresses -w @leofcoin/lib -w @leofcoin/workers -w @leofcoin/chain -w @leofcoin/launch-chain
           cp test/pq-network.integration.js "$RUNNER_TEMP/pq-server/"
           mkdir "$RUNNER_TEMP/pq-server/fixtures"
-          cp test/fixtures/pq-network-peer.js "$RUNNER_TEMP/pq-server/fixtures/"
+          cp test/fixtures/pq-network-peer.js test/fixtures/pq-quorum-peer.js "$RUNNER_TEMP/pq-server/fixtures/"
           cp test/fixtures/pq-server/package.json "$RUNNER_TEMP/pq-server/"
           cd "$RUNNER_TEMP/pq-server"
           npm install --ignore-scripts --no-audit --no-fund ./*.tgz
           npm ls @netpeer/swarm @leofcoin/peernet @leofcoin/chain
-      - name: Real Star, validator, cold sync and restart outside the workspace
+      - name: SPQ quorum, minority stall, observer isolation, cold sync and restart
         timeout-minutes: 4
         working-directory: ${{ runner.temp }}/pq-server
         run: node --test pq-network.integration.js

@@ -63,6 +63,13 @@ account and genesis. Never clone that file to another host. Losing it causes
 a fresh routing ID at next online start; an invalid existing file fails
 closed. The host ID is not a wallet address or permission to validate.
 
+The 0.10 protocol requires a coordinated fresh test chain (new genesis ID)
+and matching binaries on every node. Earlier history lacks commit certificates.
+Use a separate private root and unique validator identity per host. Never run
+two validators with the same key. Allow the node to catch up before enabling
+validation. Star signaling and routing metadata are outside the encrypted
+peer session. Do not treat this experimental artifact as a public release.
+
 ## usage
 
 ```js

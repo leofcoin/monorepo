@@ -216,7 +216,7 @@ export default class Chain extends VersionControl {
       !this.loaded || this.state.chain !== 'loaded' || this.state.sync === 'syncing' ||
       this.state.sync === 'errored' || this.#consensusRound !== round ||
       nextBlockIndex((await this.lastBlock).index) !== index) return false
-    if (this.#peerHandshakes.size && this.state.sync !== 'synced') return false
+    if (this.#peerHandshakes.size) return false
     const members = await this.#getConsensusValidators(index)
     return members.includes(from) && (members.length === 1 ||
       (this.state.sync === 'synced' && peernet.peers.length > 0))
@@ -821,7 +821,14 @@ export default class Chain extends VersionControl {
             previousHash: String(blockMessage.decoded.previousHash)
           }) !== 'append') throw new Error('Proposal no longer extends the canonical tip')
           await this.#validateBlockValidators(blockMessage)
-          await this.#resolveBlockTransactions(blockMessage)
+          const transactions = await this.#resolveBlockTransactions(blockMessage)
+          // A validator that locks must be able to re-propose even if the
+          // producer disconnects. Persist the verified body and dependencies.
+          for (const tx of transactions) {
+            const hash = await tx.hash()
+            if (!await transactionStore.has(hash)) await transactionStore.put(hash, tx.encoded)
+          }
+          if (!await globalThis.blockStore.has(actualHash)) await globalThis.blockStore.put(actualHash, blockMessage.encoded)
         })
       } catch (e) {
         debug(`[consensus] Invalid proposed block ${blockHash}: ${String((e as Error)?.message ?? e)}`)
@@ -1490,12 +1497,6 @@ export default class Chain extends VersionControl {
   async participate(address: string) {
     this.#assertRecoveryComplete()
     if (!address || address !== peernet.selectedAccount) throw Error('Validator must be the selected account')
-    // TODO: validate participant
-    // hold min amount of 50k ART for 7 days
-    // lock the 50k
-    // introduce peer-reputation
-    // peerReputation(peerId)
-    // {bandwith: {up, down}, uptime}
     try {
       if (!(await this.staticCall(this.chainAddresses.validators, 'has', [address]))) {
         const minimumBalance = BigInt(await this.staticCall(this.chainAddresses.validators, 'minimumBalance'))
@@ -1717,8 +1718,6 @@ export default class Chain extends VersionControl {
     } catch (error) {
       throw new Error(`block proposal #${block.index} failed: ${(error as Error)?.message ?? error}`, { cause: error })
     }
-    // data = await this.machine.execute(to, method, params)
-    // transactionStore.put(message.hash, message.encoded)
   }
 
   async #sendTransaction(input: TransactionInput) {
