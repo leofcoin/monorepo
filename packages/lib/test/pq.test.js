@@ -116,7 +116,7 @@ test('PQ libraries reproduce the inline contracts byte-for-byte and reject obsol
   await assert.rejects(validatePqGenesis({ ...genesis, schema: 'obsolete' }), /Invalid PQ genesis/)
   assert.ok(Object.isFrozen(genesis.libraries))
   const libraries = Object.entries(genesis.libraries)
-  assert.equal(libraries.length, 4)
+  assert.equal(libraries.length, 5)
   for (const [hash, source] of libraries) assert.equal(createHash('sha256').update(source).digest('hex'), hash)
   const [key, code] = libraries[0]
   for (const invalid of [undefined, Object.fromEntries(libraries.slice(1)),
@@ -143,7 +143,7 @@ test('links transitive modules once, binds arguments and rejects missing, substi
   const modules = { 'math/sum.js': "import {n} from '../number.js'; export function sum(){return n+1}", 'number.js': 'export const n = 3' }
   const { contract, libraries } = compileContract(genesis, { code, modules })
   const additions = prepareLibraries(contract, genesis.libraries, libraries)
-  assert.equal(additions.length, 3) // Token and both modules, but not Meta or Roles
+  assert.equal(additions.length, 2) // Both modules, but not Meta, Roles or Token
   const args = ['Test', 'T', 18]
   const hash = await new ContractMessage({ creator, contract, constructorParameters: args }).hash()
   const check = (parts, available = genesis.libraries) => verifyDeployment(creator, [hash, contract, args, parts], available)

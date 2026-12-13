@@ -1,6 +1,5 @@
 import { parse } from 'acorn'
 import { ContractMessage } from '@leofcoin/messages'
-import bytecodes from './bytecodes.json' with { type: 'json' }
 import { encodeLinkedSource, libraryHash, linkedParts, resolveContractSource } from './genesis-libraries.js'
 import type { PqGenesis } from './pq-genesis.js'
 
@@ -17,11 +16,6 @@ function standardClasses(genesis: PqGenesis) {
     if (node.type !== 'ClassDeclaration' || !node.id) throw new Error('Invalid standard class')
     sources.set(node.id.name, code)
   }
-  const native = decode.decode(new ContractMessage(bytecodes.nativeToken).decoded.contract)
-  const token = parse(native, { ecmaVersion: 2022, allowReturnOutsideFunction: true })
-    .body.find(node => node.type === 'ClassDeclaration' && node.id?.name === 'Token')
-  if (!token) throw new Error('Missing standard Token')
-  sources.set('Token', native.slice(token.start, token.end))
   return sources
 }
 

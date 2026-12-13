@@ -56,7 +56,7 @@ try {
     process.exit(0)
   }
   assert.equal(await chain.ready, true)
-  assert.equal(Object.keys(genesis.libraries).length, 4)
+  assert.equal(Object.keys(genesis.libraries).length, 5)
   for (const [hash, source] of Object.entries(genesis.libraries)) {
     const bytes = await globalThis.chainStore.get('pq:library:' + hash)
     assert.equal(new TextDecoder().decode(bytes), source)
@@ -88,6 +88,11 @@ try {
     const pending = await chain.sendTransaction(signed)
     await pending.wait
     assert.equal(Number((await chain.lastBlock).index), 0)
+    const denied = await chain.deployContract(identity, project)
+    await assert.rejects(denied.wait, failure => String(failure.error).includes('allowance'))
+    assert.equal(await chain.machine.has(firstAddress), false)
+    assert.deepEqual(Object.keys(chain.machine.states.info.libraries), [])
+    assert.equal(await chain.getNonce(identity.selectedAccount), 1)
     const approval = await chain.sendTransaction(await signTransaction({ ...raw, method: 'approve', nonce: 2,
       params: [genesis.addresses.contractFactory, 2000n * 10n ** 18n] }, identity))
     await approval.wait

@@ -20,6 +20,7 @@ export function linkGenesisSources(sources: GenesisSources) {
   }
   const meta = before(validators, 'class Roles extends Meta{')
   const roles = before(validators, 'class Validators extends Roles{').slice(meta.length)
+  const token = before(decode.decode(sources.nativeToken), 'const MONETARY_POLICY_AUTHORITY=').slice(meta.length + roles.length)
   const voting = before(factory, 'class TokenReceiver extends PublicVoting{').slice(meta.length)
   const receiver = before(factory, 'class Factory extends TokenReceiver{').slice(meta.length + voting.length)
   const libraries: Record<string, string> = {}
@@ -31,7 +32,7 @@ export function linkGenesisSources(sources: GenesisSources) {
     return encodeLinkedSource(source.slice(prefix.length), dependencies, libraries)
   }
   const linked: GenesisSources = {
-    nativeToken: link(sources.nativeToken, [meta, roles]),
+    nativeToken: link(sources.nativeToken, [meta, roles, token]),
     validators: link(sources.validators, [meta, roles]),
     contractFactory: link(sources.contractFactory, [meta, voting, receiver]),
     nameService: link(sources.nameService, [meta, voting, receiver])

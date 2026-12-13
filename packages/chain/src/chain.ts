@@ -445,22 +445,27 @@ export default class Chain extends VersionControl {
       )
     }
     if (this.genesis && transactions.some(tx => this.#isDeployment(tx))) {
-      const byHash = new Map(feeEntries.map(entry => [entry.transactionHash, entry.fee]))
-      const execution: TransactionExecution[] = []
-      for (const transaction of [...transactions].sort(compareExecutionTransactions)) {
-        const hash = await transaction.hash()
-        const { from, to, method, params } = transaction.decoded
-        const { payments, burned } = distributeTransactionFee(byHash.get(hash) ?? 0n, hash, validatorAddresses, policy.burnBasisPoints)
-        execution.push({ hash, from, to, method, params, timestamp: Number(blockMessage.decoded.timestamp),
-          feePayments: { payments, burned } })
-      }
-      await this.machine.previewDeployments(execution)
+      await this.#previewDeployments(transactions, feeEntries, validatorAddresses, policy.burnBasisPoints,
+        Number(blockMessage.decoded.timestamp))
     }
     return transactions
   }
 
   #isDeployment(tx: TransactionMessage) {
     return tx.decoded.to === this.chainAddresses.contractFactory && tx.decoded.method === 'registerContract'
+  }
+
+  async #previewDeployments(transactions: TransactionMessage[], fees: Array<{ transactionHash: string; fee: bigint }>,
+    validators: string[], burn: bigint, timestamp: number) {
+    const byHash = new Map(fees.map(entry => [entry.transactionHash, entry.fee]))
+    const execution: TransactionExecution[] = []
+    for (const transaction of [...transactions].sort(compareExecutionTransactions)) {
+      const hash = await transaction.hash()
+      const { from, to, method, params } = transaction.decoded
+      const { payments, burned } = distributeTransactionFee(byHash.get(hash) ?? 0n, hash, validators, burn)
+      execution.push({ hash, from, to, method, params, timestamp, feePayments: { payments, burned } })
+    }
+    await this.machine.previewDeployments(execution)
   }
 
   async #assertFeeBurnSupported(protocolVersion: string): Promise<void> {
@@ -717,7 +722,7 @@ export default class Chain extends VersionControl {
     await globalThis.peernet.addRequestHandler('transactionPool', this.#transactionPoolHandler.bind(this))
     await globalThis.peernet.addRequestHandler('stateInfo', async () => {
       const lastblock = (await this.lastBlock) || { index: -1, hash: '0x0', previousHash: '0x0' }
-      const values = this.machine?.states?.info || {}
+      const { libraries, deployments, ...values } = this.machine.states.info
       return new (globalThis.peernet.protos as PeerProtocols)['peernet-response']({
         response: new StateMessage({ lastblock, values }).encoded
       })
@@ -1727,6 +1732,20 @@ export default class Chain extends VersionControl {
           }))
         )
       : []
+    if (this.genesis && allTransactions.some(({ transaction }) => this.#isDeployment(transaction))) {
+      try {
+        await this.#previewDeployments(allTransactions.map(entry => entry.transaction), feeEntries,
+          sortedValidators, monetaryPolicy.burnBasisPoints, timestamp)
+      } catch (error) {
+        const failed = allTransactions.find(entry => entry.hash === (error as { transactionHash?: string }).transactionHash)
+        if (!failed || (await this.lastBlock).hash !== block.previousHash) throw error
+        await globalThis.transactionPoolStore.delete(failed.hash)
+        this.removePendingTransaction(failed.hash)
+        publishObserverEvent(globalThis.pubsub, 'transaction.completed.' + failed.hash, { status: 'fail', error })
+        this.#pendingTransactionsRevision++
+        return false
+      }
+    }
     const validatorFees = supportsTransactionFees(this.version)
       ? aggregateValidatorFees(feeEntries, sortedValidators, monetaryPolicy.burnBasisPoints)
       : new Map(sortedValidators.map((address) => [address, 0n]))

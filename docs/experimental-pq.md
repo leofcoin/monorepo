@@ -20,7 +20,8 @@ the chain ID. The libraries have no callable address or state of their own.
 
 | Contract | Libraries in execution order |
 | --- | --- |
-| Native token, validators | Meta, Roles |
+| Native token | Meta, Roles, Token |
+| Validators | Meta, Roles |
 | Contract factory, name service | Meta, PublicVoting, TokenReceiver |
 | DEX factory (optional) | Meta |
 
