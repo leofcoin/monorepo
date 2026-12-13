@@ -109,7 +109,7 @@ try {
     const dex = genesis.addresses.dexFactory
     const { body } = linkedParts(new ContractMessage(genesis.bytecodes.dexFactory).decoded.contract)
     const replacement = { code: "import { Meta, canonicalPair } from '@leofcoin/standards'; " +
-      body.replace('extends Meta{', 'extends Meta{revision(){return 2}') }
+      body.replace(/extends Meta\s*\{/, 'extends Meta{revision(){return 2}') }
     const proposal = await chain.prepareUpgrade(dex, replacement)
     assert.equal(proposal.current, dex)
     assert.notEqual(proposal.next, dex)

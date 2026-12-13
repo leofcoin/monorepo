@@ -446,7 +446,7 @@ export default class Chain extends VersionControl {
     }
     if (this.genesis && transactions.some(tx => this.#isDeployment(tx))) {
       await this.#previewDeployments(transactions, feeEntries, validatorAddresses, policy.burnBasisPoints,
-        Number(blockMessage.decoded.timestamp))
+        Number(blockMessage.decoded.timestamp), subsidyRewards)
     }
     return transactions
   }
@@ -457,7 +457,7 @@ export default class Chain extends VersionControl {
   }
 
   async #previewDeployments(transactions: TransactionMessage[], fees: Array<{ transactionHash: string; fee: bigint }>,
-    validators: string[], burn: bigint, timestamp: number) {
+    validators: string[], burn: bigint, timestamp: number, rewards: Map<string, bigint>) {
     const byHash = new Map(fees.map(entry => [entry.transactionHash, entry.fee]))
     const execution: TransactionExecution[] = []
     for (const transaction of [...transactions].sort(compareExecutionTransactions)) {
@@ -466,7 +466,7 @@ export default class Chain extends VersionControl {
       const { payments, burned } = distributeTransactionFee(byHash.get(hash) ?? 0n, hash, validators, burn)
       execution.push({ hash, from, to, method, params, timestamp, feePayments: { payments, burned } })
     }
-    await this.machine.previewDeployments(execution)
+    await this.machine.previewDeployments(execution, [...rewards])
   }
 
   async #assertFeeBurnSupported(protocolVersion: string): Promise<void> {
@@ -1733,10 +1733,13 @@ export default class Chain extends VersionControl {
           }))
         )
       : []
+    const subsidyRewards = supportsMonetaryPolicy(this.version)
+      ? distributeAmount(monetaryPolicy.subsidy, sortedValidators, Number(block.index) % sortedValidators.length)
+      : new Map(sortedValidators.map((address) => [address, monetaryPolicy.subsidy / BigInt(sortedValidators.length)]))
     if (this.genesis && allTransactions.some(({ transaction }) => this.#isDeployment(transaction))) {
       try {
         await this.#previewDeployments(allTransactions.map(entry => entry.transaction), feeEntries,
-          sortedValidators, monetaryPolicy.burnBasisPoints, timestamp)
+          sortedValidators, monetaryPolicy.burnBasisPoints, timestamp, subsidyRewards)
       } catch (error) {
         const failed = allTransactions.find(entry => entry.hash === (error as { transactionHash?: string }).transactionHash)
         if (!failed || (await this.lastBlock).hash !== block.previousHash) throw error
@@ -1750,10 +1753,6 @@ export default class Chain extends VersionControl {
     const validatorFees = supportsTransactionFees(this.version)
       ? aggregateValidatorFees(feeEntries, sortedValidators, monetaryPolicy.burnBasisPoints)
       : new Map(sortedValidators.map((address) => [address, 0n]))
-    const subsidyRewards = supportsMonetaryPolicy(this.version)
-      ? distributeAmount(monetaryPolicy.subsidy, sortedValidators, Number(block.index) % sortedValidators.length)
-      : new Map(sortedValidators.map((address) => [address, monetaryPolicy.subsidy / BigInt(sortedValidators.length)]))
-
     // Apply the protocol reward and actually collectible validator fees.
     block.validators = sortedValidators.map((validatorAddress) => ({
       address: validatorAddress,

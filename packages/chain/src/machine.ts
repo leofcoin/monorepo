@@ -396,13 +396,19 @@ export default class Machine {
 
   // Never run speculative constructors in the canonical worker. No checkpoint,
   // account, contract or transaction writes are performed by executeTransactions.
-  async previewDeployments(transactions: TransactionExecution[]) {
+  async previewDeployments(transactions: TransactionExecution[], rewards: Array<[string, bigint]>) {
     if (!this.genesis || !this.#readSnapshot) throw new Error('Missing PQ deployment snapshot')
     const snapshot = { ...this.#readSnapshot, chainId: this.#chainId, accounts: {} } as CheckpointSnapshot
     const trial = new Machine(await this.getBlocks(), { generation: 0, snapshot }, this.genesis)
     try {
       await trial.ready
       await trial.executeTransactions(transactions)
+      const upgrade = [...transactions].reverse().find(tx => tx.to === this.genesis.addresses.contractFactory &&
+        tx.method === 'upgradeContract' && tx.params[0] === this.genesis.addresses.nativeToken)
+      if (upgrade && rewards.some(([, amount]) => amount > 0n)) {
+        try { await trial.settleRewards(rewards) }
+        catch (error) { throw Object.assign(error, { transactionHash: upgrade.hash }) }
+      }
     } finally { trial.close() }
   }
 

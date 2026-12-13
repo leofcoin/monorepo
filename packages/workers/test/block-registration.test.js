@@ -53,8 +53,8 @@ const executeHandler = initializer.properties.find(property => property.name?.ge
 const executeJS = ts.transpileModule(`return ${executeHandler.initializer.getText(ast)}`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }
 }).outputText
-const executeBatch = (operations, readOnly = false) => new Function('_', 'readOnly', 'MAX_BLOCK_TRANSACTIONS', executeJS)(
-  operations, readOnly, 256
+const executeBatch = (operations, readOnly = false) => new Function('_', 'readOnly', 'MAX_BLOCK_TRANSACTIONS', 'pqGenesis', executeJS)(
+  operations, readOnly, 256, undefined
 )
 const execution = hash => ({
   hash, from: 'sender', to: 'token', method: 'transfer', params: ['recipient', 1n], timestamp: 1000,
