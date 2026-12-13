@@ -39,8 +39,9 @@ Options:
   -h, --help              Show help
   -v, --version           Show version
 
-Passwords are never accepted as command-line values. Use --password-file,
-LEOFCOIN_PASSWORD_FILE, LEOFCOIN_PASSWORD, or the interactive password prompt.
+Passwords are never accepted as command-line values. PQ reads .pq-wallet-password,
+--password-file or LEOFCOIN_PQ_PASSWORD_FILE. Classical nodes also accept
+LEOFCOIN_PASSWORD_FILE or LEOFCOIN_PASSWORD.
 In the wallet shell, type batch for an interactive Peach transaction burst
 using the already unlocked wallet (no separate wallet export or endpoint needed).
 The bundled PQ test chain requires experimental SPQ/1 via wss://star.leofcoin.org.

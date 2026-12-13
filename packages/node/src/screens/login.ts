@@ -129,7 +129,7 @@ export class LoginScreen extends LiteElement {
         this.subline = 'Create a wallet or import one to continue'
       }
       await this.requestRender()
-      void this.#probeLocalNode()
+      if (getSelectedNetwork().key !== 'pq') void this.#probeLocalNode()
       const onClick = async (event) => {
         const nodePreferenceTarget = event.composedPath().find((element: any) => element?.dataset?.nodePreference) as HTMLElement
         if (nodePreferenceTarget) {
@@ -227,6 +227,18 @@ export class LoginScreen extends LiteElement {
     })
   }
 
+  async #storeNewWallet(wallet, network: string) {
+    await navigator.locks.request('leofcoin:wallet-create:v1', async () => {
+      if (getSelectedNetwork().network !== network) throw new Error('Network changed. Reload before continuing.')
+      const store = this.#walletStore
+      if (await store.has('identity')) throw new Error('A wallet already exists. Reload to unlock it.')
+      await store.put('accounts', JSON.stringify(wallet.accounts))
+      await store.put('selectedAccount', wallet.selectedAccount || wallet.accounts[0][1])
+      await store.put('selectedAccountIndex', String(wallet.selectedAccountIndex ?? 0))
+      await store.put('identity', JSON.stringify(wallet.identity))
+    })
+  }
+
   async #handleBeforeLogin(password) {
     await acquireBrowserStorageLease()
     this.shadowRoot.querySelector<HTMLInputElement>('.wallet-password').value = null
@@ -243,10 +255,7 @@ export class LoginScreen extends LiteElement {
             selectedAccount: pq.selectedAccount, selectedAccountIndex: 0 }
         } finally { pq.destroy() }
       } else wallet = await generateAccount(password, network)
-      await this.#walletStore.put('identity', JSON.stringify(wallet.identity))
-      await this.#walletStore.put('accounts', JSON.stringify(wallet.accounts))
-      await this.#walletStore.put('selectedAccount', wallet.accounts[0][1])
-      await this.#walletStore.put('selectedAccountIndex', '0')
+      await this.#storeNewWallet(wallet, network)
     } else if (this.hasWallet) {
       const identity = JSON.parse(await new TextDecoder().decode(await this.#walletStore.get('identity')))
       const accounts = JSON.parse(await new TextDecoder().decode(await this.#walletStore.get('accounts')))
@@ -310,8 +319,8 @@ export class LoginScreen extends LiteElement {
         this.decodedMnemonic = await decrypt(password, base58.decode(wallet.identity.mnemonic))
       }
       this.#viewPassword = () => this.#viewPasswordMethod(password)
-      this.headline = ''
-      this.subline = ''
+      this.headline = pq ? 'Back up your PQ wallet' : ''
+      this.subline = pq ? 'Keep your 30 recovery words private.' : ''
       this.shadowRoot.querySelector('input:focus')?.blur()
       this.#pages.select('create')
       await this.#handleAfterLogin(wallet)
@@ -377,10 +386,7 @@ export class LoginScreen extends LiteElement {
           selectedAccountIndex: 0
         }
       }
-      await this.#walletStore.put('identity', JSON.stringify(wallet.identity))
-      await this.#walletStore.put('accounts', JSON.stringify(wallet.accounts))
-      await this.#walletStore.put('selectedAccount', wallet.selectedAccount)
-      await this.#walletStore.put('selectedAccountIndex', String(wallet.selectedAccountIndex))
+      await this.#storeNewWallet(wallet, identityController.network)
       this.importing = false
       await this.#handleLogin(password)
     } catch (error) {
@@ -610,6 +616,13 @@ export class LoginScreen extends LiteElement {
 
   get #nodeSourceTemplate() {
     const network = getSelectedNetwork()
+    if (network.key === 'pq') return html`
+      <section class="node-source" aria-label="Chain information source">
+        <p class="node-source-heading">PQ testnet · Browser node</p>
+        <p class="source-note">This network uses a separate PQ wallet. Switch networks to open your classical wallet.</p>
+        <code title=${network.chainId}>${network.chainId.slice(0, 15)}…${network.chainId.slice(-8)}</code>
+      </section>
+    `
     return html`
       <section class="node-source" aria-label="Chain information source">
         <p class="node-source-heading">Chain information source</p>

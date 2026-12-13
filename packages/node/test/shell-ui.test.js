@@ -468,11 +468,21 @@ test('default browser wallet starts the pinned PQ ledger and registers its SPQ r
   await evaluate(`
     globalThis.app = document.querySelector('app-shell')
     globalThis.login = app.shadowRoot.querySelector('login-screen')
+    await login.rendered
     login.shadowRoot.querySelector('.wallet-password').value = 'disposable-browser-profile'
     login.shadowRoot.querySelector('[data-route-action="create"]').click()
     true
   `)
-  await waitFor('app.nodeStartError || login.loginError || (globalThis.chain?.loaded && globalThis.client)', 1200)
+  try {
+    await waitFor('app.nodeStartError || login.loginError || (globalThis.chain?.loaded && globalThis.client)', 1200)
+  } catch (error) {
+    const status = await evaluate(`({
+      shown: login.shown, busy: login.busy, wallet: !!app.wallet, started: app.nodeStarted,
+      hasSession: !!globalThis.browserNodeSession, role: app.browserNodeRole, hasPeer: !!globalThis.peernet,
+      hasChain: !!globalThis.chain, hasClient: !!globalThis.client, loaded: globalThis.chain?.loaded
+    })`)
+    assert.fail(error.message + ': ' + JSON.stringify({ status, errors, registrations: star.peers.size }))
+  }
   assert.equal(await evaluate('app.nodeStartError || login.loginError'), '')
   assert.equal(await evaluate('(await chain.getChainIdentity()).chainId'), PQ_CHAIN_ID)
   assert.equal(await evaluate('peernet.ledgerNetwork'), 'leofcoin:pq')
@@ -619,7 +629,10 @@ async function createShellFixture(t, pqPort) {
   await call('Runtime.enable')
   await resize(1280)
   await call('Page.navigate', { url: `${fixtureOrigin}/` })
-  if (pqPort) await waitFor(`document.querySelector('app-shell')?.shadowRoot?.querySelector('login-screen')?.shadowRoot?.querySelector('[data-route-action="create"]')`, 300)
+  if (pqPort) await waitFor(`(() => {
+    const screen = document.querySelector('app-shell')?.shadowRoot?.querySelector('login-screen')
+    return screen?.shown && screen.hasWallet === false && !!screen.headline && screen.shadowRoot?.querySelector('[data-route-action="create"]')
+  })()`, 300)
   else await waitFor(`globalThis.fixtureReady && shell.shadowRoot.querySelector('wallet-view')?.shadowRoot?.querySelector('wallet-send')?.shadowRoot`)
   const newTab = async () => {
     const { targetId } = await call('Target.createTarget', { url: 'about:blank' })

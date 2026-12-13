@@ -16,6 +16,8 @@ const node = await startValidator({ network: 'leofcoin:pq', root,
 assert.equal(node.account, profile.address)
 assert.equal((await node.chain.getChainIdentity()).chainId, genesis.chainId)
 assert.deepEqual(node.endpoints, { http: [], ws: [] })
+assert.equal(globalThis.peernet.identity.export, undefined)
+assert.equal(globalThis.peernet.identity.deriveRoutingStorageKey, undefined)
 assert.equal(globalThis.peernet.identity.scheme, 'ML-DSA-87:v1')
 await assert.rejects(globalThis.peernet.start(), /PQ peer transport is disabled/)
 node.stop()

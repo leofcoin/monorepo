@@ -45,7 +45,8 @@ export async function launchPqNode(options: LocalNodeOptions) {
   const root = relative(homedir(), pqDataDirectory(options.root))
   if (bundled && options.initializeObserver !== false)
     await provisionPqObserver({ root, password: options.password })
-  const identity = await loadPqWallet({ ...options, root })
+  const wallet = await loadPqWallet({ ...options, root })
+  const identity = wallet.nodeIdentity(genesis.chainId)
   let pqSession: Awaited<ReturnType<typeof Node.createPqSession>> | undefined
   let chain: Chain | undefined
   const cleanup = () => {
@@ -55,14 +56,13 @@ export async function launchPqNode(options: LocalNodeOptions) {
       void peer.client?.close().catch(() => {})
     }
     pqSession?.destroy()
-    identity.destroy()
+    wallet.destroy()
   }
   options.signal?.addEventListener('abort', cleanup, { once: true })
   try {
     checkSignal()
     if (online) {
-      identity.bindChainId(genesis.chainId)
-      const seed = await loadRoutingSeed(root, identity)
+      const seed = await loadRoutingSeed(root, wallet)
       try { pqSession = await Node.createPqSession(seed, { allowExperimental: true }) }
       finally { seed.fill(0) }
       checkSignal()

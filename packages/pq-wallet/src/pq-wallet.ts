@@ -379,6 +379,27 @@ export default class PqWallet {
     return this.accounts;
   }
 
+  /** Node adapter: no backup, recovery, password or routing-key API on Peernet. */
+  nodeIdentity(chainId: string) {
+    this.bindChainId(chainId);
+    const wallet = this;
+    return Object.freeze({
+      id: this.id,
+      selectedAccount: this.selectedAccount,
+      scheme: this.scheme,
+      network: this.network,
+      chainId,
+      get accounts() { return wallet.accounts; },
+      get address() { return wallet.address; },
+      getAccounts: () => wallet.accounts,
+      load: (password?: string, fresh = false) => wallet.load(password, fresh),
+      selectAccount: (address: string) => wallet.selectAccount(address),
+      bindChainId: (id: string) => wallet.bindChainId(id),
+      sign: (digest: Uint8Array) => wallet.sign(digest),
+      deriveBeaconStorageKey: () => wallet.deriveBeaconStorageKey(),
+    });
+  }
+
   async generate(): Promise<string> {
     this.#assertUnlocked();
     if (arguments.length !== 0)

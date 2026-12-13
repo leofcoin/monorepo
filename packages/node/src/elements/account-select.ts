@@ -367,7 +367,7 @@ export class AccountSelect extends LiteElement {
                   `
                 )}
               </div>
-              <p class="hint">Switching restarts the browser node. Your wallet stays the same.</p>
+              <p class="hint">Switching restarts the browser node. PQ uses its own wallet.</p>
               <hr />
               <div class="section-label" id="accounts-label">
                 <span>Accounts</span>

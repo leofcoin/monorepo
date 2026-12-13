@@ -7,6 +7,7 @@ import type { PqIdentityProvider } from '@leofcoin/lib/pq'
 
 export interface PqOperatorWallet extends PqIdentityProvider {
   readonly paymentAddress: string
+  nodeIdentity(chainId: string): PqIdentityProvider
   deriveRoutingStorageKey(): Uint8Array
   destroy(): void
 }

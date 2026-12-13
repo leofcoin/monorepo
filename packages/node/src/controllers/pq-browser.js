@@ -47,13 +47,14 @@ export async function browserPqSession(Node, identity, storage = localStorage) {
   } finally { raw.fill(0) }
 }
 
-export async function startPqBrowserNode(genesis, identity) {
+export async function startPqBrowserNode(genesis, wallet) {
   const nodeUrl = new URL('./chain/node-browser.js', document.baseURI).href
   const chainUrl = new URL('./chain/chain.js', document.baseURI).href
   const [{ default: Node }, { default: Chain }] = await Promise.all([import(nodeUrl), import(chainUrl)])
-  if (genesis.chainId !== PQ_CHAIN_ID || identity.chainId !== genesis.chainId)
+  if (genesis.chainId !== PQ_CHAIN_ID || wallet.chainId !== genesis.chainId)
     throw new Error('Browser wallet is not bound to the bundled PQ genesis.')
-  const pqSession = await browserPqSession(Node, identity)
+  const identity = wallet.nodeIdentity(genesis.chainId)
+  const pqSession = await browserPqSession(Node, wallet)
   const config = { network: 'leofcoin:pq', genesis, identity, stars: [PQ_STAR], autoStart: false }
   let chain
   try {
