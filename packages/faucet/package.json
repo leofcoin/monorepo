@@ -1,6 +1,6 @@
 {
   "name": "@leofcoin/faucet",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Operator-funded faucet for the Leofcoin Peach testnet",
   "license": "MIT",
   "repository": {

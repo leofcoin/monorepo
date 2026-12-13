@@ -1,6 +1,6 @@
 {
   "name": "@leofcoin/standards",
-  "version": "0.3.11",
+  "version": "0.3.12",
   "description": "Contract standards",
   "type": "module",
   "exports": {
