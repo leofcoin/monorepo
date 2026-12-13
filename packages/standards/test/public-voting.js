@@ -1,6 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import Voting from './../exports/public-voting.js'
+import PrivateVoting from './../exports/private-voting.js'
+
+test('Voting only resolves proposals owned by the vote registry', async () => {
+  const votes = Object.create({ inherited: { endTime: 0 } })
+  await assert.rejects(new Voting({ votes }).vote('inherited', 1), /Nothing found/)
+  assert.throws(() => new PrivateVoting({ votes, voters: [] }).vote('inherited', 1), /Nothing found/)
+})
 
 globalThis.state = { lastBlock: { timestamp: Date.now() } }
 

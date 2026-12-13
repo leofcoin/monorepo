@@ -428,70 +428,126 @@ export async function listChatSpaces(account, network, device, indexedDB = globa
   }
 }
 
-export function listTrustedChatDevices(storage = globalThis.localStorage, network, account) {
-  if (!storage || typeof storage.getItem !== 'function') throw new Error('Chat device preferences are unavailable.')
-  if (!network || !account) throw new Error('Network and wallet address are required.')
-  const value = storage.getItem(`${network}:chat-trusted-devices:v1:${account}`)
-  if (value === null) return []
-  const parsed = JSON.parse(value)
-  if (!Array.isArray(parsed) || parsed.some((certificate) => certificate?.account !== account || certificate.network !== network))
-    throw new Error('Saved trusted chat devices are invalid.')
-  return parsed
+// Only the signed public directory record may leave the device store. Project
+// both new and previously stored values; never serialize a caller-owned object.
+function publicFields(record, fields) {
+  if (record?.version !== 1) throw new Error('Invalid chat certificate version.')
+  const result = { version: 1 }
+  for (const field of fields) {
+    const value = record[field]
+    if (typeof value !== 'string' || !value) throw new Error('Invalid public chat certificate field.')
+    result[field] = value
+  }
+  return result
 }
 
-export function trustChatDevice(certificate, storage = globalThis.localStorage) {
-  if (!storage || typeof storage.getItem !== 'function' || typeof storage.setItem !== 'function')
-    throw new Error('Chat device preferences are unavailable.')
-  if (!certificate?.account || !certificate.network || !certificate.deviceId)
-    throw new Error('A valid chat device certificate is required.')
-  const key = `${certificate.network}:chat-trusted-devices:v1:${certificate.account}`
-  const saved = storage.getItem(key)
-  const devices = saved === null ? [] : JSON.parse(saved)
-  if (!Array.isArray(devices)) throw new Error('Saved trusted chat devices are invalid.')
-  if (
-    !devices.some(
-      (device) =>
-        device.deviceId === certificate.deviceId &&
-        device.signingKey === certificate.signingKey &&
-        device.encryptionKey === certificate.encryptionKey
-    )
-  )
-    devices.push(certificate)
-  storage.setItem(key, JSON.stringify(devices))
-  return devices
+function publicCertificate(record) {
+  const result = publicFields(record, ['account', 'network', 'deviceId', 'encryptionKey', 'signingKey', 'signature'])
+  if (record.peerId !== undefined) {
+    if (typeof record.peerId !== 'string' || !record.peerId.trim()) throw new Error('Invalid chat peer ID.')
+    result.peerId = record.peerId
+  }
+  if (record.approval !== undefined) {
+    result.approval = publicFields(record.approval, [
+      'account', 'network', 'approvedDeviceId', 'approvedEncryptionKey', 'approvedSigningKey',
+      'approverDeviceId', 'approverSigningKey', 'signature'
+    ])
+  }
+  return result
 }
 
-export function listKnownChatDevices(network, storage = globalThis.localStorage) {
-  if (!storage || typeof storage.getItem !== 'function') throw new Error('Chat device preferences are unavailable.')
-  if (!network) throw new Error('A chat network is required.')
-  const value = storage.getItem(knownDevicesKey(network))
-  if (value === null) return []
-  const devices = JSON.parse(value)
-  if (
-    !Array.isArray(devices) ||
-    devices.some((device) => device?.network !== network || !device.account || !device.deviceId)
-  )
-    throw new Error('Saved known chat devices are invalid.')
-  return devices
+// Local directories are authenticated separately from Spaces and messages.
+// Serialize read/modify/write across tabs; never fall back to plaintext on decrypt failure.
+const directoryQueue = new Map()
+function withDirectoryLock(id, operation) {
+  if (globalThis.navigator?.locks?.request) return navigator.locks.request(id, operation)
+  const pending = (directoryQueue.get(id) ?? Promise.resolve()).then(operation, operation)
+  directoryQueue.set(id, pending)
+  return pending.finally(() => {
+    if (directoryQueue.get(id) === pending) directoryQueue.delete(id)
+  })
 }
 
-export function rememberChatDevice(certificate, storage = globalThis.localStorage) {
-  if (!storage || typeof storage.getItem !== 'function' || typeof storage.setItem !== 'function')
-    throw new Error('Chat device preferences are unavailable.')
-  if (!certificate?.account || !certificate.network || !certificate.deviceId)
-    throw new Error('A valid chat device certificate is required.')
-  const key = knownDevicesKey(certificate.network)
-  const saved = storage.getItem(key)
-  const devices = saved === null ? [] : JSON.parse(saved)
-  if (!Array.isArray(devices)) throw new Error('Saved known chat devices are invalid.')
-  const index = devices.findIndex(
-    (device) => device.account === certificate.account && device.deviceId === certificate.deviceId
-  )
-  if (index === -1) devices.push(certificate)
-  else devices[index] = certificate
-  if (devices.length > KNOWN_DEVICES_LIMIT) devices.splice(0, devices.length - KNOWN_DEVICES_LIMIT)
-  storage.setItem(key, JSON.stringify(devices))
-  return devices
+async function deviceDirectory(device, trusted, storage, incoming) {
+  if (!device?.account || !device.network || !device.deviceId || !storage)
+    throw new Error('A local chat device is required.')
+  const { network, account, deviceId } = device
+  const kind = trusted ? 'trusted' : 'known'
+  const legacy = trusted ? `${network}:chat-trusted-devices:v1:${account}` : knownDevicesKey(network)
+  const id = `${network}:chat-${kind}-devices:v2:${account}:${deviceId}`
+  const key = await deriveLocalChatHistoryKey(device)
+  const additionalData = encoder.encode(id)
+  const project = (record) => {
+    const entry = publicCertificate(record)
+    if (entry.network !== network || (trusted && entry.account !== account))
+      throw new Error('Chat certificate does not belong to this directory.')
+    return entry
+  }
+
+  return withDirectoryLock(legacy, async () => {
+    const saved = storage.getItem(id)
+    const previous = saved === null ? storage.getItem(legacy) : null
+    if ((saved ?? previous ?? '').length > 2_000_000) throw new Error('Chat device directory too large.')
+    let entries = []
+    if (saved !== null) {
+      const record = JSON.parse(saved)
+      const plaintext = await crypto.subtle.decrypt({
+        name: 'AES-GCM', iv: decodeBase64(record.iv), additionalData
+      }, key, decodeBase64(record.ciphertext))
+      entries = decodeWire('chat-directory', new Uint8Array(plaintext), { maxBytes: 1_000_000 })
+    } else if (previous !== null) {
+      entries = JSON.parse(previous)
+    }
+    if (!Array.isArray(entries) || entries.length > KNOWN_DEVICES_LIMIT)
+      throw new Error('Invalid chat device directory.')
+    const devices = entries.map(project)
+    if (previous !== null) {
+      for (const entry of devices) {
+        if (!(await verifyDeviceCertificate(entry, network))) throw new Error('Invalid saved chat certificate.')
+      }
+    }
+    if (incoming) {
+      const entry = project(incoming)
+      if (!(await verifyDeviceCertificate(entry, network))) throw new Error('Invalid chat certificate.')
+      const index = devices.findIndex(item => item.account === entry.account && item.deviceId === entry.deviceId)
+      if (index >= 0) {
+        const old = devices[index]
+        if (trusted && (old.encryptionKey !== entry.encryptionKey || old.signingKey !== entry.signingKey))
+          throw new Error('Trusted chat device keys changed.')
+        devices[index] = entry
+      } else {
+        if (devices.length === KNOWN_DEVICES_LIMIT) {
+          if (trusted) throw new Error('Trusted chat device limit reached.')
+          devices.shift()
+        }
+        devices.push(entry)
+      }
+    }
+    if (previous !== null || incoming) {
+      const body = encodeWire('chat-directory', devices, { maxBytes: 1_000_000 })
+      const iv = crypto.getRandomValues(new Uint8Array(12))
+      const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData }, key, body)
+      storage.setItem(id, JSON.stringify({ iv: encodeBase64(iv), ciphertext: encodeBase64(new Uint8Array(ciphertext)) }))
+      if (previous !== null && storage.getItem(legacy) === previous) storage.removeItem(legacy)
+    }
+    return devices
+  })
+}
+
+export function listTrustedChatDevices(device, storage = globalThis.localStorage) {
+  return deviceDirectory(device, true, storage)
+}
+
+export function trustChatDevice(device, certificate, storage = globalThis.localStorage) {
+  return deviceDirectory(device, true, storage, certificate)
+}
+
+export function listKnownChatDevices(device, storage = globalThis.localStorage) {
+  return deviceDirectory(device, false, storage)
+}
+
+export function rememberChatDevice(device, certificate, storage = globalThis.localStorage) {
+  return deviceDirectory(device, false, storage, certificate)
 }
 
 export function listChatFriends(network, account, storage = globalThis.localStorage) {

@@ -4,7 +4,6 @@ import cors from '@koa/cors'
 import Router from '@koa/router'
 import { formatUnits } from '@leofcoin/utils'
 import { readFile } from 'fs/promises'
-import Showdown from 'showdown'
 import shared from './shared.js'
 import { dirname, join } from 'path'
 import { fileURLToPath } from 'url'
@@ -14,8 +13,7 @@ import { explorerMiddleware } from './explorer.js'
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = dirname(__filename)
 
-const converter = new Showdown.Converter()
-const apiFile = await readFile(join(__dirname, './api.md'))
+const apiFile = await readFile(join(__dirname, './api.md'), 'utf8')
 
 /**
  *
@@ -26,7 +24,9 @@ export default (chain, port, networkVersion, remote: boolean = false) => {
   const router = new Router()
   // api routes
   router.get('/', (ctx) => {
-    ctx.body = converter.makeHtml(apiFile.toString())
+    ctx.type = 'text/plain'
+    ctx.set('X-Content-Type-Options', 'nosniff')
+    ctx.body = apiFile
   })
 
   router.all('/network', (ctx) => {

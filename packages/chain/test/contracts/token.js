@@ -1,40 +1,16 @@
-const test = require('tape')
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import Token from '../../../standards/exports/token.js'
 
-const Token = require('./../../dist/token');
-
-class TestToken extends Token {
-  constructor() {
-    super('token', 'TKN')
-  }
-}
-
-
-// const token = new TestToken()
-
-test("can't access private", tape => {
-  tape.plan(3)
-  token.holders = 5
+test('token metadata and balance snapshots are not writable state', () => {
+  const token = new Token('token', 'TKN', 18, {
+    creator: 'owner', roles: { OWNER: ['owner'], MINT: [], BURN: [] },
+    balances: {}, approvals: {}, holders: 0n, totalSupply: 0n
+  })
+  assert.throws(() => { token.holders = 5 }, TypeError)
+  assert.throws(() => { token.symbol = 'TTT' }, TypeError)
   token.balances[0] = 100
-  token.symbol = 'TTT'
-console.log(token.symbol);
-  tape.ok(token.symbol === 'TKN', 'symbol')
-  tape.ok(Object.keys(token.balances).length === 0, 'balances')
-  tape.ok(token.holders === 0, 'holders')
+  assert.equal(token.symbol, 'TKN')
+  assert.deepEqual(token.balances, {})
+  assert.equal(token.holders, 0n)
 })
-
-// test("transfer", tape => {
-//   tape.plan(1)
-// console.log(token.balances);
-//   try {
-//     token.transfer('0', '1', 100)
-//   } catch (e) {
-// console.log(e);
-//   } finally {
-//
-//   }
-//   console.log(token.balances);
-//
-//   tape.ok(token.balances[1] === 100)
-// })
-
-// console.log(new NativeToken());

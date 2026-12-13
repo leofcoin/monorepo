@@ -8,6 +8,8 @@ import {
   listChatMessages,
   listChatFriends,
   listKnownChatDevices,
+  listTrustedChatDevices,
+  trustChatDevice,
   rememberChatDevice,
   saveChatMessage
 } from '../src/controllers/chat-device-store.js'
@@ -150,9 +152,42 @@ test('remembers verified chat devices for offline addressing without marking the
   const device = await setupDevice(wallet, 'known-device')
   const storage = new MemoryStorage()
 
-  assert.deepEqual(rememberChatDevice(device.certificate, storage), [device.certificate])
-  assert.deepEqual(listKnownChatDevices(network, storage), [device.certificate])
+  assert.deepEqual(await rememberChatDevice(device, device.certificate, storage), [device.certificate])
+  assert.deepEqual(await listKnownChatDevices(device, storage), [device.certificate])
   assert.equal(await isTrustedChatDevice(device.certificate, [], network), false)
+  const unsafe = { ...device.certificate, privateKey: 'not-public', toJSON: () => ({ secret: 'not-public' }) }
+  assert.deepEqual(await rememberChatDevice(device, unsafe, storage), [device.certificate])
+  assert.deepEqual(await listKnownChatDevices(device, storage), [device.certificate])
+  assert.deepEqual(await trustChatDevice(device, unsafe, storage), [device.certificate])
+  assert.deepEqual(await listTrustedChatDevices(device, storage), [device.certificate])
+  await assert.rejects(rememberChatDevice(device, { ...unsafe, signingKey: {} }, storage), /public chat certificate/)
+  assert.ok(!storage.serialized().includes(device.certificate.signingKey))
+  assert.ok(!storage.serialized().includes('not-public'))
+  const wrongKey = { ...device, keys: await createDeviceKeys() }
+  await assert.rejects(listKnownChatDevices(wrongKey, storage))
+  await assert.rejects(listTrustedChatDevices(wrongKey, storage))
+  assert.deepEqual(await listKnownChatDevices({ ...device, account: 'different' }, storage), [])
+})
+
+test('chat directory migration commits ciphertext before removing legacy data and serializes updates', async () => {
+  const wallet = await generateAccount('chat-security-test-password', network)
+  const device = await setupDevice(wallet, 'first')
+  const second = await setupDevice(wallet, 'second')
+  const third = await setupDevice(wallet, 'third')
+  const storage = new MemoryStorage()
+  const legacy = `${network}:chat-known-devices:v1`
+  const old = JSON.stringify([device.certificate])
+  storage.setItem(legacy, old)
+  const failWrite = { getItem: key => storage.getItem(key), setItem() { throw new Error('full') },
+    removeItem: key => storage.removeItem(key) }
+  await assert.rejects(listKnownChatDevices(device, failWrite), /full/)
+  assert.equal(storage.getItem(legacy), old)
+  assert.deepEqual(await listKnownChatDevices(device, storage), [device.certificate])
+  assert.equal(storage.getItem(legacy), null)
+  await Promise.all([second, third].map(peer => rememberChatDevice(device, peer.certificate, storage)))
+  const reloaded = await listKnownChatDevices({ ...device }, storage)
+  assert.deepEqual(reloaded.map(entry => entry.deviceId).sort(), ['first', 'second', 'third'])
+  assert.ok(!storage.serialized().includes(second.certificate.signature))
 })
 
 test('saves friends by wallet Peernet ID per account and network', () => {
