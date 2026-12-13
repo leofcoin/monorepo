@@ -1,3 +1,5 @@
+import { chatPayload } from './chat-references.js'
+import { signChat, verifyChat, isPqChat } from './chat-crypto.js'
 import { encodeWire, decodeWire } from '@leofcoin/binary'
 import {
   verifyDeliveryReceipt,
@@ -93,7 +95,7 @@ function validateEnvelope(envelope, network, kind) {
   ) {
     throw new Error('Space message envelope is incomplete or belongs to another network.')
   }
-  if (encodePacket(envelope).byteLength > MAX_PACKET_BYTES)
+  if (encodePacket(isPqChat(network) ? chatPayload(kind, { envelope }) : envelope).byteLength > MAX_PACKET_BYTES)
     throw new Error('Chat message is too large to send.')
 }
 
@@ -125,7 +127,7 @@ export class ChatTransport {
     this.#storage = storage
     this.#topic = `leofcoin:chat:v1:${network}`
     this.#identityProvider = identityProvider
-    if (peernet.binaryArchiveVersion === 1 && typeof peernet.createArchiveMode === 'function') {
+    if (!isPqChat(network) && peernet.binaryArchiveVersion === 1 && typeof peernet.createArchiveMode === 'function') {
       this.#archiveMode = peernet.createArchiveMode({
         verifyEnvelope: (envelope) => verifyDirectEnvelope(envelope, network),
         verifyInboxRequest: (request) => verifyChatInboxRequest(request, network),
@@ -285,11 +287,7 @@ export class ChatTransport {
       certificate: identity.certificate,
       timestamp: Date.now()
     }
-    const signature = await crypto.subtle.sign(
-      { name: 'ECDSA', hash: 'SHA-256' },
-      identity.signingKey,
-      encoder.encode(canonical(payload))
-    )
+    const signature = await signChat(this.#network, identity.signingKey, encoder.encode(canonical(payload)), 'inbox')
     await this.#publish('inbox-request', {
       ...payload,
       signature: this.#toBase64(new Uint8Array(signature))
@@ -325,7 +323,7 @@ export class ChatTransport {
       createdAt: Date.now(),
       hopsRemaining,
       type,
-      payload
+      payload: isPqChat(this.#network) ? chatPayload(type, payload) : payload
     }
     if (encodePacket(packet).byteLength > MAX_PACKET_BYTES)
       throw new Error('Chat network packet is too large.')
@@ -335,7 +333,8 @@ export class ChatTransport {
   }
 
   async #receive(payload) {
-    const packet = decodePacket(payload)
+    const wire = decodePacket(payload)
+    let packet = wire
     if (
       !isRecord(packet) ||
       packet.version !== VERSION ||
@@ -363,6 +362,11 @@ export class ChatTransport {
     )
       return
     if (this.#wasSeen(packet.id)) return
+    if (isPqChat(this.#network)) {
+      const identity = await this.#identityProvider()
+      const devices = [identity?.certificate, ...(identity?.devices || [])].filter(Boolean)
+      packet = { ...wire, payload: chatPayload(wire.type, wire.payload, devices) }
+    }
     this.#markSeen(packet.id)
     let shouldForward = true
     try {
@@ -419,7 +423,7 @@ export class ChatTransport {
       }
     } finally {
       if (shouldForward && packet.hopsRemaining > 0) {
-        const forwarded = { ...packet, hopsRemaining: packet.hopsRemaining - 1 }
+        const forwarded = { ...wire, hopsRemaining: packet.hopsRemaining - 1 }
         await this.#peernet.publish(this.#topic, encodePacket(forwarded))
       }
     }
@@ -457,7 +461,8 @@ export class ChatTransport {
     if (!identity?.certificate) return false
     if (!(await verifyDeviceCertificate(identity.certificate, this.#network)))
       throw new Error('The local device certificate is invalid.')
-    await this.#publish('device-announce', { certificate: identity.certificate })
+    const { approval, ...certificate } = identity.certificate
+    await this.#publish('device-announce', { certificate: isPqChat(this.#network) ? certificate : identity.certificate })
     return true
   }
 
@@ -476,19 +481,8 @@ export class ChatTransport {
     const { signature, ...payload } = request
     let valid = false
     try {
-      const publicKey = await crypto.subtle.importKey(
-        'raw',
-        this.#fromBase64(request.certificate.signingKey),
-        { name: 'ECDSA', namedCurve: 'P-256' },
-        false,
-        ['verify']
-      )
-      valid = await crypto.subtle.verify(
-        { name: 'ECDSA', hash: 'SHA-256' },
-        publicKey,
-        this.#fromBase64(signature),
-        encoder.encode(canonical(payload))
-      )
+      valid = await verifyChat(this.#network, this.#fromBase64(request.certificate.signingKey),
+        this.#fromBase64(signature), encoder.encode(canonical(payload)), 'inbox')
     } catch {
       return false
     }

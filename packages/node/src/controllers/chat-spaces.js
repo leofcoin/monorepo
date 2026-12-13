@@ -1,3 +1,5 @@
+import { compactDocument, expandDocument, spaceControl } from './chat-references.js'
+import { signChat, verifyChat } from './chat-crypto.js'
 import { encodeWire, decodeWire } from '@leofcoin/binary'
 import { verifyDeviceCertificate, sealDirectMessage, createSpaceKey } from './chat-security.js'
 import { loadManagedChatSpaces, saveManagedChatSpaces, managedSpacesStorageKey } from './chat-device-store.js'
@@ -15,7 +17,7 @@ const token = value => base64(value).replace(/\+/g, '-').replace(/\//g, '_').rep
 const sorted = value => Array.isArray(value) ? value.map(sorted) : value && typeof value === 'object' && !(value instanceof Uint8Array)
   ? Object.fromEntries(Object.keys(value).sort().map(key => [key, sorted(value[key])])) : value
 const unsigned = ({ signature, ...document }) => document
-const documentBytes = document => encodeWire('space-document', sorted(document), { maxBytes: 12000 })
+const documentBytes = document => encodeWire('space-document', sorted(compactDocument(document)), { maxBytes: 12000 })
 const fingerprint = async key => token(new Uint8Array(await crypto.subtle.digest('SHA-256', key)))
 const boundedText = (value, max = 128) => typeof value === 'string' && value.length > 0 && value.length <= max
 const defaultChannel = () => ({ id: 'general', name: 'algemeen', topic: '', archived: false, version: 'initial' })
@@ -82,18 +84,15 @@ function channelMutation(manifest, operation) {
 }
 
 async function sign(document, device) {
-  const signature = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' },
-    device.keys.signing.privateKey, documentBytes(document)))
+  const signature = await signChat(device.certificate.network, device.keys.signing.privateKey, documentBytes(document), 'space-document')
   return { ...document, signature: token(signature) }
 }
 
 async function verify(document, certificate, network) {
   try {
     if (!document || typeof document.signature !== 'string' || !(await verifyDeviceCertificate(certificate, network))) return false
-    const key = await crypto.subtle.importKey('raw', bytes(certificate.signingKey),
-      { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify'])
-    return await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key,
-      bytes(document.signature), documentBytes(unsigned(document)))
+    return await verifyChat(network, bytes(certificate.signingKey), bytes(document.signature),
+      documentBytes(unsigned(document)), 'space-document')
   } catch { return false }
 }
 
@@ -110,7 +109,7 @@ export async function verifySpaceInvitation(invite, network, { now = Date.now(),
   return invite
 }
 
-export function encodeSpaceInvitation(invite) { return token(encodeWire('space-invitation', invite, { maxBytes: 9000 })) }
+export function encodeSpaceInvitation(invite) { return token(encodeWire('space-invitation', compactDocument(invite), { maxBytes: 9000 })) }
 
 export async function parseSpaceInvitation(value, network, options) {
   if (typeof value !== 'string' || value.length > 16000) throw new Error('Paste a valid Space invitation.')
@@ -121,7 +120,7 @@ export async function parseSpaceInvitation(value, network, options) {
     data = new URLSearchParams(hash.slice('#!/chat?'.length)).get('invite') || ''
   }
   if (!/^[A-Za-z0-9_-]{1,12000}$/.test(data)) throw new Error('Paste a valid Space invitation.')
-  return verifySpaceInvitation(decodeWire('space-invitation', bytes(data), { maxBytes: 9000 }), network, options)
+  return verifySpaceInvitation(expandDocument(decodeWire('space-invitation', bytes(data), { maxBytes: 9000 }), options?.devices), network, options)
 }
 
 export function spaceInvitationLink(invite, base = globalThis.location?.href) {
@@ -249,7 +248,7 @@ export class ChatSpaces {
 
   async #queue(state, recipient, content) {
     if (state.outbox.length >= 32) throw new Error('Space delivery queue is full. Wait for it to drain.')
-    state.outbox.push(await sealDirectMessage({ id: crypto.randomUUID(), control: { protocol: PROTOCOL, ...content },
+    state.outbox.push(await sealDirectMessage({ id: crypto.randomUUID(), control: spaceControl({ protocol: PROTOCOL, ...content }),
       sender: { account: this.#device.account, deviceId: this.#device.deviceId },
       senderCertificate: this.#device.certificate, senderSigningKey: this.#device.keys.signing.privateKey,
       recipient: { account: recipient.account, deviceId: recipient.deviceId, network: this.#device.network },
@@ -486,7 +485,8 @@ export class ChatSpaces {
     })
   }
 
-  async receive(control, sender) {
+  async receive(control, sender, devices = []) {
+    control = spaceControl(control, [this.#device.certificate, sender, ...devices])
     if (control?.protocol !== PROTOCOL || !(await verifyDeviceCertificate(sender, this.#device.network)))
       throw new Error('Invalid Space control sender.')
     await this.#mutate(async states => {

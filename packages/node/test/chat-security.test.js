@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { PqIdentity, PQ_NETWORK } from '@leofcoin/lib/pq'
+import { PQ_CHAIN_ID } from '@leofcoin/launch-chain/pq-defaults'
+import { decodeWire } from '@leofcoin/binary'
+import { chatPayload } from '../src/controllers/chat-references.js'
+import { ChatSpaces, parseSpaceInvitation, encodeSpaceInvitation } from '../src/controllers/chat-spaces.js'
 import generateAccount from '@leofcoin/generate-account'
 import IdentityController from '../src/controllers/identity.ts'
 import { createChatTransport } from '../src/controllers/chat-transport.js'
@@ -84,6 +89,63 @@ function connectPeers(left, right) {
 }
 
 const waitForNetwork = () => new Promise((resolve) => setTimeout(resolve, 50))
+
+test('PQ devices bind the account, exchange bounded binary packets and approve Space membership', async t => {
+  const network = PQ_NETWORK
+  const devices = []
+  async function participant() {
+    const wallet = new PqIdentity(crypto.getRandomValues(new Uint8Array(64)))
+    t.after(() => wallet.destroy())
+    wallet.bindChainId(PQ_CHAIN_ID)
+    const keys = structuredClone(await createDeviceKeys(network))
+    assert.equal(keys.encryption.privateKey.key.extractable, false)
+    assert.equal(keys.history.extractable, false)
+    const device = { network, keys, deviceId: crypto.randomUUID(), account: wallet.selectedAccount }
+    const certificate = await createDeviceCertificate({ ...device, peerId: crypto.randomUUID(),
+      signWithAccount: digest => wallet.sign(digest) })
+    assert.equal(await verifyDeviceCertificate({ ...certificate, version: 1 }, network), false)
+    devices.push(certificate)
+    const peer = createPeer(certificate.peerId)
+    const identity = { ...device, certificate, devices, signingKey: keys.signing.privateKey }
+    const transport = createChatTransport({ network, peernet: peer, storage: new MemoryStorage(),
+      identityProvider: async () => identity })
+    t.after(() => transport.stop())
+    await transport.start()
+    let states = []
+    const spaces = new ChatSpaces({ device: identity, send: envelope => transport.sendDirect(envelope),
+      load: async () => structuredClone(states), save: async value => { states = structuredClone(value) } })
+    await spaces.refresh()
+    return { ...identity, peer, transport, spaces }
+  }
+  const alice = await participant(), bob = await participant()
+  async function deliver(from, to) {
+    const { packet } = from.peer.published.at(-1)
+    assert.ok(packet.byteLength <= 32000)
+    const wire = decodeWire('chat', packet)
+    assert.equal(wire.type, 'direct')
+    assert.throws(() => chatPayload(wire.type, wire.payload, []), /announcement/)
+    const { envelope } = chatPayload(wire.type, wire.payload, devices)
+    const opened = await openDirectMessage({ envelope, recipientAccount: to.account, recipientDeviceId: to.deviceId,
+      recipientPrivateKey: to.keys.encryption.privateKey, network, trustedCertificates: [from.certificate] })
+    const receipt = await createDeliveryReceipt({ messageId: envelope.id, recipientCertificate: to.certificate,
+      signingKey: to.signingKey })
+    assert.equal(await verifyDeliveryReceipt(receipt, envelope), true)
+    if (opened.control) await to.spaces.receive(opened.control, from.certificate, devices)
+    return opened.text
+  }
+  await alice.transport.sendDirect(await sealDirectMessage({ id: crypto.randomUUID(), sender: alice,
+    senderCertificate: alice.certificate, senderSigningKey: alice.signingKey, text: 'Private PQ message',
+    recipient: bob, recipientCertificate: bob.certificate, recipientEncryptionKey: bob.keys.encryption.publicKey }))
+  assert.equal(await deliver(alice, bob), 'Private PQ message')
+  const id = await alice.spaces.create('Team')
+  const code = encodeSpaceInvitation(await alice.spaces.createInvitation(id))
+  const invite = await parseSpaceInvitation(code, network, { devices })
+  await bob.spaces.requestJoin(invite)
+  await deliver(bob, alice)
+  await alice.spaces.approve(id, alice.spaces.spaces[0].requests[0].requestId)
+  await deliver(alice, bob)
+  assert.equal(bob.spaces.spaces[0].status, 'joined')
+})
 
 async function setupDevice(wallet, deviceId, peerId) {
   globalThis.walletStore = {

@@ -355,6 +355,7 @@ export class ChatView extends LitElement {
           peerId: this.device?.peerId,
           deviceId: this.device?.deviceId,
           certificate: this.device?.certificate,
+          devices: this.devices,
           signingKey: this.device?.keys.signing.privateKey
         })
       })
@@ -475,7 +476,7 @@ export class ChatView extends LitElement {
         trustedCertificates: trustedSenders
       })
       if (opened.control) {
-        await this.#spaces?.receive(opened.control, envelope.senderCertificate)
+        await this.#spaces?.receive(opened.control, envelope.senderCertificate, this.devices)
         await this.#acknowledgeControl(envelope)
         this.error = ''
         return
@@ -625,7 +626,7 @@ export class ChatView extends LitElement {
   #previewInvitation = async () => {
     await this.#spaceAction(async () => {
       this.invitePreview = undefined
-      const invite = await parseSpaceInvitation(this.inviteInput, getSelectedNetwork().network)
+      const invite = await parseSpaceInvitation(this.inviteInput, getSelectedNetwork().network, { devices: this.devices })
       this.invitePreview = invite
       await this.#openPanel('join')
     })
