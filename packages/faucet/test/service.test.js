@@ -6,7 +6,9 @@ import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { Faucet } from '../src/service.js'
+import { PQ_CHAIN_ID } from '@leofcoin/launch-chain/pq-defaults'
+import { pqAddress, encodePqPaymentAddress } from '@leofcoin/lib/pq'
+import { Faucet, pqRecipient } from '../src/service.js'
 import { faucetServer } from '../src/server.js'
 
 async function setup(t, overrides = {}) {
@@ -114,7 +116,7 @@ test('restart reconciles pending hashes in bounded canonical batches without reb
   }).init()
   await recovered.reconcile()
   assert.equal(recovered.get(claim.id).state, 'pending')
-  assert.equal(JSON.parse(await readFile(env.ledger, 'utf8')).claims[0].scanHeight, 128)
+  assert.equal(JSON.parse(await readFile(env.ledger, 'utf8')).claims[0].scanHeight, 127)
   await recovered.reconcile()
   assert.equal(recovered.get(claim.id).state, 'confirmed')
   assert.equal(env.payments(), 1)
@@ -133,7 +135,7 @@ test('reconciliation ignores unstable tips and rescans when the previous anchor 
   assert.equal(env.faucet.get(claim.id).state, 'pending')
   changing = false
   await env.faucet.reconcile()
-  blocks[128].hash = 'replacement'
+  blocks[127].hash = 'replacement'
   blocks[1].transactions.push('tx-1')
   await env.faucet.reconcile()
   assert.equal(env.faucet.get(claim.id).state, 'confirmed')
@@ -194,6 +196,34 @@ test('reserves network fees alongside pending claim amounts', async (t) => {
   await assert.rejects(env.faucet.claim('test-b', '2'), (error) => error.status === 503)
   assert.equal(env.payments(), 1)
 })
+test('PQ claims pin the chain, check the payment checksum and preserve request IDs', async t => {
+  const key = new Uint8Array(2592).fill(9)
+  const address = encodePqPaymentAddress(key)
+  const sender = pqAddress(new Uint8Array(2592).fill(1))
+  assert.equal(pqRecipient(address, sender), pqAddress(key))
+  assert.throws(() => pqRecipient(address, pqAddress(key)), /faucet account/)
+  const env = await setup(t, { validateAddress: to => pqRecipient(to, sender) })
+  const server = faucetServer(env.faucet)
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const base = 'http://127.0.0.1:' + server.address().port
+  const id = randomUUID()
+  const claim = (address, chainId = PQ_CHAIN_ID) => fetch(base + '/claims', {
+    method: 'POST', headers: { 'Content-Type': 'application/octet-stream' },
+    body: encodeWire('rpc', { address, requestId: id, chainId })
+  })
+  assert.equal((await claim(address, 'wrong')).status, 409)
+  assert.equal((await claim(pqAddress(key))).status, 400)
+  assert.equal((await claim(address.slice(0, -2) + '!!')).status, 400)
+  assert.equal(env.payments(), 0)
+  for (let i = 0; i < 2; i++) {
+    const response = await claim(address)
+    assert.equal(response.status, 202)
+    assert.equal((await response.binary()).chainId, PQ_CHAIN_ID)
+  }
+  assert.equal(env.payments(), 1)
+})
+
 test('HTTP exposes claim status, uses 202 before confirmation, rejects disallowed origins and oversized bodies', async (t) => {
   const env = await setup(t)
   const server = faucetServer(env.faucet, { origins: ['https://leofcoin.org'] })
@@ -203,7 +233,7 @@ test('HTTP exposes claim status, uses 202 before confirmation, rejects disallowe
   const request = await fetch(base + '/claims', {
     method: 'POST',
     headers: { 'Content-Type': 'application/octet-stream', Origin: 'https://leofcoin.org' },
-    body: encodeWire('rpc', { address: 'test-a', requestId: randomUUID() })
+    body: encodeWire('rpc', { chainId: PQ_CHAIN_ID, address: 'test-a', requestId: randomUUID() })
   })
   assert.equal(request.status, 202)
   const claim = await request.binary()
@@ -213,7 +243,7 @@ test('HTTP exposes claim status, uses 202 before confirmation, rejects disallowe
   const replay = await fetch(base + '/claims', {
     method: 'POST',
     headers: { 'Content-Type': 'application/octet-stream' },
-    body: encodeWire('rpc', { address: 'test-a', requestId: claim.id })
+    body: encodeWire('rpc', { chainId: PQ_CHAIN_ID, address: 'test-a', requestId: claim.id })
   })
   assert.equal((await replay.binary()).id, claim.id)
   assert.equal(env.payments(), 1)
@@ -233,7 +263,7 @@ test('HTTP exposes claim status, uses 202 before confirmation, rejects disallowe
       await fetch(base + '/claims', {
         method: 'POST',
         headers: { 'Content-Type': 'application/octet-stream' },
-        body: 'x'.repeat(3000)
+        body: 'x'.repeat(8193)
       })
     ).status,
     413
@@ -256,7 +286,7 @@ test('HTTP serves the public /faucet path whether or not the proxy strips it', a
     await fetch(base + '/faucet/claims', {
       method: 'POST',
       headers: { 'Content-Type': 'application/octet-stream' },
-      body: encodeWire('rpc', { address: 'test-a', requestId: randomUUID() })
+      body: encodeWire('rpc', { chainId: PQ_CHAIN_ID, address: 'test-a', requestId: randomUUID() })
     })
   ).binary()
   assert.equal((await (await fetch(`${base}/faucet/claims/${claim.id}`)).binary()).id, claim.id)

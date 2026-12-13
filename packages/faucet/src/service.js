@@ -3,6 +3,17 @@ import { mkdir, readFile, open, rename } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { formatUnits } from '@leofcoin/utils'
 
+import { PQ_CHAIN_ID } from '@leofcoin/launch-chain/pq-defaults'
+import { PQ_NETWORK, pqAddress, decodePqPaymentAddress } from '@leofcoin/lib/pq'
+
+export function pqRecipient(address, sender) {
+  let recipient
+  try { recipient = pqAddress(decodePqPaymentAddress(address)) }
+  catch { throw new FaucetError(400, 'Invalid PQ payment address') }
+  if (recipient === sender) throw new FaucetError(400, 'Cannot claim to the faucet account')
+  return recipient
+}
+
 export class FaucetError extends Error {
   constructor(status, message, retryAfter = 0) {
     super(message)
@@ -24,7 +35,7 @@ export class Faucet {
     try {
       const data = JSON.parse(await readFile(this.ledger, 'utf8'))
       if (
-        data.version !== 1 ||
+        data.version !== 2 || data.chainId !== PQ_CHAIN_ID ||
         !Array.isArray(data.claims) ||
         data.claims.some(
           (claim) =>
@@ -37,7 +48,7 @@ export class Faucet {
             BigInt(claim.amount) <= 0n ||
             (claim.fee !== undefined && !/^\d+$/.test(claim.fee)) ||
             (claim.scanHeight !== undefined &&
-              (!Number.isSafeInteger(claim.scanHeight) || claim.scanHeight < 1 ||
+              (!Number.isSafeInteger(claim.scanHeight) || claim.scanHeight < 0 ||
                 typeof claim.scanHash !== 'string' || !claim.scanHash))
         )
       )
@@ -45,6 +56,7 @@ export class Faucet {
       this.#records = data.claims
     } catch (error) {
       if (error.code !== 'ENOENT') throw error
+      await this.#persist()
     }
     return this
   }
@@ -52,7 +64,7 @@ export class Faucet {
     const temporary = `${this.ledger}.tmp`
     const file = await open(temporary, 'w', 0o600)
     try {
-      await file.writeFile(JSON.stringify({ version: 1, claims: this.#records }))
+      await file.writeFile(JSON.stringify({ version: 2, chainId: PQ_CHAIN_ID, claims: this.#records }))
       await file.sync()
     } finally {
       await file.close()
@@ -89,15 +101,15 @@ export class Faucet {
           throw new Error(`Canonical block ${index} unavailable during faucet reconciliation`)
         return block
       }
-      if (height > 0) {
+      if (height >= 0) {
         const tipBlocks = await this.adapter.canonicalBlocks(height, height + 1)
         if (validateBlock(tipBlocks?.[0], height).hash !== tip.hash)
           throw new Error('Canonical tip block does not match the committed faucet tip')
       }
       const updates = []
       for (const record of pending) {
-        let start = 1
-        if (record.scanHeight && record.scanHeight <= height) {
+        let start = 0
+        if (record.scanHeight !== undefined && record.scanHeight <= height) {
           const anchor = await this.adapter.canonicalBlocks(record.scanHeight, record.scanHeight + 1)
           if (validateBlock(anchor?.[0], record.scanHeight).hash === record.scanHash)
             start = record.scanHeight + 1
@@ -125,7 +137,7 @@ export class Faucet {
   publicClaim(claim) {
     if (!claim) throw new FaucetError(404, 'Claim not found')
     return {
-      id: claim.id,
+      id: claim.id, chainId: PQ_CHAIN_ID,
       address: claim.address,
       amount: formatUnits(BigInt(claim.amount)),
       state: claim.state,
@@ -140,7 +152,7 @@ export class Faucet {
   async status() {
     const health = await this.adapter.health()
     return {
-      network: 'leofcoin:peach',
+      network: PQ_NETWORK, chainId: PQ_CHAIN_ID,
       testnet: true,
       amount: formatUnits(this.amount),
       cooldownMs: this.cooldownMs,

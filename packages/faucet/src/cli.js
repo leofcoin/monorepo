@@ -1,20 +1,23 @@
 #!/usr/bin/env node
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile, lstat, readdir } from 'node:fs/promises'
 import { unlinkSync } from 'node:fs'
-import { randomBytes } from 'node:crypto'
+import { PQ_CHAIN_ID } from '@leofcoin/launch-chain/pq-defaults'
 import { resolve, join, relative } from 'node:path'
 import { homedir } from 'node:os'
-import MultiWallet from '@leofcoin/multi-wallet'
+import { PQ_NETWORK, formatShareableAddress, isPqIdentityProvider } from '@leofcoin/lib/pq'
 import { parseUnits } from '@leofcoin/utils'
 import { signTransaction, calculateFee } from '@leofcoin/lib'
 import { startNode } from '@leofcoin/launch-chain/node'
-import { Faucet, FaucetError } from './service.js'
+import { Faucet, pqRecipient } from './service.js'
 import { faucetServer } from './server.js'
 
-const network = process.env.FAUCET_NETWORK || 'leofcoin:peach'
-if (network !== 'leofcoin:peach') throw new Error('The faucet is restricted to the Peach testnet.')
-const directory = resolve(process.env.FAUCET_DATA_DIR || join(homedir(), '.leofcoin', 'peach-faucet'))
+const network = process.env.FAUCET_NETWORK ?? PQ_NETWORK
+if (network !== PQ_NETWORK) throw new Error('The faucet requires the pinned PQ testnet')
+const directory = resolve(process.env.FAUCET_DATA_DIR || join(homedir(), '.leofcoin', 'pq-faucet'))
 await mkdir(directory, { recursive: true, mode: 0o700 })
+const meta = await lstat(directory)
+if (!meta.isDirectory() || meta.uid !== process.getuid?.() || (meta.mode & 0o077))
+  throw new Error('Faucet requires a private directory owned by this user')
 const lockPath = join(directory, 'faucet.lock')
 try {
   await writeFile(lockPath, JSON.stringify({ pid: process.pid }), { mode: 0o600, flag: 'wx' })
@@ -30,38 +33,25 @@ process.once('exit', () => {
     unlinkSync(lockPath)
   } catch {}
 })
-const passwordPath = join(directory, 'password.txt')
-try {
-  await writeFile(passwordPath, randomBytes(32).toString('base64url'), { mode: 0o600, flag: 'wx' })
-} catch (error) {
-  if (error.code !== 'EEXIST') throw error
-}
-const password = (await readFile(passwordPath, 'utf8')).trim()
-if (!password) throw new Error('Faucet password file is empty')
+const accountPath = join(directory, 'account.json')
+const files = (await readdir(directory)).filter(name => name !== 'faucet.lock')
+const previous = files.length ? JSON.parse(await readFile(accountPath, 'utf8')) : null
+if (files.length && (previous?.network !== PQ_NETWORK || previous?.chainId !== PQ_CHAIN_ID || !previous?.address))
+  throw new Error('Use a separate PQ faucet directory; never reuse Peach data')
+if (previous && !files.includes('claims.json')) throw new Error('Missing payout history; restore the faucet ledger')
 globalThis.wrtc = await import('@vandeurenglenn/wrtc')
 const node = await startNode({
-  network,
-  networkVersion: 'peach',
-  root: relative(homedir(), join(directory, 'node')),
-  password,
-  httpPort: false,
-  wsPort: false
+  network, root: relative(homedir(), join(directory, 'node')), initializeObserver: !previous,
+  httpPort: false, wsPort: false
 })
-const accountPath = join(directory, 'account.json')
-try {
-  const previous = JSON.parse(await readFile(accountPath, 'utf8'))
-  if (previous.address !== node.account)
-    throw new Error('Faucet identity changed. Refusing startup; restore the original identity.')
-} catch (error) {
-  if (error.code !== 'ENOENT') throw error
-  await writeFile(accountPath, JSON.stringify({ network, address: node.account }), { mode: 0o600, flag: 'wx' })
-}
-const backupPath = join(directory, 'identity.backup')
-try {
-  await writeFile(backupPath, await globalThis.peernet.identity.export(password), { mode: 0o600, flag: 'wx' })
-} catch (error) {
-  if (error.code !== 'EEXIST') throw error
-}
+const peer = globalThis.peernet
+const account = formatShareableAddress(node.account)
+if ((await node.chain.getChainIdentity()).chainId !== PQ_CHAIN_ID || !peer.pqSessionEnabled ||
+    !isPqIdentityProvider(peer.identity) || peer.identity.selectedAccount !== node.account ||
+    (previous && previous.address !== account))
+  throw new Error('Faucet PQ network or identity mismatch')
+const synced = () => node.chain.state.sync === 'synced' && peer.pqSessionEnabled &&
+  Object.values(peer.connections || {}).some(connection => connection.connected)
 const amount = parseUnits(process.env.FAUCET_AMOUNT || '10')
 const dailyBudget = parseUnits(process.env.FAUCET_DAILY_BUDGET || '1000')
 const faucet = await new Faucet({
@@ -69,21 +59,13 @@ const faucet = await new Faucet({
   amount,
   dailyBudget,
   adapter: {
-    validateAddress: async (address) => {
-      try {
-        await new MultiWallet(network).fromAddress(address, null, network)
-      } catch {
-        throw new FaucetError(400, 'Invalid Peach recipient address')
-      }
-      if (address === node.account) throw new FaucetError(400, 'Cannot claim to the faucet account')
-    },
+    validateAddress: address => pqRecipient(address, node.account),
     health: async () => {
       const balance = BigInt((await node.chain.balanceOf(node.account)) || 0n)
-      const connected = Object.values(globalThis.peernet.connections || {}).some((peer) => peer.connected)
       return {
-        account: node.account,
+        account,
         balance,
-        ready: connected && node.chain.state.sync === 'synced' && balance > amount
+        ready: synced() && balance > amount
       }
     },
     quote: async (to, amount) => {
@@ -91,23 +73,23 @@ const faucet = await new Faucet({
         from: node.account,
         to: node.chain.nativeToken,
         method: 'transfer',
-        params: [to, amount.toString()]
+        params: [pqRecipient(to, node.account), amount]
       })
-      const signed = await signTransaction(raw, globalThis.peernet.identity)
+      const signed = await signTransaction(raw, peer.identity)
       const fee = BigInt(await calculateFee(signed))
       if (BigInt((await node.chain.balanceOf(node.account)) || 0n) < amount + fee)
         throw new Error('Faucet balance cannot cover amount and fee')
       return { signed, fee }
     },
     submit: async (_to, _amount, quote) => node.chain.sendTransaction(quote.signed),
-    reconciliationReady: async () =>
-      node.chain.state.sync === 'synced' &&
-      Object.values(globalThis.peernet.connections || {}).some((peer) => peer.connected),
+    reconciliationReady: synced,
     canonicalTip: () => node.chain.lastBlock,
     canonicalBlocks: (from, to) => node.chain.getBlocks(from, to),
     reportError: (error) => console.error('Faucet claim needs operator attention:', error)
   }
 }).init()
+if (!previous)
+  await writeFile(accountPath, JSON.stringify({ network, chainId: PQ_CHAIN_ID, address: account }), { mode: 0o600, flag: 'wx' })
 let stopping = false
 let reconciliationTimer
 const reconcile = async () => {
@@ -128,10 +110,8 @@ const port = Number(process.env.FAUCET_PORT || 8088)
 if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error('Invalid faucet port')
 const server = faucetServer(faucet, { origins, trustProxy: process.env.FAUCET_TRUST_PROXY === '1' })
 server.listen(port, '127.0.0.1', () => {
-  console.log(`Peach faucet account: ${node.account}`)
-  console.log(
-    `Password file: ${passwordPath}; encrypted identity backup: ${backupPath}. Back up the complete ${directory} directory securely.`
-  )
+  console.log(`PQ faucet payment address: ${account}`)
+  console.log(`Back up the PQ wallet, password and claims ledger securely: ${directory}`)
   console.log(`Faucet listening on 127.0.0.1:${port}; fund this account from the testnet owner before enabling claims.`)
 })
 for (const signal of ['SIGTERM', 'SIGINT'])

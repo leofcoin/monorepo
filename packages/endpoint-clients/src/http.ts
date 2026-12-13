@@ -11,14 +11,19 @@ export default class Client {
     return true
   }
 
-  constructor(url, networkVersion) {
+  constructor(url, networkVersion, private readonly chainId?: string) {
     this.url = url
     this.networkVersion = networkVersion
   }
 
   async _fetch(method: string, params?, type: responseType = 'json') {
+    if (this.networkVersion === 'pq' && !this.chainId) throw new Error('PQ client requires a pinned chain ID')
+    if (this.chainId) {
+      if (params?.chainId !== undefined && params.chainId !== this.chainId) throw new Error('PQ chain ID mismatch')
+      params = { ...params, chainId: this.chainId }
+    }
     const response = await fetch(`${this.url}/${method}`, {
-      method: 'POST', headers: { 'Content-Type': BINARY_CONTENT_TYPE },
+      method: 'POST', redirect: 'error', headers: { 'Content-Type': BINARY_CONTENT_TYPE },
       body: encodeWire('rpc', params ?? {}, { maxBytes: 1048576 }) as any,
       signal: AbortSignal.timeout(10000)
     })
@@ -72,6 +77,7 @@ export default class Client {
   }
 
   sendTransaction(transaction) {
+    if (this.networkVersion === 'pq') return this._fetch('submitTransaction', { transaction })
     return this._fetch('sendTransaction', transaction)
   }
 
@@ -179,6 +185,8 @@ export default class Client {
   deployContract(code, params) {
     return this._fetch('deployContract', { code, params })
   }
+
+  chainIdentity() { return this._fetch('chainIdentity') }
 
   network() {
     return this._fetch('network')
