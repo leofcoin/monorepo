@@ -102,7 +102,8 @@ const createMessage = (sender = globalThis.peerid, contract) => {
       const previousMessage = globalThis.msg
       globalThis.msg = createMessage(contract, callParams.contract)
       try {
-        return await _.execute(callParams)
+        const { contract: target, method: name, params: values = [] } = callParams
+        return await _.execute({ contract: target, method: name, params: values })
       } finally {
         globalThis.msg = previousMessage
       }
@@ -170,6 +171,7 @@ function evaluateContract(address: string, source: string) {
       if (!current || current.contract !== address) throw new Error('Inactive contract context')
       const invoke = async (method: 'call' | 'staticCall', args: unknown[]) => {
         if (!activeMeter || globalThis.msg !== current) throw new Error('Expired contract call')
+        if (method === 'call' && !activeExecution) throw new Error('Mutation outside transaction')
         return cloneState(await current[method](...cloneState(args)))
       }
       return harden({ contract: address, sender: current.sender,

@@ -7,6 +7,8 @@ import { sha512 } from '@noble/hashes/sha2.js'
 import { PqIdentity, PQ_NETWORK, pqAddress, pqPublicKey, verifyPqDigest,
   encodePqPaymentAddress, decodePqPaymentAddress } from '../exports/pq.js'
 import { createPqGenesis, validatePqGenesis } from '../exports/pq-genesis.js'
+import { nativeLibraryProject, nativeLibraryTargets } from '../exports/contract-linker.js'
+import bundled from '../../launch-chain/pq-genesis.json' with { type: 'json' }
 import { recordVote, requireApproval, UPGRADE_DELAY, VOTE_LIFETIME } from '../exports/contract-linker.js'
 import { compileContract, prepareLibraries, verifyDeployment, resolveContractSource, linkedParts } from '../exports/contract-linker.js'
 import bytecodes from '../src/bytecodes.json' with { type: 'json' }
@@ -21,6 +23,23 @@ import addresses from '@leofcoin/addresses'
 const chain = 'lfc:' + '12'.repeat(32)
 const other = 'lfc:' + '34'.repeat(32)
 const utf8 = new TextEncoder()
+
+test('review native proposals against the public bundled genesis, without a signer', async t => {
+  const genesis = await validatePqGenesis(bundled)
+  let available = { ...genesis.libraries }
+  for (const name of nativeLibraryTargets) {
+    const original = new ContractMessage(genesis.bytecodes[name]).decoded
+    const { contract, libraries } = compileContract(genesis, nativeLibraryProject(genesis, name))
+    const next = await new ContractMessage({ ...original, contract }).hash()
+    const params = [next, contract, original.constructorParameters, prepareLibraries(contract, available, libraries)]
+    const verified = await verifyDeployment(original.creator, params, available)
+    available = { ...available, ...verified.libraries }
+    assert.equal(linkedParts(contract).policy, 'governance')
+    assert.notEqual(next, genesis.addresses[name])
+    t.diagnostic('PQ_ROLLOUT ' + JSON.stringify({ chainId: genesis.chainId, name, current: genesis.addresses[name],
+      next, added: Object.keys(verified.libraries) }))
+  }
+})
 
 test('PQ payment addresses round-trip and reject transcription errors and noncanonical encodings', () => {
   const identity = new PqIdentity(new Uint8Array(64).fill(42))

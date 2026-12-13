@@ -130,8 +130,8 @@ async function libraries(handle: LocalNodeHandle, args: string[]) {
     }
     const signer = (globalThis as any).peernet?.identity
     const members = await chain.staticCall(chain.genesis.addresses.validators, 'validators', [])
-    if (handle.walletBusy || !signer || signer.selectedAccount !== handle.account || !members.includes(handle.account))
-      throw new Error('Requires the active validator account and an idle wallet')
+    if (!signer || signer.selectedAccount !== handle.account || !members.includes(handle.account))
+      throw new Error('Requires the active validator account')
     if (action === 'activate') requireApproval(ballot, members, next, Number((await chain.lastBlock).index) + 1)
     if (policy !== 'governance' || implementation !== address || current !== address || next !== expected ||
         chain.contractVersion(address).implementation !== current)
@@ -151,7 +151,10 @@ const runShell = async (handle: LocalNodeHandle) => {
     try {
       if (!command) continue
       if (command === 'account') process.stdout.write(`${handle.account}\n`)
-      else if (command === 'libraries') await libraries(handle, values)
+      else if (command === 'libraries') {
+        if (values.length) await handle.withWalletLock(() => libraries(handle, values))
+        else await libraries(handle, values)
+      }
       else if (command === 'balance') {
         const balance = await chain.balanceOf(values[0] ?? handle.account)
         process.stdout.write(`${chain.utils.formatUnits(balance)} LFC\n`)

@@ -26,6 +26,7 @@ export type LocalNodeHandle = {
   transfer: (to: string, amount: bigint) => Promise<string>
   batch: (interaction: BatchInteraction) => Promise<void>
   walletBusy: boolean
+  withWalletLock: <T>(action: () => Promise<T>) => Promise<T>
   stop: () => void
 }
 
@@ -86,7 +87,12 @@ export const startNode = async (options: LocalNodeOptions = {}): Promise<LocalNo
     chain,
     endpoints: launched.endpoints,
     transfer,
-    get walletBusy() { return batchActive },
+    get walletBusy() { return batchActive || activeTransfers > 0 },
+    withWalletLock: async action => {
+      if (batchActive || activeTransfers) throw new Error('Wait for the active wallet operation to finish')
+      batchActive = true
+      try { return await action() } finally { batchActive = false }
+    },
     batch: async interaction => {
       if (network === PQ_NETWORK) throw new Error('Interactive batch is only available on Peach testnet')
       if (batchActive) throw new Error('A wallet batch is already active')
