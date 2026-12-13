@@ -137,6 +137,11 @@ test('PQ devices bind the account, exchange bounded binary packets and approve S
     senderCertificate: alice.certificate, senderSigningKey: alice.signingKey, text: 'Private PQ message',
     recipient: bob, recipientCertificate: bob.certificate, recipientEncryptionKey: bob.keys.encryption.publicKey }))
   assert.equal(await deliver(alice, bob), 'Private PQ message')
+  const approved = { ...alice.certificate, approval: { signature: 'detached' } }
+  const request = await createInboxRequest({ certificate: approved, signingKey: alice.signingKey })
+  const inbox = chatPayload('inbox-request', chatPayload('inbox-request', request), devices)
+  assert.equal(await verifyChatInboxRequest(inbox, network), true)
+  assert.equal(await verifyChatInboxRequest({ ...inbox, deviceId: bob.deviceId }, network), false)
   const id = await alice.spaces.create('Team')
   const code = encodeSpaceInvitation(await alice.spaces.createInvitation(id))
   const invite = await parseSpaceInvitation(code, network, { devices })
@@ -145,6 +150,13 @@ test('PQ devices bind the account, exchange bounded binary packets and approve S
   await alice.spaces.approve(id, alice.spaces.spaces[0].requests[0].requestId)
   await deliver(alice, bob)
   assert.equal(bob.spaces.spaces[0].status, 'joined')
+  const envelope = await sealSpaceMessage({ id: crypto.randomUUID(), spaceId: id, text: 'Team update',
+    sender: alice, certificate: alice.certificate, signingKey: alice.signingKey, spaceKey: alice.spaces.spaces[0].keyBytes })
+  await alice.transport.sendSpace(envelope)
+  const wire = decodeWire('chat', alice.peer.published.at(-1).packet)
+  const opened = await openSpaceMessage({ ...chatPayload('space', wire.payload, devices), spaceId: id,
+    network, spaceKey: bob.spaces.spaces[0].keyBytes, trustedCertificates: [alice.certificate] })
+  assert.equal(opened.text, 'Team update')
 })
 
 async function setupDevice(wallet, deviceId, peerId) {

@@ -73,7 +73,7 @@ try {
   }
   const project = {
     policy: 'owner',
-    code: "import {Meta} from '@leofcoin/standards'; import {answer} from './helper.js'; export default class Example extends Meta { value(){return answer()} }",
+    code: "import {Meta} from '@leofcoin/standards'; import {answer} from './helper.js'; export default class Example extends Meta { value(){return answer()} context(){return [Object.isFrozen(Object.prototype), Object.isFrozen(msg), msg.contract, state.peers.length]} }",
     modules: { 'helper.js': 'const base=40; export function answer(){return base+2} export function unused(){return 99}' }
   }
   const other = { ...project, policy: 'immutable', code: project.code.replace('Example', 'Second') }
@@ -160,6 +160,7 @@ try {
   assert.deepEqual(await chain.staticCall(genesis.addresses.contractFactory, 'contracts'), [firstAddress, secondAddress])
   assert.equal(await chain.staticCall(firstAddress, 'value'), 43)
   assert.equal(await chain.staticCall(secondAddress, 'value'), 42)
+  assert.deepEqual(await chain.staticCall(secondAddress, 'context'), [true, true, secondAddress, 0])
   const published = Object.entries(chain.machine.states.info.libraries)
   assert.equal(published.length, 6) // PublicVoting is shared by two native contracts
   for (const [hash, source] of published) {

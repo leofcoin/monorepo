@@ -55,6 +55,8 @@ interface ChatCertificate {
   [key: string]: unknown
 }
 
+type DeviceSecret = CryptoKey | { key: CryptoKey; iv: Uint8Array; sealed: ArrayBuffer }
+
 interface ChatDevice {
   account: string
   network: string
@@ -62,8 +64,9 @@ interface ChatDevice {
   deviceId: string
   certificate: ChatCertificate
   keys: {
-    encryption: { privateKey: CryptoKey; publicKey: Uint8Array }
-    signing: { privateKey: CryptoKey; publicKey: Uint8Array }
+    encryption: { privateKey: DeviceSecret; publicKey: Uint8Array }
+    signing: { privateKey: DeviceSecret; publicKey: Uint8Array }
+    history?: CryptoKey
   }
 }
 

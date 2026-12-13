@@ -257,10 +257,24 @@ Use **Add friend** to save a friend's Peernet ID, or copy your own ID to share.
 Their device appears when they open Chat on the same Peernet network; select
 their entry to start a direct message. Joined Spaces appear in the left rail.
 Direct messages are encrypted to a discovered device certificate. Each browser
-device has a separate random device ID and non-exportable keys in IndexedDB;
+device has a separate random device ID and locally protected keys in IndexedDB;
 the wallet signs its certificate. A newly announced device for the same wallet
 must be approved from an already trusted device before it can participate in
 that wallet's conversations.
+
+On the bundled PQ network, the wallet binds each device certificate to the
+chain. Device signatures use ML-DSA-87; each DM uses ML-KEM-1024, HKDF-SHA-512
+and AES-GCM. PQ private key bytes are wrapped with non-extractable WebCrypto
+keys. A compromised running browser can still use local keys. There is no
+ratchet or guarantee of forward secrecy after a recipient device key is
+compromised. No P-256 fallback is attempted.
+
+PQ packets and Space invitations reference public device certificates to
+stay inside existing size limits. Discover the owner and member devices
+before joining. If an announcement is missing, open Chat on the corresponding
+device and retry. A reference alone never authorizes a device. PQ uses the
+chat transport's signed inbox and opt-in ciphertext archive rather than the
+legacy Peernet archive adapter.
 
 Known device certificates are stored locally per network so an encrypted DM
 can be addressed while its recipient is offline. Nodes may separately opt in
@@ -268,7 +282,7 @@ to **Offer encrypted DM archiving**. Archive nodes retain ciphertext only,
 with a 30-day maximum retention and bounded local capacity. A verified signed
 delivery receipt triggers best-effort deletion from reachable archives and
 the sender's outbox; it cannot erase copies held by unreachable or untrusted
-nodes. This uses Peernet's archive mode and message store. Decrypted chat
+nodes. Classical networks can use Peernet's archive mode and message store. Decrypted chat
 history is saved locally on the current browser device, encrypted with that
 device's non-exportable chat key, and limited to the latest 2,000 messages.
 History is not synchronized to another device; signing into the same wallet
@@ -278,8 +292,8 @@ Spaces use a shared AES-GCM key, with invitations delivered inside encrypted
 DMs and messages gossiped through Peernet. Space keys are locally wrapped
 using the device's non-exportable encryption key. Space messages are currently
 live gossip only: they are not archived or replayed to offline members. The
-current version has no member-removal/key-rotation workflow; create a new
-Space and invite the intended devices after membership changes.
+owner device signs the membership list and rotates the key on membership
+changes. Rotation does not revoke access to previously delivered content.
 
 Transport routing IDs are separate from the wallet identity. Each installation
 has its own saved routing ID, so a browser and native validator can use the same

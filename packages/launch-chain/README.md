@@ -69,6 +69,30 @@ console.log((await chain.getChainIdentity()).chainId)
 // Call stop() on shutdown.
 ```
 
+### PQ standard library rollout
+
+Coordinate the same reviewed VM and linker release on all validators before
+voting. Keep the existing directory, profile, signing journal and genesis.
+The PQ worker uses a locked-down SES compartment per implementation, including
+on replay. This is not an OS memory or CPU boundary. Check historical replay
+before a production rollout and do not mix execution engines.
+
+On the existing validator host use the interactive shell (`npm run validator`
+after the monorepo build, or the corresponding packaged validator).
+Run `libraries` to print the public proposals. This command does not vote.
+Compare the chain ID, current address and complete next hash for each contract
+with the reviewed Actions run's `PQ_ROLLOUT` diagnostics. Stop if they differ.
+
+1. Each authorized validator explicitly submits
+   `libraries vote <name> <next-hash>` for each of `nativeToken`,
+   `contractFactory` and `nameService`. Wait for finalization between commands.
+2. More than two thirds of the current validator set must approve each hash.
+   Votes must be 2–720 blocks old at activation. A changed electorate invalidates them.
+3. One validator submits `libraries activate <name> <next-hash>` per approved
+   proposal. Run `libraries` again; check `active` and the implementation
+   on independent nodes. An already upgraded or unrelated implementation is
+   never overwritten by this rollout.
+
 ## Explicit Peach compatibility
 
 The examples below apply only to legacy Peach deployments. Use

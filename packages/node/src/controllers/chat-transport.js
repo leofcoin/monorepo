@@ -1,5 +1,5 @@
 import { chatPayload } from './chat-references.js'
-import { signChat, verifyChat, isPqChat } from './chat-crypto.js'
+import { isPqChat } from './chat-crypto.js'
 import { encodeWire, decodeWire } from '@leofcoin/binary'
 import {
   verifyDeliveryReceipt,
@@ -20,8 +20,6 @@ const MAX_OUTBOX_MESSAGES = 500
 const MAX_RECEIPTS = 2_000
 const MAX_MESSAGE_AGE = 30 * 24 * 60 * 60 * 1000
 const MAX_CLOCK_SKEW = 10 * 60 * 1000
-const encoder = new TextEncoder()
-const decoder = new TextDecoder()
 
 function encodePacket(packet) {
   return encodeWire('chat', packet, { maxBytes: MAX_PACKET_BYTES })
@@ -40,17 +38,6 @@ function keyFor(network) {
 function randomId() {
   if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('')
-}
-
-function canonical(value) {
-  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`
-  if (value && typeof value === 'object') {
-    return `{${Object.keys(value)
-      .sort()
-      .map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`)
-      .join(',')}}`
-  }
-  return JSON.stringify(value)
 }
 
 function isRecord(value) {
@@ -125,7 +112,7 @@ export class ChatTransport {
     this.#peernet = peernet
     this.#network = network
     this.#storage = storage
-    this.#topic = `leofcoin:chat:v1:${network}`
+    this.#topic = `leofcoin:chat:${isPqChat(network) ? 'v2' : 'v1'}:${network}`
     this.#identityProvider = identityProvider
     if (!isPqChat(network) && peernet.binaryArchiveVersion === 1 && typeof peernet.createArchiveMode === 'function') {
       this.#archiveMode = peernet.createArchiveMode({
@@ -279,19 +266,9 @@ export class ChatTransport {
     if (!identity?.account || !identity.deviceId || !identity.certificate || !identity.signingKey) return false
     if (!(await verifyDeviceCertificate(identity.certificate, this.#network)))
       throw new Error('The local device certificate is invalid.')
-    const payload = {
-      version: VERSION,
-      id: randomId(),
-      account: identity.account,
-      deviceId: identity.deviceId,
-      certificate: identity.certificate,
-      timestamp: Date.now()
-    }
-    const signature = await signChat(this.#network, identity.signingKey, encoder.encode(canonical(payload)), 'inbox')
-    await this.#publish('inbox-request', {
-      ...payload,
-      signature: this.#toBase64(new Uint8Array(signature))
-    })
+    await this.#publish('inbox-request', await createInboxRequest({
+      certificate: identity.certificate, signingKey: identity.signingKey
+    }))
     return true
   }
 
@@ -467,26 +444,8 @@ export class ChatTransport {
   }
 
   async #answerInboxRequest(request) {
+    if (!(await verifyChatInboxRequest(request, this.#network))) return false
     if (!this.#state.archiveEnabled) return true
-    if (
-      request?.version !== VERSION ||
-      request.certificate?.account !== request.account ||
-      request.certificate?.deviceId !== request.deviceId ||
-      request.certificate?.network !== this.#network ||
-      !Number.isFinite(request.timestamp) ||
-      Math.abs(Date.now() - request.timestamp) > MAX_CLOCK_SKEW ||
-      !(await verifyDeviceCertificate(request.certificate, this.#network))
-    )
-      return false
-    const { signature, ...payload } = request
-    let valid = false
-    try {
-      valid = await verifyChat(this.#network, this.#fromBase64(request.certificate.signingKey),
-        this.#fromBase64(signature), encoder.encode(canonical(payload)), 'inbox')
-    } catch {
-      return false
-    }
-    if (!valid) return false
 
     const identity = await this.#identityProvider()
     if (identity?.account === request.account && identity.deviceId === request.deviceId) return true
@@ -552,17 +511,6 @@ export class ChatTransport {
     this.#storage.setItem(keyFor(this.#network), JSON.stringify(this.#state))
   }
 
-  #toBase64(bytes) {
-    let binary = ''
-    for (const byte of bytes) binary += String.fromCharCode(byte)
-    return btoa(binary)
-  }
-
-  #fromBase64(value) {
-    if (typeof value !== 'string') throw new Error('Chat signature encoding is invalid.')
-    const binary = atob(value)
-    return Uint8Array.from(binary, (character) => character.charCodeAt(0))
-  }
 }
 
 export function createChatTransport(options) {
