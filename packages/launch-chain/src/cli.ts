@@ -8,6 +8,8 @@ import { pathToFileURL } from 'node:url'
 import { createInterface } from 'node:readline/promises'
 import { parseCliOptions } from './cli-options.js'
 import { PQ_NETWORK } from '@leofcoin/lib/pq'
+import { nativeLibraryProject, nativeLibraryTargets, linkedParts, requireApproval } from '@leofcoin/lib/contract-linker'
+import { PQ_CHAIN_ID } from '../pq-defaults.js'
 import { startNode, type LocalNodeHandle } from './node.js'
 import { startValidator } from './validator.js'
 
@@ -106,6 +108,40 @@ const showStatus = async (handle: LocalNodeHandle) => {
   for (const url of handle.endpoints.ws) process.stdout.write(`ws: ${url}\n`)
 }
 
+async function libraries(handle: LocalNodeHandle, args: string[]) {
+  const chain = handle.chain as any
+  if (chain.genesis?.chainId !== PQ_CHAIN_ID || (await chain.getChainIdentity()).chainId !== PQ_CHAIN_ID)
+    throw new Error('Library rollout requires the bundled PQ chain')
+  const [action, target, expected] = args
+  if (args.length && (args.length !== 3 || !['vote', 'activate'].includes(action) ||
+      !nativeLibraryTargets.some(name => name === target)))
+    throw new Error('libraries [vote|activate <contract> <next-hash>]')
+  for (const name of nativeLibraryTargets) {
+    if (target && target !== name) continue
+    const address = chain.genesis.addresses[name]
+    const project = nativeLibraryProject(chain.genesis, name)
+    const proposal = await chain.prepareUpgrade(address, project)
+    const { policy, implementation, ballot } = chain.contractVersion(address)
+    const { next, current, contract } = proposal
+    if (!action) {
+      process.stdout.write(JSON.stringify({ chainId: PQ_CHAIN_ID, name, address, current, next,
+        libraries: linkedParts(contract).hashes, active: current === next, votes: ballot?.votes ?? [] }) + '\n')
+      continue
+    }
+    const signer = (globalThis as any).peernet?.identity
+    const members = await chain.staticCall(chain.genesis.addresses.validators, 'validators', [])
+    if (handle.walletBusy || !signer || signer.selectedAccount !== handle.account || !members.includes(handle.account))
+      throw new Error('Requires the active validator account and an idle wallet')
+    if (action === 'activate') requireApproval(ballot, members, next, Number((await chain.lastBlock).index) + 1)
+    if (policy !== 'governance' || implementation !== address || current !== address || next !== expected ||
+        chain.contractVersion(address).implementation !== current)
+      throw new Error('Stale or unreviewed upgrade; inspect libraries again')
+    const pending = action === 'vote' ? await chain.voteUpgrade(signer, proposal)
+      : await chain.upgradeContract(signer, address, project)
+    process.stdout.write(name + ' ' + action + ' finalized: ' + await pending.wait + '\n')
+  }
+}
+
 const runShell = async (handle: LocalNodeHandle) => {
   const shell = createInterface({ input: process.stdin, output: process.stdout })
   const chain = handle.chain as any
@@ -115,6 +151,7 @@ const runShell = async (handle: LocalNodeHandle) => {
     try {
       if (!command) continue
       if (command === 'account') process.stdout.write(`${handle.account}\n`)
+      else if (command === 'libraries') await libraries(handle, values)
       else if (command === 'balance') {
         const balance = await chain.balanceOf(values[0] ?? handle.account)
         process.stdout.write(`${chain.utils.formatUnits(balance)} LFC\n`)
@@ -127,7 +164,7 @@ const runShell = async (handle: LocalNodeHandle) => {
         const hash = await handle.transfer(values[0], amountFor(chain, values[1]))
         process.stdout.write(`transfer finalized: ${hash}\n`)
       } else if (command === 'help') {
-        process.stdout.write('account | balance [address] | status | transfer <address> <LFC> | batch | exit\n')
+        process.stdout.write('account | balance [address] | status | transfer <address> <LFC> | batch | libraries [vote|activate <contract> <next-hash>] | exit\n')
       } else if (command === 'exit' || command === 'quit') {
         shell.close()
         break

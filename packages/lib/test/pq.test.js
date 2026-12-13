@@ -180,7 +180,7 @@ test('links transitive modules once, binds arguments and rejects missing, substi
   const modules = { 'math/sum.js': "import {n} from '../number.js'; export function sum(){return n+1}", 'number.js': 'export const n = 3' }
   const { contract, libraries } = compileContract(genesis, { code, modules })
   const additions = prepareLibraries(contract, genesis.libraries, libraries)
-  assert.equal(additions.length, 2)
+  assert.equal(additions.length, 5) // two local modules and three revised Token declarations
   const extra = compileContract(genesis, {
     code: code.replace('{sum}', '{sum,unused}'),
     modules: { ...modules, 'math/sum.js': 'export const n = 3; export function sum(){return n+1} export function unused(){return 99}' }
@@ -188,7 +188,7 @@ test('links transitive modules once, binds arguments and rejects missing, substi
   assert.deepEqual(extra.contract, contract)
   assert.deepEqual(extra.libraries, libraries)
   assert.equal(linkedParts(contract).body, 'class Coin extends Token { value() { return sum() } }\nreturn Coin')
-  assert.ok(Object.values(libraries).some(code => code.startsWith('const restoreBalances=')))
+  assert.ok(Object.values(libraries).some(code => code.startsWith('const restoreBalances ')))
   const args = ['Test', 'T', 18]
   const hash = await new ContractMessage({ creator, contract, constructorParameters: args }).hash()
   const check = (parts, available = genesis.libraries) => verifyDeployment(creator, [hash, contract, args, parts], available)
