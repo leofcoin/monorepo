@@ -7,7 +7,7 @@ import { sha512 } from '@noble/hashes/sha2.js'
 import { PqIdentity, PQ_NETWORK, pqAddress, pqPublicKey, verifyPqDigest,
   encodePqPaymentAddress, decodePqPaymentAddress } from '../exports/pq.js'
 import { createPqGenesis, validatePqGenesis } from '../exports/pq-genesis.js'
-import { compileContract, prepareLibraries, verifyDeployment, resolveContractSource } from '../exports/contract-linker.js'
+import { compileContract, prepareLibraries, verifyDeployment, resolveContractSource, linkedParts } from '../exports/contract-linker.js'
 import bytecodes from '../src/bytecodes.json' with { type: 'json' }
 import dexSource from '../src/dex-factory-source.json' with { type: 'json' }
 import { verifyIdentityDigest } from '../exports/identity-signature.js'
@@ -108,7 +108,7 @@ test('PQ and classical policies do not downgrade; legacy Schnorr verification is
   } finally { pq.destroy() }
 })
 
-test('PQ libraries reproduce the inline contracts byte-for-byte and reject obsolete formats', async t => {
+test('PQ libraries isolate reviewed declarations, preserve original implementations and reject obsolete formats', async t => {
   const identity = new PqIdentity(randomBytes(64))
   t.after(() => identity.destroy())
   const creator = identity.selectedAccount
@@ -116,7 +116,7 @@ test('PQ libraries reproduce the inline contracts byte-for-byte and reject obsol
   await assert.rejects(validatePqGenesis({ ...genesis, schema: 'obsolete' }), /Invalid PQ genesis/)
   assert.ok(Object.isFrozen(genesis.libraries))
   const libraries = Object.entries(genesis.libraries)
-  assert.equal(libraries.length, 5)
+  const referenced = new Set()
   for (const [hash, source] of libraries) assert.equal(createHash('sha256').update(source).digest('hex'), hash)
   const [key, code] = libraries[0]
   for (const invalid of [undefined, Object.fromEntries(libraries.slice(1)),
@@ -127,10 +127,25 @@ test('PQ libraries reproduce the inline contracts byte-for-byte and reject obsol
   for (const [name, encoded] of Object.entries(genesis.bytecodes)) {
     const { contract } = new ContractMessage(encoded).decoded
     const original = name === 'dexFactory' ? utf8.encode(dexSource) : new ContractMessage(bytecodes[name]).decoded.contract
-    assert.deepEqual(utf8.encode(resolveContractSource(contract, genesis.libraries)), original)
+    const { hashes, body } = linkedParts(contract)
+    for (const hash of hashes) referenced.add(hash)
+    assert.match(body, /^class \w+/)
+    assert.doesNotMatch(body, /class Meta\b|const canonicalPair=|const MONETARY_POLICY_AUTHORITY=/)
+    let restored = resolveContractSource(contract, genesis.libraries)
+    // Reverse the two lifted calls and compare every byte with the reviewed input.
+    if (name === 'nativeToken') {
+      for (const helper of ['restoreBalances', 'restoreApprovals']) {
+        const prefix = 'const ' + helper + '='
+        const source = hashes.map(hash => genesis.libraries[hash]).find(code => code.startsWith(prefix))
+        assert.ok(source)
+        restored = restored.replace(source, '').replace(helper + '(', '(' + source.slice(prefix.length, -1) + ')(')
+      }
+    }
+    assert.deepEqual(utf8.encode(restored), original)
     originalSize += original.length
     linkedSize += contract.length
   }
+  assert.deepEqual(referenced, new Set(Object.keys(genesis.libraries)))
   assert.ok(linkedSize < originalSize)
 })
 
@@ -143,7 +158,15 @@ test('links transitive modules once, binds arguments and rejects missing, substi
   const modules = { 'math/sum.js': "import {n} from '../number.js'; export function sum(){return n+1}", 'number.js': 'export const n = 3' }
   const { contract, libraries } = compileContract(genesis, { code, modules })
   const additions = prepareLibraries(contract, genesis.libraries, libraries)
-  assert.equal(additions.length, 2) // Both modules, but not Meta, Roles or Token
+  assert.equal(additions.length, 2)
+  const extra = compileContract(genesis, {
+    code: code.replace('{sum}', '{sum,unused}'),
+    modules: { ...modules, 'math/sum.js': 'export const n = 3; export function sum(){return n+1} export function unused(){return 99}' }
+  })
+  assert.deepEqual(extra.contract, contract)
+  assert.deepEqual(extra.libraries, libraries)
+  assert.equal(linkedParts(contract).body, 'class Coin extends Token { value() { return sum() } }\nreturn Coin')
+  assert.ok(Object.values(libraries).some(code => code.startsWith('const restoreBalances=')))
   const args = ['Test', 'T', 18]
   const hash = await new ContractMessage({ creator, contract, constructorParameters: args }).hash()
   const check = (parts, available = genesis.libraries) => verifyDeployment(creator, [hash, contract, args, parts], available)

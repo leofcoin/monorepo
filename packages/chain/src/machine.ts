@@ -10,6 +10,7 @@ import { writeCheckpoint, type Checkpoint, type CheckpointSnapshot } from './hel
 import { ReadOnlyMachine, type ReadSeed } from './read-only-machine.js'
 import type { TransactionExecution } from '@leofcoin/workers/machine-worker'
 import { assertPqGenesis, type PqGenesis } from '@leofcoin/lib/pq-genesis'
+import { linkedParts } from '@leofcoin/lib/contract-linker'
 import { BlockMessage } from '@leofcoin/messages'
 import type { BlockInMemory, ChainTip } from './types.js'
 
@@ -193,6 +194,40 @@ export default class Machine {
     }
   }
 
+  // Only checkpoint state keys determine which deployments exist. Content left
+  // by an interrupted write must never make a library available to consensus.
+  async #persistCode(snapshot: CheckpointSnapshot) {
+    const { libraries = {}, deployments = {}, ...info } = snapshot.info
+    for (const [hash, source] of Object.entries(libraries)) {
+      if (this.states.info.libraries?.[hash] === source) continue
+      await globalThis.chainStore.put('pq:library:' + hash, new TextEncoder().encode(source))
+    }
+    for (const [address, encoded] of Object.entries(deployments)) {
+      if (this.states.info.deployments?.[address] === encoded) continue
+      await globalThis.contractStore.put(address, new ContractMessage(encoded).encoded)
+    }
+    return { ...snapshot, info }
+  }
+
+  async #restoreCode(snapshot: CheckpointSnapshot, genesis: PqGenesis) {
+    const deployments: Record<string, string> = {}
+    const libraries: Record<string, string> = {}
+    const builtins = new Set(Object.values(genesis.addresses))
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+    for (const address of Object.keys(snapshot.states)) {
+      if (builtins.has(address)) continue
+      const bytes = await globalThis.contractStore.get(address)
+      const message = new ContractMessage(bytes)
+      if (await message.hash() !== address) throw new Error('Checkpoint deployment hash mismatch')
+      deployments[address] = Uint8Array.from(message.encoded).toString()
+      for (const hash of linkedParts(message.decoded.contract).hashes) {
+        if (Object.hasOwn(genesis.libraries, hash) || Object.hasOwn(libraries, hash)) continue
+        libraries[hash] = decoder.decode(await globalThis.chainStore.get('pq:library:' + hash))
+      }
+    }
+    return { ...snapshot, info: { ...snapshot.info, deployments, libraries } }
+  }
+
   async updateState(strict = false) {
     try {
       const snapshot = await this.#askWorker('snapshot')
@@ -204,7 +239,8 @@ export default class Machine {
       }
       snapshot.accounts = accounts
       const generation = this.#checkpointGeneration + 1
-      await writeCheckpoint(stateStore, snapshot, generation, Object.values(this.genesis?.addresses ?? genesisContracts))
+      const durable = this.genesis ? await this.#persistCode(snapshot) : snapshot
+      await writeCheckpoint(stateStore, durable, generation, Object.values(this.genesis?.addresses ?? genesisContracts))
       // Advance the in-memory durable tip only after the complete record succeeds.
       this.#checkpointGeneration = generation
       this.states = snapshot
@@ -220,6 +256,8 @@ export default class Machine {
     const identity = await createChainIdentity(this.genesis ? 'leofcoin:pq' : chainNetwork(), this.genesis?.addresses ?? addresses)
     this.#chainId = identity.chainId
     if (checkpoint) {
+      if (this.genesis && !checkpoint.snapshot.info.deployments)
+        checkpoint = { ...checkpoint, snapshot: await this.#restoreCode(checkpoint.snapshot, this.genesis) }
       this.#checkpointGeneration = checkpoint.generation
       this.states = checkpoint.snapshot
     }

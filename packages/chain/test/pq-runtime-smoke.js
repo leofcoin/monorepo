@@ -9,6 +9,7 @@ import { signTransaction } from '@leofcoin/lib'
 import { BlockMessage } from '@leofcoin/messages'
 import Node from '../exports/node.js'
 import Chain from '../exports/chain.js'
+import { readCheckpoint } from '../exports/state-checkpoint.js'
 
 const timeout = setTimeout(() => { console.error('PQ_RUNTIME_TIMEOUT'); process.exit(2) }, 25000)
 try {
@@ -56,7 +57,6 @@ try {
     process.exit(0)
   }
   assert.equal(await chain.ready, true)
-  assert.equal(Object.keys(genesis.libraries).length, 5)
   for (const [hash, source] of Object.entries(genesis.libraries)) {
     const bytes = await globalThis.chainStore.get('pq:library:' + hash)
     assert.equal(new TextDecoder().decode(bytes), source)
@@ -72,7 +72,7 @@ try {
   }
   const project = {
     code: "import {Meta} from '@leofcoin/standards'; import {answer} from './helper.js'; export default class Example extends Meta { value(){return answer()} }",
-    modules: { 'helper.js': 'export function answer(){return 42}' }
+    modules: { 'helper.js': 'const base=40; export function answer(){return base+2} export function unused(){return 99}' }
   }
   const other = { ...project, code: project.code.replace('Example', 'Second') }
   const firstAddress = await chain.createContractAddress(identity.selectedAccount, project)
@@ -97,7 +97,7 @@ try {
       params: [genesis.addresses.contractFactory, 2000n * 10n ** 18n] }, identity))
     await approval.wait
     const first = await chain.deployContract(identity, project)
-    assert.equal(first.message.decoded.params[3].length, 1)
+    assert.equal(first.message.decoded.params[3].length, 2)
     await first.wait
     const second = await chain.deployContract(identity, other)
     assert.equal(second.message.decoded.params[3].length, 0)
@@ -107,7 +107,22 @@ try {
   assert.deepEqual(await chain.staticCall(genesis.addresses.contractFactory, 'contracts'), [firstAddress, secondAddress])
   assert.equal(await chain.staticCall(firstAddress, 'value'), 42)
   assert.equal(await chain.staticCall(secondAddress, 'value'), 42)
-  assert.equal(Object.keys(chain.machine.states.info.libraries).length, 1)
+  const published = Object.entries(chain.machine.states.info.libraries)
+  assert.equal(published.length, 2)
+  for (const [hash, source] of published) {
+    assert.equal(new TextDecoder().decode(await globalThis.chainStore.get('pq:library:' + hash)), source)
+    assert.doesNotMatch(source, /unused/)
+  }
+  const saved = await readCheckpoint(globalThis.stateStore, genesis.chainId, Object.values(genesis.addresses))
+  assert.ok(saved.snapshot.states[firstAddress])
+  assert.ok(saved.snapshot.states[secondAddress])
+  assert.equal(saved.snapshot.info.libraries, undefined)
+  assert.equal(saved.snapshot.info.deployments, undefined)
+  if (process.argv.includes('restore')) {
+    // The following replay must rebuild the records from signed transactions.
+    for (const [hash] of published) await globalThis.chainStore.delete('pq:library:' + hash)
+    for (const address of [firstAddress, secondAddress]) await globalThis.contractStore.delete(address)
+  }
   assert.equal(await chain.staticCall(genesis.addresses.nativeToken, 'balanceOf', [recipient.selectedAccount]), 100n)
   // Repeated nodes/chains must fail without replacing globals or opening a second root.
   const peer = globalThis.peernet

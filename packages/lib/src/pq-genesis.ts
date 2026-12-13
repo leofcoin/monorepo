@@ -27,6 +27,18 @@ type GenesisInput = {
   dexFactory?: boolean
 }
 
+const templates = new Map<boolean, ReturnType<typeof linkGenesisSources>>()
+function template(dex: boolean) {
+  const cached = templates.get(dex)
+  if (cached) return cached
+  const sources = {} as GenesisSources
+  for (const name of names) sources[name] = new ContractMessage(bytecodes[name]).decoded.contract
+  if (dex) sources.dexFactory = dexFactorySource
+  const linked = linkGenesisSources(sources)
+  templates.set(dex, linked)
+  return linked
+}
+
 /** Amounts are canonical integer base units, not decimal LFC. No secrets accepted. */
 export async function createPqGenesis(input: GenesisInput): Promise<PqGenesis> {
   if (input.dexFactory !== undefined && typeof input.dexFactory !== 'boolean') throw new Error('dexFactory must be a boolean')
@@ -48,10 +60,7 @@ export async function createPqGenesis(input: GenesisInput): Promise<PqGenesis> {
     return { address, amount: value }
   })
   if (total !== initial || !seen.has(input.creator)) throw new Error('PQ genesis must allocate its initial supply and fund its creator')
-  const sources = {} as GenesisSources
-  for (const name of names) sources[name] = new ContractMessage(bytecodes[name]).decoded.contract
-  if (input.dexFactory !== false) sources.dexFactory = dexFactorySource
-  const linked = linkGenesisSources(sources)
+  const linked = template(input.dexFactory !== false)
   const built = await buildGenesisContracts(input.creator, input.target, input.initial, allocations, linked.sources)
   const identity = await createChainIdentity(PQ_NETWORK, built.contracts)
   const encoded = {} as Record<Name, string> & { dexFactory?: string }

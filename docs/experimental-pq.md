@@ -20,14 +20,14 @@ the chain ID. The libraries have no callable address or state of their own.
 
 | Contract | Libraries in execution order |
 | --- | --- |
-| Native token | Meta, Roles, Token |
+| Native token | Meta, Roles, restoreBalances, restoreApprovals, Token, MONETARY_POLICY_AUTHORITY |
 | Validators | Meta, Roles |
 | Contract factory, name service | Meta, PublicVoting, TokenReceiver |
-| DEX factory (optional) | Meta |
+| DEX factory (optional) | Meta, canonicalPair |
 
 Nodes rebuild and verify the table from reviewed sources, persist each entry
 under `pq:library:<digest>` in the chain store, and pass the verified table to
-workers as part of genesis. Workers reconstruct the original code before
+workers as part of genesis. Workers resolve the linked code before
 metering, including reads and checkpoint restore. Each contract keeps its own
 sender context, roles, votes and balances. No lookup by mutable name is used.
 
@@ -59,12 +59,20 @@ charge. The signed transaction contains the linked code, constructor arguments
 and only missing library bytes, in dependency order. The normal size fee and
 32 KiB signed transaction limit apply. Wait for confirmation before reusing a
 new library. Each contract can reference up to 32 libraries, with a 64 KiB
-expanded source limit. Published libraries are part of checkpoint state and
-can be reconstructed from signed transactions.
+expanded source limit. Each referenced class, function or constant is published
+as its own immutable record, not a separate transaction. The linker follows
+references across modules and drops unused declarations. Identical UTF-8 bytes
+share a digest; differently formatted implementations are not normalized.
+Checkpoints store contract state keyed by address, not copies of source code.
+On restart the worker verifies the contract and library hashes. Full replay
+can reconstruct both stores from signed transactions.
 
-The linker supports static named imports of Meta, Roles, Token, PublicVoting
-and TokenReceiver, plus relative JavaScript modules with named declarations.
-Imports share a lexical scope: use unique names. Aliases, cycles, namespace
+The linker supports static named imports of the genesis libraries from
+`@leofcoin/standards`, plus relative JavaScript modules. Use a named default
+class or a final `return ClassName` as entry, one name per declaration, and
+no top-level side effects. Imports share a lexical scope: use unique names,
+including local bindings, as references are followed conservatively.
+Aliases, cycles, namespace
 imports, package resolution and runtime imports are not supported. Transpile
 TypeScript to JavaScript modules first, preserving imports.
 

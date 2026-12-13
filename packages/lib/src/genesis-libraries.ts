@@ -1,3 +1,4 @@
+import { parse } from 'acorn'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
 import type { GenesisSources } from './genesis-contracts.js'
@@ -8,36 +9,45 @@ const header = utf8.encode('LFC-LIB2')
 const digestSize = 32
 export type GenesisLibraries = Readonly<Record<string, string>>
 
-// Split only the reviewed, bundled sources, never caller-provided JavaScript.
-// Keep the original bytes and declaration order, including whitespace.
-export function linkGenesisSources(sources: GenesisSources) {
-  const factory = decode.decode(sources.contractFactory)
-  const validators = decode.decode(sources.validators)
-  const before = (source: string, marker: string) => {
-    const end = source.indexOf(marker)
-    if (end <= 0 || end !== source.lastIndexOf(marker)) throw new Error('Unexpected genesis library boundary: ' + marker)
-    return source.slice(0, end)
+// The reviewed Token bundle contains two inlined arrow calls. Lift the actual
+// functions, not copies of their implementations maintained in this package.
+function splitToken(code: string, dependencies: string[]) {
+  for (const [field, name] of [['balances', 'restoreBalances'], ['approvals', 'restoreApprovals']]) {
+    const marker = '(' + field + '=>{'
+    const start = code.indexOf(marker)
+    const end = code.indexOf(')(state.' + field + ')', start)
+    if (start < 0 || start !== code.lastIndexOf(marker) || end < 0)
+      throw new Error('Unexpected Token helper: ' + name)
+    dependencies.push('const ' + name + '=' + code.slice(start + 1, end) + ';')
+    code = code.slice(0, start) + name + code.slice(end + 1)
   }
-  const meta = before(validators, 'class Roles extends Meta{')
-  const roles = before(validators, 'class Validators extends Roles{').slice(meta.length)
-  const token = before(decode.decode(sources.nativeToken), 'const MONETARY_POLICY_AUTHORITY=').slice(meta.length + roles.length)
-  const voting = before(factory, 'class TokenReceiver extends PublicVoting{').slice(meta.length)
-  const receiver = before(factory, 'class Factory extends TokenReceiver{').slice(meta.length + voting.length)
+  return code
+}
+
+export function linkGenesisSources(sources: GenesisSources) {
   const libraries: Record<string, string> = {}
-  const link = (bytes: Uint8Array, dependencies: string[]) => {
+  function link(bytes: Uint8Array) {
     const source = decode.decode(bytes)
-    const prefix = dependencies.join('')
-    if (!source.startsWith(prefix) || source.length === prefix.length)
-      throw new Error('Genesis library differs between contracts')
-    return encodeLinkedSource(source.slice(prefix.length), dependencies, libraries)
+    const { body } = parse(source, { ecmaVersion: 2022, allowReturnOutsideFunction: true })
+    const contract = body.at(-2), result = body.at(-1)
+    if (contract?.type !== 'ClassDeclaration' || !contract.id || result?.type !== 'ReturnStatement' ||
+        result.argument?.type !== 'Identifier' || result.argument.name !== contract.id.name)
+      throw new Error('Expected reviewed genesis contract and return')
+    const dependencies: string[] = []
+    for (const node of body.slice(0, -2)) {
+      if (node.type !== 'ClassDeclaration' && node.type !== 'FunctionDeclaration' && node.type !== 'VariableDeclaration')
+        throw new Error('Unexpected genesis library declaration')
+      let code = source.slice(node.start, node.end)
+      if (node.type === 'ClassDeclaration' && node.id?.name === 'Token') code = splitToken(code, dependencies)
+      dependencies.push(code)
+    }
+    return encodeLinkedSource(source.slice(contract.start), dependencies, libraries)
   }
   const linked: GenesisSources = {
-    nativeToken: link(sources.nativeToken, [meta, roles, token]),
-    validators: link(sources.validators, [meta, roles]),
-    contractFactory: link(sources.contractFactory, [meta, voting, receiver]),
-    nameService: link(sources.nameService, [meta, voting, receiver])
+    nativeToken: link(sources.nativeToken), validators: link(sources.validators),
+    contractFactory: link(sources.contractFactory), nameService: link(sources.nameService)
   }
-  if (sources.dexFactory) linked.dexFactory = link(sources.dexFactory, [meta])
+  if (sources.dexFactory) linked.dexFactory = link(sources.dexFactory)
   return { sources: linked, libraries: Object.freeze(libraries) }
 }
 
