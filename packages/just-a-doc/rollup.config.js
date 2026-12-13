@@ -1,5 +1,5 @@
 import typescript from '@rollup/plugin-typescript';
-import copy from 'rollup-plugin-copy'
+import { cp } from 'node:fs/promises'
 
 export default {
   input: ['src/index.ts'],
@@ -9,10 +9,9 @@ export default {
   },
   plugins: [
     typescript(),
-    copy({
-      targets: [{
-        src: 'src/templates', dest: 'dist'
-      }]
-    })
+    {
+      name: 'copy-doc-templates',
+      writeBundle: () => cp('src/templates', 'dist/templates', { recursive: true })
+    }
   ]
 };

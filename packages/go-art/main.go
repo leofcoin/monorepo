@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
@@ -12,27 +13,29 @@ var upgrader = websocket.Upgrader{}
 
 func main() {
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		upgrader.CheckOrigin = func(r *http.Request) bool { return true }
-		// upgrade to websocket
 		connection, err := upgrader.Upgrade(w, r, nil)
 		if err != nil {
 			log.Print("upgrade failed", err)
 			return
 		}
 		defer connection.Close()
+		connection.SetReadLimit(1 << 20)
 		for {
-			mt, message, err := connection.ReadMessage() //
-			log.Println("mt", mt)
+			if err := connection.SetReadDeadline(time.Now().Add(5 * time.Minute)); err != nil {
+				return
+			}
+			_, message, err := connection.ReadMessage()
 			if err != nil {
-				log.Println("read failure", err)
 				break
 			}
 			var input map[string]interface{}
-			json.Unmarshal(message, &input)
-			log.Println(input)
+			if err := json.Unmarshal(message, &input); err != nil || input == nil {
+				return
+			}
+			log.Printf("received object with %d fields", len(input))
 		}
 	})
 
-	http.ListenAndServe(":6060", nil)
-
+	server := &http.Server{Addr: ":6060", ReadHeaderTimeout: 5 * time.Second}
+	log.Fatal(server.ListenAndServe())
 }

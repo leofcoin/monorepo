@@ -8,6 +8,8 @@ import {
   listChatMessages,
   listChatFriends,
   listKnownChatDevices,
+  listTrustedChatDevices,
+  trustChatDevice,
   rememberChatDevice,
   saveChatMessage
 } from '../src/controllers/chat-device-store.js'
@@ -153,6 +155,12 @@ test('remembers verified chat devices for offline addressing without marking the
   assert.deepEqual(rememberChatDevice(device.certificate, storage), [device.certificate])
   assert.deepEqual(listKnownChatDevices(network, storage), [device.certificate])
   assert.equal(await isTrustedChatDevice(device.certificate, [], network), false)
+  const unsafe = { ...device.certificate, privateKey: 'not-public', toJSON: () => ({ secret: 'not-public' }) }
+  assert.deepEqual(rememberChatDevice(unsafe, storage), [device.certificate])
+  assert.deepEqual(listKnownChatDevices(network, storage), [device.certificate])
+  assert.deepEqual(trustChatDevice(unsafe, storage), [device.certificate])
+  assert.deepEqual(listTrustedChatDevices(storage, network, device.certificate.account), [device.certificate])
+  assert.throws(() => rememberChatDevice({ ...unsafe, signingKey: {} }, storage), /public chat certificate/)
 })
 
 test('saves friends by wallet Peernet ID per account and network', () => {

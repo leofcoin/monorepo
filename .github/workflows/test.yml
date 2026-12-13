@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -16,6 +19,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Use Node.js ${{ matrix.node-version }}
         uses: actions/setup-node@v7
@@ -28,6 +33,15 @@ jobs:
 
       - name: Build all workspaces with Rage
         run: npm run build-all
+
+      - name: Verify token snapshots and mnemonic utilities
+        run: node --test packages/chain/test/contracts/token.js packages/mnemonic/test.js
+
+      - name: Verify Go websocket dependency and build
+        working-directory: packages/go-art
+        run: |
+          go mod verify
+          go test -mod=readonly ./...
 
       - name: Verify PQ browser lifecycle and release boundaries
         timeout-minutes: 5

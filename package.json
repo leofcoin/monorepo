@@ -74,6 +74,8 @@
     "./packages/*"
   ],
   "devDependencies": {
+    "electron-builder": "^26.0.12",
+    "ethers": "^6.17.0",
     "@types/node": "^26.6.6",
     "@typescript/native": "npm:typescript@^7.0.2",
     "@vandeurenglenn/rage": "^1.2.0",
@@ -86,8 +88,17 @@
     "node": ">=24.15.0"
   },
   "overrides": {
-    "monaco-editor": {
-      "dompurify": "3.4.17"
+    "dompurify": "^3.5.0",
+    "cross-spawn": "^7.1.1",
+    "css-what": "^8.1.0",
+    "glob": "^14.0.6",
+    "minimatch@>=7": "^11.0.8",
+    "tar": "^8.0.2",
+    "terser": "^5.51.3",
+    "ws": "^8.23.0",
+    "@electron/asar": "^4.3.4",
+    "rollup-plugin-modify": {
+      "ospec": "^4.2.1"
     },
     "@rollup/plugin-terser": {
       "serialize-javascript": "^7.1.4"

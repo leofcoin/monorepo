@@ -1712,14 +1712,24 @@ test('explorer block details show encoded size, transactions, recovery and lates
   const empty = new BlockMessage({ ...block, index: 0n, previousHash: '', transactions: [], validators: [] }).encode()
   const blockHash = await new BlockMessage(encoded).hash()
   const emptyHash = await new BlockMessage(empty).hash()
-  const { evaluate, waitFor, resize, errors } = await createShellFixture(t)
-  await evaluate(`globalThis.blockBytes = new Uint8Array(${JSON.stringify([...encoded])});
-    globalThis.emptyBlockBytes = new Uint8Array(${JSON.stringify([...empty])});
-    globalThis.peernet = { get: async () => blockBytes };
+  const { evaluate, waitFor, resize, errors, call } = await createShellFixture(t)
+  const { result } = await call('Runtime.evaluate', { expression: 'globalThis' })
+  const { exceptionDetails } = await call('Runtime.callFunctionOn', {
+    objectId: result.objectId,
+    functionDeclaration: `function (block, empty, hash, emptyHash) {
+      this.blockBytes = new Uint8Array(block)
+      this.emptyBlockBytes = new Uint8Array(empty)
+      this.fixtureHash = hash
+      this.emptyFixtureHash = emptyHash
+    }`,
+    arguments: [[...encoded], [...empty], blockHash, emptyHash].map(value => ({ value }))
+  })
+  assert.equal(exceptionDetails, undefined)
+  await evaluate(`globalThis.peernet = { get: async () => blockBytes };
     await import('/explorer-block.js');
     globalThis.blockPage = document.createElement('explorer-block');
     shell.shadowRoot.querySelector('#main-content').replaceChildren(blockPage);
-    blockPage.selected = ${JSON.stringify(blockHash)}; undefined`)
+    blockPage.selected = fixtureHash; undefined`)
   await waitFor(`blockPage.block && blockPage.shadowRoot.querySelector('table')`)
   assert.equal(await evaluate(`blockPage.shadowRoot.querySelector('h1').textContent`), 'Block #594')
   assert.equal(await evaluate(`blockPage.size`), encoded.byteLength)
@@ -1749,7 +1759,7 @@ test('explorer block details show encoded size, transactions, recovery and lates
   await evaluate(`peernet.get = async () => { throw new Error('Peer unavailable') }; blockPage.selected = 'failed-block'`)
   await waitFor(`blockPage.error === 'Peer unavailable' && blockPage.shadowRoot.querySelector('[role="alert"]')`)
   assert.equal(await evaluate(`blockPage.shadowRoot.textContent.includes('Peer unavailable')`), true)
-  await evaluate(`peernet.get = async () => undefined; blockPage.selected = ${JSON.stringify(emptyHash)}`)
+  await evaluate(`peernet.get = async () => undefined; blockPage.selected = emptyFixtureHash`)
   await waitFor(`blockPage.error === 'Block not found.'`)
   await evaluate(`peernet.get = async () => emptyBlockBytes;
     blockPage.shadowRoot.querySelector('[role="alert"] button').click()`)
@@ -1759,7 +1769,7 @@ test('explorer block details show encoded size, transactions, recovery and lates
   await evaluate(`peernet.get = hash => hash === 'slow' ? new Promise(resolve => { globalThis.resolveSlowBlock = resolve })
     : Promise.resolve(blockBytes); blockPage.selected = 'slow'`)
   await waitFor(`globalThis.resolveSlowBlock`)
-  await evaluate(`blockPage.selected = ${JSON.stringify(blockHash)}`)
+  await evaluate(`blockPage.selected = fixtureHash`)
   await waitFor(`blockPage.block && blockPage.shadowRoot.querySelector('h1').textContent === 'Block #594'`)
   await evaluate(`resolveSlowBlock(emptyBlockBytes); new Promise(resolve => setTimeout(resolve, 50))`)
   assert.equal(await evaluate(`blockPage.shadowRoot.querySelector('h1').textContent`), 'Block #594')

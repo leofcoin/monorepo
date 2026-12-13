@@ -227,7 +227,7 @@ export default async ({ input, output, readme, monorepo }: Options) => {
   }
 
   console.log(files)
-  const manifest = {}
+  const manifest = Object.create(null)
   const pages = new Array()
 
   for (const file of files) {
@@ -236,7 +236,7 @@ export default async ({ input, output, readme, monorepo }: Options) => {
       if (monorepo) {
         const parts = file.split('/' || '\\')
         const dir = parts[0] === '.' ? parts[2] : parts[1]
-        console.log(dir)
+        if (!/^[a-zA-Z0-9_@-][a-zA-Z0-9_.@-]*$/.test(dir)) throw new Error('Invalid documentation directory')
         outputPath = join(output, dir)
 
         if (!manifest[dir]) manifest[dir] = []
@@ -260,14 +260,14 @@ export default async ({ input, output, readme, monorepo }: Options) => {
 
   try {
     readmeString = (await readFile(readme)).toString()
-    console.log(readmeString)
   } catch (error) {}
+  const inline = (value: unknown) => JSON.stringify(value).replaceAll('<', '\\u003c')
   const index = (await readFile(join(__dirname, 'templates', 'index.html'))).toString()
   await writeFile(
     join(output, 'index.html'),
-    index
-      .replace('const manifest = []', `const manifest = ${JSON.stringify(manifest, null, '\t')}`)
-      .replace('const pages = []', `const pages = ${JSON.stringify(pages, null, '\t')}`)
-      .replace('const readme = ""', 'const readme =' + JSON.stringify(readmeString, null, '\t'))
+    index.replace(/const (manifest|pages|readme) = (?:\[\]|'')/g, (_, field: string) => {
+      const data = field === 'manifest' ? manifest : field === 'pages' ? pages : readmeString
+      return 'const ' + field + ' = ' + inline(data)
+    })
   )
 }

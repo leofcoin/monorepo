@@ -2,6 +2,15 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import Token from './../exports/token.js'
 
+test('Token restores only own balance and allowance entries', () => {
+  const token = new Token('Test', 'T', 18, {
+    roles: {}, balances: Object.create({ outsider: '5' }), holders: '0', totalSupply: '0',
+    approvals: Object.create({ outsider: { spender: '8' } })
+  })
+  assert.equal(token.allowance('outsider', 'spender'), 0n)
+  assert.equal(token.balanceOf('outsider'), 0n)
+})
+
 test('Token - constructor throws when name is undefined', () => {
   assert.throws(() => {
     new Token('', 'MTK', 18, {

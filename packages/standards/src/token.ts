@@ -172,19 +172,23 @@ export default class Token extends Roles {
 
   approve(operator: address, amount: bigint) {
     const owner = msg.sender
-    if (!operator) throw new Error('operator undefined')
+    if (typeof operator !== 'string' || !operator) throw new Error('operator undefined')
+    if (typeof owner !== 'string' || owner in Object.prototype || operator in Object.prototype)
+      throw new Error('Invalid approval address')
     amount = BigInt(amount)
     if (amount < 0n) throw new Error('approval amount must be positive')
-    if (!this.#approvals[owner]) this.#approvals[owner] = {}
-    this.#approvals[owner][operator] = amount
+    const approvals = this.#approvals[owner] ??= {}
+    approvals[operator] = amount
   }
 
   approved(owner: address, operator: address, amount: bigint): boolean {
-    return (this.#approvals[owner]?.[operator] ?? 0n) === BigInt(amount)
+    return this.allowance(owner, operator) === BigInt(amount)
   }
 
   allowance(owner: address, operator: address): bigint {
-    return this.#approvals[owner]?.[operator] ?? 0n
+    if (typeof owner !== 'string' || typeof operator !== 'string' || !Object.hasOwn(this.#approvals, owner)) return 0n
+    const approvals = this.#approvals[owner]
+    return Object.hasOwn(approvals, operator) ? approvals[operator] : 0n
   }
 
   #transfer(from: address, to: address, amount: bigint) {
@@ -203,7 +207,10 @@ export default class Token extends Roles {
     const operator = msg.sender
     const allowance = this.allowance(from, operator)
     if (allowance < amount) throw new Error('amount exceeds allowance')
+    if (!Object.hasOwn(this.#approvals, from) || !Object.hasOwn(this.#approvals[from], operator))
+      throw new Error('amount exceeds allowance')
+    const approvals = this.#approvals[from]
     this.#transfer(from, to, amount)
-    this.#approvals[from][operator] = allowance - amount
+    approvals[operator] = allowance - amount
   }
 }

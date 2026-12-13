@@ -428,6 +428,34 @@ export async function listChatSpaces(account, network, device, indexedDB = globa
   }
 }
 
+// Only the signed public directory record may leave the device store. Project
+// both new and previously stored values; never serialize a caller-owned object.
+function publicFields(record, fields) {
+  if (record?.version !== 1) throw new Error('Invalid chat certificate version.')
+  const result = { version: 1 }
+  for (const field of fields) {
+    const value = record[field]
+    if (typeof value !== 'string' || !value) throw new Error('Invalid public chat certificate field.')
+    result[field] = value
+  }
+  return result
+}
+
+function publicCertificate(record) {
+  const result = publicFields(record, ['account', 'network', 'deviceId', 'encryptionKey', 'signingKey', 'signature'])
+  if (record.peerId !== undefined) {
+    if (typeof record.peerId !== 'string' || !record.peerId.trim()) throw new Error('Invalid chat peer ID.')
+    result.peerId = record.peerId
+  }
+  if (record.approval !== undefined) {
+    result.approval = publicFields(record.approval, [
+      'account', 'network', 'approvedDeviceId', 'approvedEncryptionKey', 'approvedSigningKey',
+      'approverDeviceId', 'approverSigningKey', 'signature'
+    ])
+  }
+  return result
+}
+
 export function listTrustedChatDevices(storage = globalThis.localStorage, network, account) {
   if (!storage || typeof storage.getItem !== 'function') throw new Error('Chat device preferences are unavailable.')
   if (!network || !account) throw new Error('Network and wallet address are required.')
@@ -436,7 +464,7 @@ export function listTrustedChatDevices(storage = globalThis.localStorage, networ
   const parsed = JSON.parse(value)
   if (!Array.isArray(parsed) || parsed.some((certificate) => certificate?.account !== account || certificate.network !== network))
     throw new Error('Saved trusted chat devices are invalid.')
-  return parsed
+  return parsed.map(publicCertificate)
 }
 
 export function trustChatDevice(certificate, storage = globalThis.localStorage) {
@@ -445,9 +473,7 @@ export function trustChatDevice(certificate, storage = globalThis.localStorage) 
   if (!certificate?.account || !certificate.network || !certificate.deviceId)
     throw new Error('A valid chat device certificate is required.')
   const key = `${certificate.network}:chat-trusted-devices:v1:${certificate.account}`
-  const saved = storage.getItem(key)
-  const devices = saved === null ? [] : JSON.parse(saved)
-  if (!Array.isArray(devices)) throw new Error('Saved trusted chat devices are invalid.')
+  const devices = listTrustedChatDevices(storage, certificate.network, certificate.account)
   if (
     !devices.some(
       (device) =>
@@ -456,7 +482,7 @@ export function trustChatDevice(certificate, storage = globalThis.localStorage) 
         device.encryptionKey === certificate.encryptionKey
     )
   )
-    devices.push(certificate)
+    devices.push(publicCertificate(certificate))
   storage.setItem(key, JSON.stringify(devices))
   return devices
 }
@@ -472,7 +498,7 @@ export function listKnownChatDevices(network, storage = globalThis.localStorage)
     devices.some((device) => device?.network !== network || !device.account || !device.deviceId)
   )
     throw new Error('Saved known chat devices are invalid.')
-  return devices
+  return devices.map(publicCertificate)
 }
 
 export function rememberChatDevice(certificate, storage = globalThis.localStorage) {
@@ -481,14 +507,13 @@ export function rememberChatDevice(certificate, storage = globalThis.localStorag
   if (!certificate?.account || !certificate.network || !certificate.deviceId)
     throw new Error('A valid chat device certificate is required.')
   const key = knownDevicesKey(certificate.network)
-  const saved = storage.getItem(key)
-  const devices = saved === null ? [] : JSON.parse(saved)
-  if (!Array.isArray(devices)) throw new Error('Saved known chat devices are invalid.')
+  const devices = listKnownChatDevices(certificate.network, storage)
   const index = devices.findIndex(
     (device) => device.account === certificate.account && device.deviceId === certificate.deviceId
   )
-  if (index === -1) devices.push(certificate)
-  else devices[index] = certificate
+  const entry = publicCertificate(certificate)
+  if (index === -1) devices.push(entry)
+  else devices[index] = entry
   if (devices.length > KNOWN_DEVICES_LIMIT) devices.splice(0, devices.length - KNOWN_DEVICES_LIMIT)
   storage.setItem(key, JSON.stringify(devices))
   return devices

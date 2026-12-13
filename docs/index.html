@@ -186,9 +186,6 @@
       </main>
     </span>
 
-    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
-    <link rel="stylesheet" href="//cdnjs.cloudflare.com/ajax/libs/highlight.js/11.7.0/styles/default.min.css" />
-    <script src="//cdnjs.cloudflare.com/ajax/libs/highlight.js/11.7.0/highlight.min.js"></script>
     <script type="module">
       const manifest = {
 	"addresses": [
@@ -284,218 +281,76 @@
       const pages = []
       const readme = ''
 
-      class MenuItem extends HTMLElement {
-        items = []
-        set open(value) {
-          if (value) this.setAttribute('open', '')
-          else this.removeAttribute('open')
-        }
-
-        get open() {
-          return this.hasAttribute('open')
-        }
-
-        set dir(value) {
-          this._dir = value
-          this.render()
-        }
-
-        get dir() {
-          return this._dir
-        }
-
-        addSubItem(dir, item) {
-          const a = document.createElement('a')
-          a.href = `#!/${dir}/${item}`
-          a.innerHTML = item.replace('.js', '')
-          this.appendChild(a)
-        }
-
-        constructor() {
-          super()
-          this.attachShadow({ mode: 'open' })
-          this.addEventListener('click', () => {
-            this.open = !this.open
-          })
-        }
-
-        render() {
-          this.shadowRoot.innerHTML = `
-          <style>
-            :host {
-              min-height: 48px;
-              padding: 12px 24px;
-              box-sizing: border-box;
-            }
-            ::slotted(*) {
-              opacity: 0;
-              padding: 0 !important;
-              height: 0 !important;
-            }
-
-            :host([open]) ::slotted(*) {
-              height: 48px !important;
-              padding: 12px 24px !important;
-              opacity: 1 !important;
-              text-decoration: none;
-              display: flex;
-              box-sizing: border-box;
-              width: 100%;
-              align-items: center;
-            }
-
-          </style>
-          <span>${this.dir}</span>
-          <slot></slot>
-          `
-        }
-      }
-
-      customElements.define('menu-item', MenuItem)
       const aside = document.querySelector('aside')
-      // handle manifest
-      // whenever we have manifest entries we treat them subbed
-      for (const dir of Object.keys(manifest)) {
-        const el = document.createElement('menu-item')
-        el.dir = dir
-        for (const item of manifest[dir]) {
-          el.addSubItem(dir, item)
-        }
-
-        aside.appendChild(el)
-      }
-      // handle pages
-      for (const page of pages) {
-        const a = document.createElement('a')
-        a.href = `#!/${page}`
-        a.innerHTML = page.replace('.js', '')
-        aside.appendChild(a)
+      const viewer = document.querySelector('.viewer')
+      const home = document.querySelector('.marked')
+      const routes = new Map()
+      function add(parent, tag, text) {
+        const node = document.createElement(tag)
+        node.textContent = text ?? ''
+        parent.append(node)
+        return node
       }
 
-      const properties = document.querySelector('.properties')
-      const methods = document.querySelector('.methods')
-      const classes = document.querySelector('.classes')
-      const title = document.querySelector('.title')
-
-      const load = async (page) => {
-        const importee = await import(`./${page}`)
-        const data = importee.default
-        methods.innerHTML = ''
-        classes.innerHTML = ''
-        properties.innerHTML = `<h2>properties</h2>`
-        console.log(data)
-        title.innerHTML = page
-        for (const token of data) {
-          if (token.type === 'property') {
-            const property = document.createElement('section')
-            property.innerHTML = `
-          <h3>${token.name}</h3>
-          <span class="block">
-            
-            <p><strong>type</strong> ${token.type}</p>
-          
-            ${token.description === token.value ? '' : `${token.description}`}
-            <p><strong>defaultValue</strong> ${token.value}</p>
-          </span>
-          <code>
-            ${token.code.value}
-          </code>
-          `
-            properties.appendChild(property)
-          }
-          if (token.type === 'method') {
-            const property = document.createElement('section')
-            property.innerHTML = `          
-          <h3>${token.name}</h3>
-          <span class="block">
-            ${
-              token.params
-                ? `
-              <span class="flex-row">
-              <strong>name</strong>
-              <strong>type</strong>
-              <strong>description</strong>
-              </span>
-              `
-                : ''
-            }
-          ${
-            token.params
-              ? token.params
-                  .map(
-                    (param) => `
-            <span class="block  param">
-            <p>${param.name}</p>
-            <p>${param.type}</p>
-            <p>${param.description}</p>
-            </span>
-            `
-                  )
-                  .join('')
-              : []
-          }
-          
-          ${token.description === token.value ? '' : token.description.startsWith('/**') ? '' : token.description}  
-          ${
-            token.return
-              ? `<p><strong>returns</strong> ${
-                  token.return.type ? `${token.return.name}: ${token.return.type}` : token.return.name
-                } ${token.return.value ? `&lt;${token.return.description}&gt;` : ''}</p>`
-              : ''
-          }
-          </span>
-          <code>
-          ${token.code.value}
-          </code>
-          `
-
-            methods.appendChild(property)
-          }
-
-          if (token.type === 'class') {
-            const property = document.createElement('section')
-            property.innerHTML = `<h3>${token.name}</h3>
-          <span class="block">
-          ${token.description === token.value ? '' : token.description.startsWith('/**') ? '' : token.description}  
-          </span>
-          <code>          
-            ${token.code.value}
-          </code>
-          `
-            classes.appendChild(property)
-          }
-        }
+      function register(parent, page, directory = '') {
+        const safePart = /^[a-zA-Z0-9_@-][a-zA-Z0-9_.@-]*$/
+        if (!safePart.test(page) || !/\.[jt]s$/.test(page) || (directory && !safePart.test(directory))) return
+        const path = directory ? directory + '/' + page : page
+        const link = add(parent, 'a', page.replace(/\.js$/, ''))
+        link.href = '#!/' + path
+        const module = './' + (page.endsWith('.ts') ? path + '.js' : path)
+        routes.set(link.hash, { link, path, load: () => import(module) })
       }
 
-      const onhashchange = async () => {
-        let selected = location.hash
-        selected = selected.split('#!/')[1]
+      for (const [directory, files] of Object.entries(manifest)) {
+        const group = add(aside, 'details')
+        add(group, 'summary', directory)
+        for (const file of files) register(group, file, directory)
+      }
+      for (const page of pages) register(aside, page)
+      home.style.whiteSpace = 'pre-wrap'
+      home.textContent = readme
+      const homeLink = aside.querySelector('a[href="#!/home"]')
+      const sections = { property: '.properties', method: '.methods', class: '.classes' }
 
-        console.log(selected)
+      async function render() {
+        const route = routes.get(location.hash)
         aside.querySelector('[selected]')?.removeAttribute('selected')
-
-        aside.querySelector(`a[href="#!/${selected}"]`).setAttribute('selected', '')
-        marked.setOptions({
-          highlight: function (code, lang) {
-            return hljs.highlight(code, { language: lang }).value
+        const link = route?.link ?? homeLink
+        link?.setAttribute('selected', '')
+        home.toggleAttribute('selected', !route)
+        viewer.toggleAttribute('selected', Boolean(route))
+        if (!route) return
+        if (link.parentElement.tagName === 'DETAILS') link.parentElement.open = true
+        const title = viewer.querySelector('.title')
+        title.textContent = route.path
+        for (const selector of Object.values(sections)) viewer.querySelector(selector).replaceChildren()
+        try {
+          const { default: data } = await route.load()
+          if (route !== routes.get(location.hash)) return
+          for (const token of data) {
+            if (!Object.hasOwn(sections, token.type)) continue
+            const group = viewer.querySelector(sections[token.type])
+            if (!group.childElementCount) add(group, 'h2', sections[token.type].slice(1))
+            const item = add(group, 'section')
+            add(item, 'h3', token.name)
+            if (token.description && token.description !== token.value) add(item, 'p', token.description)
+            if (token.type === 'property') add(item, 'p', 'Default: ' + token.value)
+            for (const param of token.params ?? []) {
+              add(item, 'p', [param.name, param.type, param.description].filter(Boolean).join(' — '))
+            }
+            if (token.return) {
+              const { name, type, description } = token.return
+              add(item, 'p', 'Returns: ' + [name, type, description].filter(Boolean).join(' — '))
+            }
+            add(item, 'code', token.code?.value)
           }
-        })
-        if (selected === 'home') {
-          document.querySelector('.viewer')?.removeAttribute('selected')
-          document.querySelector('.marked').setAttribute('selected', '')
-          document.querySelector('.marked').innerHTML = marked.parse(readme)
-        } else {
-          await load(selected.includes('.ts') ? `${selected}.js` : selected)
-          document.querySelector('main').querySelector('.marked')?.removeAttribute('selected')
-          document.querySelector('main').querySelector('.viewer').setAttribute('selected', '')
+        } catch {
+          if (route === routes.get(location.hash)) title.textContent = 'Could not load this page.'
         }
       }
-
-      globalThis.onhashchange = onhashchange
-
-      if (!location.hash) location.hash = '#!/home'
-      onhashchange()
-      // document.querySelector('.viewer').innerHTML = marked.parse(readme);
+      window.addEventListener('hashchange', render)
+      render()
     </script>
   </body>
 </html>

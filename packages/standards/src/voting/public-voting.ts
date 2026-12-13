@@ -135,13 +135,17 @@ export default class PublicVoting extends Meta {
     vote = Number(vote) as VoteResult
     if (vote !== 0 && vote !== 0.5 && vote !== 1)
       throw new Error(`invalid vote value ${vote}`)
-    if (!this.#votes[voteId]) throw new Error(`Nothing found for ${voteId}`)
+    if (typeof voteId !== 'string' || !Object.hasOwn(this.#votes, voteId))
+      throw new Error(`Nothing found for ${voteId}`)
+    const proposal = this.#votes[voteId]
     const ended = Date.now() > this.#votes[voteId].endTime
     if (ended && !this.#votes[voteId].finished) this.#endVoting(voteId)
     if (ended) throw new Error('voting already ended')
+    const sender = msg.sender
+    if (typeof sender !== 'string' || !sender || sender in Object.prototype) throw new Error('Invalid voter')
     if (!this.#canVote()) throw new Error(`Not allowed to vote`)
     await this.#beforeVote()
-    this.#votes[voteId][msg.sender] = vote
+    proposal[sender] = vote
   }
 
   #disableVoting() {
