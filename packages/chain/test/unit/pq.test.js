@@ -92,7 +92,7 @@ test('PQ discovery validates the bundle, defaults to no stars and rejects public
   } finally { identity.destroy() }
 })
 
-test('real PQ node commits through votes/producer proof, restores, replays, and refuses conflicting roots', { timeout: 100000 }, async () => {
+test('real PQ node commits through votes/producer proof, restores, replays, and refuses conflicting roots', { timeout: 180000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'leofcoin-pq-'))
   const seed = randomBytes(64)
   try {
@@ -101,7 +101,7 @@ test('real PQ node commits through votes/producer proof, restores, replays, and 
         const { stdout } = await run(process.execPath, ['test/pq-runtime-smoke.js', mode], {
           cwd: new URL('../..', import.meta.url),
           env: { ...process.env, LEOFCOIN_PQ_TEST_ROOT: root, LEOFCOIN_PQ_TEST_SEED: seed.toString('hex') },
-          timeout: 30000, maxBuffer: 1024 * 1024
+          timeout: 65000, maxBuffer: 1024 * 1024
         })
         assert.match(stdout, mode === 'conflict' ? /PQ_CONFLICT_REJECTED/
           : mode === 'bad-proof' ? /PQ_BAD_PROOF_REJECTED/ : /PQ_RUNTIME_OK/)

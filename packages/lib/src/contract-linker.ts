@@ -86,10 +86,13 @@ export function nativeLibraryProject(genesis: PqGenesis, name: typeof nativeLibr
   const names = hashes.map(hash => library(genesis.libraries[hash]).name)
   const project = { code: "import {" + names.join(',') + "} from '@leofcoin/standards';\n" + body, policy }
   const next = compileContract(genesis, project)
-  const expected = hashes.map((hash, i) => libraryHash(reviewed.get(names[i])?.code ?? genesis.libraries[hash]))
+  // Genesis may include constants already inlined by its compiler. Never
+  // publish dead code or silently introduce dependencies outside this graph.
+  const expected = requiredUnits(body, hashes.map((hash, i) =>
+    reviewed.get(names[i]) ?? library(genesis.libraries[hash]))).map(unit => libraryHash(unit.code))
   if (expected.every((hash, i) => hash === hashes[i]) ||
       linkedParts(next.contract).hashes.join() !== expected.join())
-    throw new Error('Unexpected native library dependencies')
+    throw new Error('Unexpected native library dependencies: ' + name)
   return project
 }
 

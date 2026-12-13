@@ -39,6 +39,7 @@
   "author": "",
   "license": "MIT",
   "dependencies": {
+    "ses": "2.4.1",
     "@leofcoin/binary": "^1.1.0",
     "@noble/hashes": "^2.4.0",
     "acorn": "^8.19.0",

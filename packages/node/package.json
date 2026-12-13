@@ -45,6 +45,7 @@
     "websocket": "^1.0.35"
   },
   "dependencies": {
+    "@noble/post-quantum": "0.7.1",
     "@leofcoin/addresses": "^1.1.3",
     "@leofcoin/binary": "^1.1.0",
     "@leofcoin/chain": "^1.11.14",

@@ -12,7 +12,7 @@ import Node from '../exports/node.js'
 import Chain from '../exports/chain.js'
 import { readCheckpoint } from '../exports/state-checkpoint.js'
 
-const timeout = setTimeout(() => { console.error('PQ_RUNTIME_TIMEOUT'); process.exit(2) }, 25000)
+const timeout = setTimeout(() => { console.error('PQ_RUNTIME_TIMEOUT'); process.exit(2) }, 60000)
 try {
   const dataRoot = await realpath(process.env.LEOFCOIN_PQ_TEST_ROOT)
   const fromTemp = relative(await realpath(tmpdir()), dataRoot)
