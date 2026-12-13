@@ -7,7 +7,7 @@ import { MONETARY_POLICY_AUTHORITY, MAX_BLOCK_TRANSACTIONS, supportsMonetaryPoli
 import EasyWorker from './binary-worker.js'
 import { validatePqGenesis, type PqGenesis } from '@leofcoin/lib/pq-genesis'
 import { verifyDeployment, resolveContractSource, libraryHash, linkedParts } from '@leofcoin/lib/contract-linker'
-import { checkBallot, recordVote, requireApproval, validImplementation, type Upgrades } from '@leofcoin/lib/contract-linker'
+import { checkBallot, electorate, recordVote, requireApproval, validImplementation, type Upgrades } from '@leofcoin/lib/contract-linker'
 import LittlePubSub from '@vandeurenglenn/little-pubsub'
 import { DEFAULT_CONTRACT_EXECUTION_UNITS, ExecutionMeter, instrumentContractSource } from './execution-meter.js'
 import { createCryptoBridge, DeterministicCrypto } from './deterministic-crypto.js'
@@ -597,6 +597,7 @@ const _ = {
         const { payments, burned } = transaction.feePayments
         if (payments.length || burned > 0n) await _.collectFee({ from: transaction.from, payments, burned })
         if (isUpgrade(transaction)) {
+          const previousMessage = globalThis.msg, previousState = globalThis.state
           beginExecution(transaction.hash, transaction.timestamp)
           try {
             await changeImplementation(transaction.from, transaction.method, transaction.params, members)
@@ -604,7 +605,8 @@ const _ = {
           } finally {
             activeMeter = undefined
             activeCrypto = undefined
-            globalThis.msg = undefined
+            globalThis.msg = previousMessage
+            globalThis.state = previousState
           }
           continue
         }
@@ -618,6 +620,14 @@ const _ = {
           transactionHash: transaction.hash
         })
       }
+    }
+    // Discard votes when membership changes, even if a future block reinstates
+    // exactly the same validators. Never revive the old electorate's approvals.
+    if (pqGenesis && Object.keys(upgrades.ballots).length) {
+      const current = await get({ contract: addresses.validators, method: 'validators', params: [] })
+      const id = electorate(current)
+      const ballots = Object.fromEntries(Object.entries(upgrades.ballots).filter(([, ballot]) => ballot.electorate === id))
+      upgrades = { ...upgrades, ballots }
     }
     return true
   },
@@ -662,7 +672,8 @@ const _ = {
       upgrades = info?.upgrades
       libraries = info?.libraries ?? {}
       deployments = info?.deployments ?? {}
-      verifyUpgradeHistory(state, Number(message.lastBlock.index))
+      // An intra-block static call can see votes before addLoadedBlock advances the tip.
+      verifyUpgradeHistory(state, Number(message.lastBlock.index) + (readOnly ? 1 : 0))
       const historical = new Set(Object.values(upgrades.versions).flat())
       const referenced = new Set<string>()
       for (const [hash, encoded] of Object.entries(deployments)) {

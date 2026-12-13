@@ -126,6 +126,18 @@ try {
         get state() { return {...super.state, revision: this.revision} }
         value() { return this.revision }
       }` }
+    const prepared = await chain.prepareUpgrade(firstAddress, update)
+    await assert.rejects(chain.machine.previewDeployments([{
+      hash: 'unauthorized', from: recipient.selectedAccount, to: genesis.addresses.contractFactory,
+      method: 'upgradeContract', params: [firstAddress, firstAddress, prepared.next, prepared.contract, []],
+      timestamp: 1001, feePayments: { payments: [], burned: 0n }
+    }], []), /original owner/)
+    const broken = await chain.upgradeContract(identity, firstAddress, {
+      code: update.code.replace('return {...old, revision: 43}', 'throw new Error("migration failed")')
+    })
+    await assert.rejects(broken.wait, failure => String(failure.error).includes('migration failed'))
+    assert.deepEqual(chain.contractVersion(firstAddress).history, [firstAddress])
+    assert.deepEqual(await chain.staticCall(firstAddress, 'state'), before)
     await (await chain.upgradeContract(identity, firstAddress, update)).wait
     assert.deepEqual(await chain.staticCall(firstAddress, 'state'), { ...before, revision: 43 })
     await (await chain.upgradeContract(identity, dex, replacement)).wait

@@ -14,7 +14,8 @@ See [network rollout gates](pq-network-rollout.md) before planning deployment.
 
 PQ bundles use only `leofcoin:pq-genesis:v3`. Each library is stored once by
 SHA-256 of its UTF-8 bytes. The binary contract field contains ASCII
-`LFC-LIB2`, a one-byte count, ordered 32-byte digests and the remaining code.
+`LFC-LIB3`, one policy byte (0 immutable, 1 owner, 2 governance), a one-byte
+count, ordered 32-byte digests and the remaining code.
 The contract hashes therefore bind the dependencies and their order into
 the chain ID. The libraries have no callable address or state of their own.
 
@@ -75,6 +76,43 @@ including local bindings, as references are followed conservatively.
 Aliases, cycles, namespace
 imports, package resolution and runtime imports are not supported. Transpile
 TypeScript to JavaScript modules first, preserving imports.
+
+## VM upgrades on PQ
+
+Set `policy` on the project **before** computing its address. The default
+`immutable` rejects upgrades. With `owner` only the verified original deployer
+can sign an upgrade; a contract's mutable roles cannot transfer that right.
+`governance` is mandatory for all genesis contracts and optional for applications.
+The VM dispatches signed top-level factory transactions, not proxy calls.
+
+```js
+// Each validator reviews and builds the exact same replacement project.
+const proposal = await chain.prepareUpgrade(address, replacement)
+console.log(proposal.current, proposal.next)
+await (await chain.voteUpgrade(validator, proposal)).wait
+// Once enough votes have matured, any account can pay to activate that code.
+await (await chain.upgradeContract(payer, address, replacement)).wait
+console.log(chain.contractVersion(address))
+```
+
+A vote is for one address, current implementation and candidate hash. One
+vote per validator per address; a different choice replaces the old one.
+More than two thirds of the validator set at the start of the activation
+block must approve. Votes count at ages 2 through 720 blocks inclusive, only
+for the matching validator set. A one-validator test chain needs one explicit
+vote. Block approval alone is never an upgrade vote. The chain does not produce
+empty blocks: allow other transactions to advance height. Owner upgrades use
+only the activation call, signed by the deployer.
+
+The replacement retains the original constructor arguments, creator, address
+and policy. Its constructor receives saved state as the final argument.
+An optional synchronous `static migrate(oldState)` in the replacement class
+returns the new state. It runs once at activation, not on checkpoint restore.
+The constructor must reproduce the result exactly. Native upgrades must also
+preserve existing state fields and public members. Validators must still review
+behavior: a matching interface does not prove that new code is correct.
+The switch takes effect in canonical transaction order, not retroactively.
+History and votes are checkpointed; old code remains available by hash.
 
 ## Offline operator commands
 
