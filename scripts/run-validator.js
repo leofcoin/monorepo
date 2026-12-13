@@ -2,6 +2,8 @@
 import { validatorPasswordFile } from './validator-config.js'
 
 try {
+  // Keep the repository command on PQ even if an older CLI build is still present.
+  process.env.LEOFCOIN_NETWORK ||= 'leofcoin:pq'
   const file = validatorPasswordFile(process.argv.slice(2))
   if (file) process.env.LEOFCOIN_PASSWORD_FILE = file
   await import('../packages/launch-chain/exports/validator-cli.js')

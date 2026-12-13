@@ -11,7 +11,7 @@ export function assertPqWalletSelection(wallet) {
 export function assertClassicalWalletStartup(wallet) {
   if (wallet?.identity?.format === 'leofcoin:pq-wallet-profile' ||
     (typeof wallet?.selectedAccount === 'string' && wallet.selectedAccount.startsWith('lfc-pq')))
-    throw new Error('PQ browser startup is unavailable: a reviewed genesis and an isolated, chain-scoped runtime are required.')
+    throw new Error('Switch to PQ testnet: a reviewed genesis and an isolated, chain-scoped runtime are required.')
 }
 
 // account/public is Peernet's existing-identity marker. Write it last, after

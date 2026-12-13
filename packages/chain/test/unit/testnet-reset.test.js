@@ -10,6 +10,15 @@ import { parseResetOptions, resetPlan, resetTestnetData } from '../../../../scri
 
 const execute = promisify(execFile)
 const script = new URL('../../../../scripts/reset-testnet-data.js', import.meta.url)
+test('Peach reset refuses PQ credentials or a pinned PQ ledger before clearing', async t => {
+  const { source: root } = await fixture(t)
+  const chain = await open(root, 'chain')
+  try { await chain.put('pq:genesis', bytes('pinned')) } finally { await chain.close() }
+  await assert.rejects(resetTestnetData({ root, confirm: true }), /PQ genesis marker/)
+  await writeFile(join(root, 'pq-wallet.json'), '{}')
+  await assert.rejects(resetPlan({ root }), /PQ data root/)
+  assert.equal((await entries(root, 'block')).length, 1)
+})
 const bytes = value => new TextEncoder().encode(value)
 async function open(root, name) {
   const store = new Store()

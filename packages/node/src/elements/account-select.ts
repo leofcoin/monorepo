@@ -16,7 +16,7 @@ const isTestnet = (network?: Network) => /test/i.test(network?.label ?? '')
 export class AccountSelect extends LiteElement {
   @property({ type: Object, consumer: true }) accessor wallet
   @property({ type: String, provider: true }) accessor selectedAccount
-  @property({ type: String, reflect: true, attribute: 'network-key' }) accessor networkKey = 'peach'
+  @property({ type: String, reflect: true, attribute: 'network-key' }) accessor networkKey = 'pq'
   @property({ type: Boolean, reflect: true }) accessor selecting
   @property({ type: String }) accessor copied = ''
 
@@ -367,7 +367,7 @@ export class AccountSelect extends LiteElement {
                   `
                 )}
               </div>
-              <p class="hint">Switching restarts the browser node. Your wallet stays the same.</p>
+              <p class="hint">Switching restarts the browser node. PQ uses its own wallet.</p>
               <hr />
               <div class="section-label" id="accounts-label">
                 <span>Accounts</span>

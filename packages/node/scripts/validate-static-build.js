@@ -9,6 +9,8 @@ const requiredFiles = [
   'manifest.json',
   'chain/node-browser.js',
   'chain/chain.js',
+  'chain/pq.js',
+  'chain/pq-genesis.json',
   'monaco/monaco-loader.js'
 ]
 

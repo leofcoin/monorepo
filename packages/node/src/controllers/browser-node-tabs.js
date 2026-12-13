@@ -13,12 +13,12 @@ const randomId = () => crypto.randomUUID()
 
 /** One real node per browser origin + network. Never elect on heartbeat timeout:
  * only the browser's exclusive lock may hand off the single state writer. */
-export function createBrowserNodeTabs({ network, start, onFollower = () => {}, onUpdate = () => {},
+export function createBrowserNodeTabs({ network, scope = network, start, onFollower = () => {}, onUpdate = () => {},
   onError = () => {}, locks = globalThis.navigator?.locks, Channel = globalThis.BroadcastChannel,
   heartbeatMs = 2000, staleMs = 12000, requestTimeoutMs = 30000 } = {}) {
   if (!network || typeof start !== 'function' || !locks?.request || !Channel)
     throw new Error('Shared browser nodes require Web Locks and BroadcastChannel')
-  const channel = new Channel(`leofcoin:node-tabs:v1:${network}`)
+  const channel = new Channel(`leofcoin:node-tabs:v1:${scope}`)
   const tab = randomId(), abort = new AbortController(), pending = new Map(), completions = new Map(), activeRequests = new Set(), waiting = new Map()
   let runtime, role = 'follower', leader = '', sequence = 0, latest = 0, lastSeen = 0, current, stopped = false, progress
   let release, readyResolve, readyReject, publishing = false, reportedStale = false
@@ -191,7 +191,7 @@ export function createBrowserNodeTabs({ network, start, onFollower = () => {}, o
   ready.then(() => clearTimeout(startupTimer), () => clearTimeout(startupTimer))
   // All followers queue behind one lock. A paused background leader is never
   // forcibly replaced. Browser teardown releases its lock and terminates workers.
-  locks.request(`leofcoin:node-owner:v1:${network}`, { mode: 'exclusive', signal: abort.signal }, async () => {
+  locks.request(`leofcoin:node-owner:v1:${scope}`, { mode: 'exclusive', signal: abort.signal }, async () => {
     if (stopped) return
     role = 'leader'; leader = tab; failRequests('This tab is taking over the browser node')
     onUpdate(undefined, role)

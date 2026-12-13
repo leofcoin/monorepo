@@ -47,7 +47,7 @@ export class WalletPasskeys {
     return ''
   }
   #store() {
-    const store = this.store ?? globalThis.walletStore
+    const store = this.store ?? (globalThis.pqWalletStore ?? globalThis.walletStore)
     if (!store) fail('Load your wallet before configuring passkeys.')
     return store
   }

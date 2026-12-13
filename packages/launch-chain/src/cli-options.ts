@@ -62,6 +62,7 @@ export const parseCliOptions = (args: string[]): CliOptions => {
   options.command = command ?? 'help'
   if (options.experimentalPqNetwork && args.includes('--no-stars'))
     throw new Error('--experimental-pq-network conflicts with --no-stars')
+  if (stars.length && args.includes('--no-stars')) throw new Error('--star conflicts with --no-stars')
   if (stars.length > 0) options.stars = stars
   return options
 }

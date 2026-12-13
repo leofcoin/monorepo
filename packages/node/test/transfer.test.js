@@ -16,7 +16,7 @@ const options = () => ({
     createTransaction: async (tx) => ({ ...tx, timestamp: Date.now(), nonce: 1 }),
     balanceOf: async () => 10n ** 20n
   },
-  peernet: { connections: { a: { connected: true } } },
+  peernet: { ledgerNetwork: 'leofcoin:peach', connections: { a: { connected: true } } },
   identity: {
     signer: async (address) => {
       assert.equal(address, account)

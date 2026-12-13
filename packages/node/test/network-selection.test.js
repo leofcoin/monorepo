@@ -17,11 +17,12 @@ const memoryStorage = (initial = {}) => {
   }
 }
 
-test('supports both networks and keeps Peach as the default', () => {
-  assert.equal(getSelectedNetwork(memoryStorage()).key, 'peach')
+test('defaults to the pinned PQ chain and preserves explicit classical networks', () => {
+  assert.equal(getSelectedNetwork(memoryStorage()).key, 'pq')
+  assert.match(getNetwork('pq').chainId, /^lfc:[0-9a-f]{64}$/)
   assert.equal(getNetwork('mainnet').network, 'leofcoin:mainnet')
   assert.equal(getNetwork('peach').network, 'leofcoin:peach')
-  assert.equal(getNetwork('invalid').key, 'peach')
+  assert.equal(getNetwork('invalid').key, 'pq')
 })
 
 test('persists only supported network selections', () => {

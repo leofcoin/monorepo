@@ -1,8 +1,18 @@
+import { PQ_CHAIN_ID } from '@leofcoin/launch-chain/pq-defaults'
+
 export const NETWORK_STORAGE_KEY = 'leofcoin:selected-network:v1'
 export const EXPLORER_SOURCE_STORAGE_KEY = 'leofcoin:explorer-source:v1'
 export const EXPLORER_SOURCE_PREFERENCES = Object.freeze(['local-first', 'browser'])
 
 export const SUPPORTED_NETWORKS = Object.freeze({
+  pq: Object.freeze({
+    key: 'pq',
+    network: 'leofcoin:pq',
+    networkVersion: 'pq',
+    label: 'PQ testnet',
+    chainId: PQ_CHAIN_ID,
+    storageRoot: '.leofcoin/pq'
+  }),
   mainnet: Object.freeze({
     key: 'mainnet',
     network: 'leofcoin:mainnet',
@@ -21,15 +31,15 @@ export const SUPPORTED_NETWORKS = Object.freeze({
 })
 
 export function getNetwork(key) {
-  return SUPPORTED_NETWORKS[key] || SUPPORTED_NETWORKS.peach
+  return Object.hasOwn(SUPPORTED_NETWORKS, key) ? SUPPORTED_NETWORKS[key] : SUPPORTED_NETWORKS.pq
 }
 
 export function getSelectedNetwork(storage = globalThis.localStorage) {
-  return getNetwork(storage?.getItem(NETWORK_STORAGE_KEY) || 'peach')
+  return getNetwork(storage?.getItem(NETWORK_STORAGE_KEY) || 'pq')
 }
 
 export function setSelectedNetwork(key, storage = globalThis.localStorage) {
-  const network = SUPPORTED_NETWORKS[key]
+  const network = Object.hasOwn(SUPPORTED_NETWORKS, key) && SUPPORTED_NETWORKS[key]
   if (!network) throw new Error(`Unsupported network: ${key}`)
   storage.setItem(NETWORK_STORAGE_KEY, key)
   return network
@@ -47,7 +57,7 @@ export function setExplorerSourcePreference(preference, storage = globalThis.loc
 }
 
 export function installNetworkStoreScope(key, global = globalThis) {
-  const network = SUPPORTED_NETWORKS[key]
+  const network = Object.hasOwn(SUPPORTED_NETWORKS, key) && SUPPORTED_NETWORKS[key]
   if (!network) throw new Error(`Unsupported network: ${key}`)
   const Peernet = global.Peernet
   if (typeof Peernet !== 'function') throw new Error('Peernet is not available for network store isolation')

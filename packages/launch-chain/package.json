@@ -1,8 +1,9 @@
 {
   "name": "@leofcoin/launch-chain",
-  "version": "0.5.6",
+  "version": "0.6.0",
   "description": "",
   "exports": {
+    "./pq-defaults": "./pq-defaults.js",
     ".": {
       "import": "./exports/index.js",
       "types": "./exports/index.d.ts"
@@ -21,7 +22,9 @@
     "leofcoin-validator": "./exports/validator-cli.js"
   },
   "files": [
-    "exports"
+    "exports",
+    "pq-defaults.js",
+    "pq-genesis.json"
   ],
   "type": "module",
   "scripts": {
@@ -43,10 +46,10 @@
   "homepage": "https://github.com/leofcoin/monorepo/tree/main/packages/launch-chain#readme",
   "dependencies": {
     "@leofcoin/addresses": "^1.1.3",
-    "@leofcoin/chain": "^1.11.13",
+    "@leofcoin/chain": "^1.11.14",
     "@leofcoin/endpoint-clients": "^0.4.0",
     "@leofcoin/endpoints": "^0.5.0",
-    "@leofcoin/lib": "^1.4.7",
+    "@leofcoin/lib": "^1.4.8",
     "@leofcoin/networks": "^1.1.30",
     "@noble/hashes": "2.4.0",
     "@noble/post-quantum": "0.7.1",

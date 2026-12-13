@@ -7,6 +7,7 @@ import type { PqIdentityProvider } from '@leofcoin/lib/pq'
 
 export interface PqOperatorWallet extends PqIdentityProvider {
   readonly paymentAddress: string
+  nodeIdentity(chainId: string): PqIdentityProvider
   deriveRoutingStorageKey(): Uint8Array
   destroy(): void
 }
@@ -107,6 +108,15 @@ export async function initializePqWallet(options: { root?: string; password?: st
     return { account: wallet.selectedAccount, paymentAddress: wallet.paymentAddress,
       profileFile, passwordFile: options.password === undefined ? passwordFile : undefined }
   } finally { wallet.destroy() }
+}
+
+// Only bootstrap a brand-new observer. Missing or damaged files in a used
+// directory are a recovery problem, never a reason to mint a new identity.
+export async function provisionPqObserver(options: { root?: string; password?: string }) {
+  requirePrivateFilesystem()
+  const root = pqDataDirectory(options.root)
+  await privateDirectory(root)
+  if ((await readdir(root)).length === 0) await initializePqWallet(options)
 }
 
 export async function loadPqWallet(options: { root?: string; password?: string }): Promise<PqOperatorWallet> {

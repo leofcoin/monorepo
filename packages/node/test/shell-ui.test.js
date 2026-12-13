@@ -146,12 +146,13 @@ test('browser login unlocks a workspace v8 PQ profile without forwarding its pas
   }
   const { evaluate, waitFor, errors } = await createShellFixture(t)
   await evaluate(`
+    localStorage.setItem('leofcoin:selected-network:v1', 'pq')
     globalThis.pqLoginData = new Map(Object.entries({
       identity: JSON.stringify(${JSON.stringify(profile)}),
       accounts: JSON.stringify([['PQ account', ${JSON.stringify(profile.address)}, ${JSON.stringify(profile.address)}]]),
       selectedAccount: ${JSON.stringify(profile.address)}, selectedAccountIndex: '0'
     }));
-    globalThis.walletStore = { has: async key => pqLoginData.has(key),
+    globalThis.pqWalletStore = { has: async key => pqLoginData.has(key),
       get: async key => new TextEncoder().encode(pqLoginData.get(key)),
       put: async (key, value) => pqLoginData.set(key, value), delete: async key => pqLoginData.delete(key) };
     globalThis.pqLogin = document.createElement('login-screen'); document.body.append(pqLogin);
@@ -455,7 +456,49 @@ test('chat has compact safe messages, conversation drafts, accessible settings a
   assert.deepEqual(errors, [])
 })
 
-async function createShellFixture(t) {
+test('default browser wallet starts the pinned PQ ledger and registers its SPQ routing ID', {
+  skip: !runShellUiTests, timeout: 60000
+}, async t => {
+  const { default: Server } = await import('@netpeer/swarm/server')
+  const { PQ_CHAIN_ID } = await import('@leofcoin/launch-chain/pq-defaults')
+  const star = new Server(0)
+  t.after(() => star.close())
+  await star.ready
+  const { evaluate, waitFor, errors } = await createShellFixture(t, star.address().port)
+  await evaluate(`
+    globalThis.app = document.querySelector('app-shell')
+    globalThis.login = app.shadowRoot.querySelector('login-screen')
+    await login.rendered
+    login.shadowRoot.querySelector('.wallet-password').value = 'disposable-browser-profile'
+    login.shadowRoot.querySelector('[data-route-action="create"]').click()
+    true
+  `)
+  try {
+    await waitFor('app.nodeStartError || login.loginError || (globalThis.chain?.loaded && globalThis.client)', 1200)
+  } catch (error) {
+    const status = await evaluate(`({
+      shown: login.shown, busy: login.busy, wallet: !!app.wallet, started: app.nodeStarted,
+      hasSession: !!globalThis.browserNodeSession, role: app.browserNodeRole, hasPeer: !!globalThis.peernet,
+      hasChain: !!globalThis.chain, hasClient: !!globalThis.client, loaded: globalThis.chain?.loaded
+    })`)
+    assert.fail(error.message + ': ' + JSON.stringify({ status, errors, registrations: star.peers.size }))
+  }
+  assert.equal(await evaluate('app.nodeStartError || login.loginError'), '')
+  assert.equal(await evaluate('(await chain.getChainIdentity()).chainId'), PQ_CHAIN_ID)
+  assert.equal(await evaluate('peernet.ledgerNetwork'), 'leofcoin:pq')
+  assert.equal(await evaluate('peernet.pqSessionEnabled'), true)
+  assert.equal(await evaluate("await pqWalletStore.has('identity') && pqWalletStore !== walletStore"), true)
+  assert.equal(await evaluate('app.wallet.selectedAccount === peernet.selectedAccount'), true)
+  const id = await evaluate('peernet.id')
+  assert.match(id, /^pq-peer1:[0-9a-f]{128}$/)
+  for (let i = 0; i < 100 && !star.peers.has(id); i++) await new Promise(resolve => setTimeout(resolve, 50))
+  assert.ok(star.peers.has(id))
+  const balance = "app.shadowRoot.querySelector('account-select')?.shadowRoot?.querySelector('address-amount')?.amount"
+  await waitFor(`Number(${balance}) === 0`)
+  assert.deepEqual(errors, [])
+})
+
+async function createShellFixture(t, pqPort) {
   const root = resolve(fileURLToPath(new URL('../www/', import.meta.url)))
   const fixture = new URL('./shell-ui-fixture.html', import.meta.url)
   const server = createServer(async (request, response) => {
@@ -466,7 +509,21 @@ async function createShellFixture(t) {
         response.writeHead(403).end()
         return
       }
-      const content = await readFile(pathname === '/' ? fixture : path)
+      let content = await readFile(pathname === '/' ? fixture : path)
+      if (pqPort && pathname === '/') {
+        // Use the real app in a clean browser profile. Redirect discovery only
+        // in this test document; never contact the public Star from CI.
+        content = `<!doctype html><body><app-shell></app-shell><script>
+          const NativeSocket = WebSocket
+          window.WebSocket = class extends NativeSocket {
+            constructor(url, ...args) {
+              const target = new URL(url)
+              if (target.hostname !== 'star.leofcoin.org') throw new Error('Unexpected discovery host')
+              super('ws://127.0.0.1:${pqPort}' + target.pathname + target.search, ...args)
+            }
+          }
+        </script><script type="module" src="/shell.js"></script></body>`
+      }
       response.setHeader('Content-Type', pathname === '/' ? 'text/html' : {
         '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json'
       }[extname(path)] || 'application/octet-stream')
@@ -525,7 +582,12 @@ async function createShellFixture(t) {
       if (message.error) request.reject(new Error(`${request.method}: ${message.error.message} ${message.error.data || ''}`))
       else request.accept(message.result)
     }
-    if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails.text)
+    if (message.method === 'Runtime.exceptionThrown') {
+      const details = message.params.exceptionDetails
+      const frame = details.stackTrace?.callFrames?.[0]
+      errors.push([details.text, details.exception?.className, frame?.functionName,
+        frame?.url?.split('?')[0], frame?.lineNumber].filter(Boolean).join(' '))
+    }
   })
   const call = (method, params = {}) => new Promise((accept, reject) => {
     const id = ++nextId
@@ -537,8 +599,8 @@ async function createShellFixture(t) {
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text)
     return result.result.value
   }
-  const waitFor = async expression => {
-    for (let i = 0; i < 100; i++) {
+  const waitFor = async (expression, attempts = 100) => {
+    for (let i = 0; i < attempts; i++) {
       if (await evaluate(`Boolean(${expression})`)) return
       await new Promise(accept => setTimeout(accept, 30))
     }
@@ -574,7 +636,11 @@ async function createShellFixture(t) {
   await call('Runtime.enable')
   await resize(1280)
   await call('Page.navigate', { url: `${fixtureOrigin}/` })
-  await waitFor(`globalThis.fixtureReady && shell.shadowRoot.querySelector('wallet-view')?.shadowRoot?.querySelector('wallet-send')?.shadowRoot`)
+  if (pqPort) await waitFor(`(() => {
+    const screen = document.querySelector('app-shell')?.shadowRoot?.querySelector('login-screen')
+    return screen?.shown && screen.hasWallet === false && !!screen.headline && screen.shadowRoot?.querySelector('[data-route-action="create"]')
+  })()`, 300)
+  else await waitFor(`globalThis.fixtureReady && shell.shadowRoot.querySelector('wallet-view')?.shadowRoot?.querySelector('wallet-send')?.shadowRoot`)
   const newTab = async () => {
     const { targetId } = await call('Target.createTarget', { url: 'about:blank' })
     const list = await (await fetch(`${endpoint.replace('ws:', 'http:').split('/devtools/')[0]}/json/list`)).json()

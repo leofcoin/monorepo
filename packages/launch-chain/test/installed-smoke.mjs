@@ -10,6 +10,7 @@ assert.equal(Swarm.discoveryProtocolVersion,3,'packed launcher must use app-ID S
 
 const root = join(process.cwd(), 'isolated-peach')
 const node = await startNode({
+  network: 'leofcoin:peach',
   root: relative(homedir(), root),
   password: 'isolated-package-test-only',
   stars: [],

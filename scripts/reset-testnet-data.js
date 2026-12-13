@@ -17,7 +17,7 @@ NO BACKUP is made. Old balances and history are lost; the bundled genesis is
 used at next startup. Account, encrypted wallet and credentials are preserved.
 No password is requested, no identity/genesis generated, no node started.
 
-Default root: LEOFCOIN_DATA_ROOT or ~/.leofcoin/peach (same as the validator).
+Peach only. Default root: LEOFCOIN_DATA_ROOT or ~/.leofcoin/peach. Not for PQ.
 Relative paths are home-relative, not cwd-relative.
 `
 
@@ -51,6 +51,8 @@ export async function resetPlan({ root } = {}) {
   if ([await realpath(homedir()), sep].includes(source)) throw new Error('Refusing a broad filesystem root')
   const stores = []
   for (const entry of await readdir(source, { withFileTypes: true })) {
+    if (['pq-wallet.json', '.pq-wallet-password', 'pq-routing.key'].includes(entry.name))
+      throw new Error('Peach reset refused: PQ data root')
     if (entry.isSymbolicLink()) throw new Error(`Symlinks are not supported in the data root: ${entry.name}`)
     if (!entry.isDirectory()) continue
     const directory = join(source, entry.name)
@@ -110,6 +112,8 @@ export async function resetTestnetData(options = {}) {
     // Native locks are held until every clear and identity check completes.
     // Never reset a live node by deleting its LevelDB files from underneath it.
     for (const name of plan.stores) stores.set(name, await openStore(plan.root, name))
+    if (await stores.get('chain')?.get('pq:genesis') !== undefined)
+      throw new Error('Peach reset refused: PQ genesis marker')
     const account = await selectedAccount(stores)
     const originalAccount = await entries(stores.get('account'))
     const originalWallet = await entries(stores.get('wallet'), key => !beaconKey(key))
@@ -144,7 +148,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       const result = await resetTestnetData(options)
       console.log(JSON.stringify(result, null, 2))
       if (result.mode === 'preview') console.log('\nNothing changed. To delete old chain data, add --confirm-testnet-reset. NO BACKUP.')
-      else console.log('\nReset complete. Restart with your usual validator command and the same root/password.\nValidator balances/eligibility now come from the bundled genesis, not the deleted ledger.')
+      else console.log('\nReset complete. Restart with --network leofcoin:peach and the same root/password.\nValidator balances/eligibility now come from the bundled genesis, not the deleted ledger.')
     }
   } catch (error) {
     console.error(`validator:reset: ${error.message}`)
