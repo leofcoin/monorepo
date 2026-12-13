@@ -11,6 +11,9 @@ import { formatBytes } from '@leofcoin/utils'
 import Contract from './contract.js'
 import Machine from './machine.js'
 import { createChainIdentity } from '@leofcoin/lib/chain-identity'
+import { linkedParts, compileContract, prepareLibraries, type ContractProject } from '@leofcoin/lib/contract-linker'
+import { signTransaction, validateTransactionResourceLimits } from '@leofcoin/lib'
+import type { PqIdentity } from '@leofcoin/lib/pq'
 import { readCheckpoint, recoveryHistory, restoreAccountNonces } from './helpers/state-checkpoint.js'
 import Jobber from './jobs/jobber.js'
 import type { BlockHash, BlockInMemory, ChainConfig, ChainPeer, ChainTip, PeerProtocols } from './types.js'
@@ -174,6 +177,54 @@ export default abstract class State extends Contract {
 
   protected override deploymentLibraries() {
     return { ...super.deploymentLibraries(), ...this.#machine.states.info.libraries }
+  }
+
+  #original(address: string) {
+    if (!this.genesis) throw new Error('VM upgrades require PQ')
+    const { info, states } = this.machine.states
+    if (!Object.hasOwn(states, address)) throw new Error('Unknown contract')
+    const key = Object.entries(this.genesis.addresses).find(([, hash]) => hash === address)?.[0]
+    const encoded = key ? this.genesis.bytecodes[key] : info.deployments?.[address]
+    if (!encoded) throw new Error('Missing original deployment')
+    return new ContractMessage(encoded).decoded
+  }
+
+  contractVersion(address: string) {
+    const { creator, contract } = this.#original(address)
+    const { info } = this.machine.states
+    const history = [address, ...(info.upgrades?.versions[address] ?? [])]
+    return { policy: linkedParts(contract).policy, creator, history, implementation: history.at(-1)!,
+      ballot: structuredClone(info.upgrades?.ballots[address]) }
+  }
+
+  async prepareUpgrade(address: string, project: ContractProject) {
+    const { policy, implementation } = this.contractVersion(address)
+    if (policy === 'immutable' || project.policy && project.policy !== policy)
+      throw new Error('Contract upgrade policy cannot be changed')
+    const original = this.#original(address)
+    const { contract, libraries } = compileContract(this.genesis, { ...project, policy })
+    const next = await new ContractMessage({ ...original, contract }).hash()
+    return { address, current: implementation, next, contract, libraries }
+  }
+
+  async voteUpgrade(signer: PqIdentity, proposal: { address: string; current: string; next: string }) {
+    const { address, current, next } = proposal
+    if (this.contractVersion(address).policy !== 'governance') throw new Error('Contract has no validator governance')
+    return this.#submitUpgrade(signer, 'voteUpgrade', [address, current, next])
+  }
+
+  async upgradeContract(signer: PqIdentity, address: string, project: ContractProject) {
+    const { current, next, contract, libraries } = await this.prepareUpgrade(address, project)
+    return this.#submitUpgrade(signer, 'upgradeContract', [address, current, next, contract,
+      prepareLibraries(contract, this.deploymentLibraries(), libraries)])
+  }
+
+  async #submitUpgrade(signer: PqIdentity, method: string, params: unknown[]) {
+    const signed = await signTransaction(await this.createTransaction({
+      from: signer.selectedAccount, to: this.chainAddresses.contractFactory, method, params
+    }), signer)
+    await validateTransactionResourceLimits(signed)
+    return this.sendTransaction(signed)
   }
 
   constructor(config?: ChainConfig) {

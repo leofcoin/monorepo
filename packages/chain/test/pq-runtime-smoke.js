@@ -6,7 +6,8 @@ import { realpath } from 'node:fs/promises'
 import { PqIdentity, PQ_NETWORK } from '@leofcoin/lib/pq'
 import { createPqGenesis } from '@leofcoin/lib/pq-genesis'
 import { signTransaction } from '@leofcoin/lib'
-import { BlockMessage } from '@leofcoin/messages'
+import { linkedParts } from '@leofcoin/lib/contract-linker'
+import { BlockMessage, ContractMessage } from '@leofcoin/messages'
 import Node from '../exports/node.js'
 import Chain from '../exports/chain.js'
 import { readCheckpoint } from '../exports/state-checkpoint.js'
@@ -71,10 +72,11 @@ try {
     assert.equal(await chain.staticCall(genesis.addresses.dexFactory, 'creator'), identity.selectedAccount)
   }
   const project = {
+    policy: 'owner',
     code: "import {Meta} from '@leofcoin/standards'; import {answer} from './helper.js'; export default class Example extends Meta { value(){return answer()} }",
     modules: { 'helper.js': 'const base=40; export function answer(){return base+2} export function unused(){return 99}' }
   }
-  const other = { ...project, code: project.code.replace('Example', 'Second') }
+  const other = { ...project, policy: 'immutable', code: project.code.replace('Example', 'Second') }
   const firstAddress = await chain.createContractAddress(identity.selectedAccount, project)
   const secondAddress = await chain.createContractAddress(identity.selectedAccount, other)
   if (process.argv.includes('create')) {
@@ -102,10 +104,39 @@ try {
     const second = await chain.deployContract(identity, other)
     assert.equal(second.message.decoded.params[3].length, 0)
     await second.wait
+    assert.equal(await chain.staticCall(firstAddress, 'value'), 42)
+    await assert.rejects(chain.prepareUpgrade(secondAddress, project), /policy/)
+    const dex = genesis.addresses.dexFactory
+    const { body } = linkedParts(new ContractMessage(genesis.bytecodes.dexFactory).decoded.contract)
+    const replacement = { code: "import { Meta, canonicalPair } from '@leofcoin/standards'; " +
+      body.replace('extends Meta{', 'extends Meta{revision(){return 2}') }
+    const proposal = await chain.prepareUpgrade(dex, replacement)
+    assert.equal(proposal.current, dex)
+    assert.notEqual(proposal.next, dex)
+    const deniedNative = await chain.upgradeContract(identity, dex, replacement)
+    await assert.rejects(deniedNative.wait, failure => String(failure.error).includes('validator approval'))
+    await (await chain.voteUpgrade(identity, proposal)).wait
+    const early = await chain.upgradeContract(identity, dex, replacement)
+    await assert.rejects(early.wait, failure => String(failure.error).includes('activation delay'))
+    const before = await chain.staticCall(firstAddress, 'state')
+    const update = { code: `import {Meta} from '@leofcoin/standards'
+      export default class Example extends Meta {
+        static migrate(old) { return {...old, revision: 43} }
+        constructor(saved) { super(saved); this.revision = saved.revision }
+        get state() { return {...super.state, revision: this.revision} }
+        value() { return this.revision }
+      }` }
+    await (await chain.upgradeContract(identity, firstAddress, update)).wait
+    assert.deepEqual(await chain.staticCall(firstAddress, 'state'), { ...before, revision: 43 })
+    await (await chain.upgradeContract(identity, dex, replacement)).wait
+    assert.equal(chain.contractVersion(dex).implementation, proposal.next)
   }
-  assert.equal(Number((await chain.lastBlock).index), 3)
+  assert.equal(Number((await chain.lastBlock).index), 6)
+  assert.equal(chain.contractVersion(firstAddress).history.length, 2)
+  assert.equal(chain.contractVersion(genesis.addresses.dexFactory).policy, 'governance')
+  assert.equal(await chain.staticCall(genesis.addresses.dexFactory, 'revision'), 2)
   assert.deepEqual(await chain.staticCall(genesis.addresses.contractFactory, 'contracts'), [firstAddress, secondAddress])
-  assert.equal(await chain.staticCall(firstAddress, 'value'), 42)
+  assert.equal(await chain.staticCall(firstAddress, 'value'), 43)
   assert.equal(await chain.staticCall(secondAddress, 'value'), 42)
   const published = Object.entries(chain.machine.states.info.libraries)
   assert.equal(published.length, 2)
@@ -121,7 +152,7 @@ try {
   if (process.argv.includes('restore')) {
     // The following replay must rebuild the records from signed transactions.
     for (const [hash] of published) await globalThis.chainStore.delete('pq:library:' + hash)
-    for (const address of [firstAddress, secondAddress]) await globalThis.contractStore.delete(address)
+    for (const address of Object.keys(chain.machine.states.info.deployments)) await globalThis.contractStore.delete(address)
   }
   assert.equal(await chain.staticCall(genesis.addresses.nativeToken, 'balanceOf', [recipient.selectedAccount]), 100n)
   // Repeated nodes/chains must fail without replacing globals or opening a second root.

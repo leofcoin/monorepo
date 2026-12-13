@@ -214,7 +214,10 @@ export default class Machine {
     const libraries: Record<string, string> = {}
     const builtins = new Set(Object.values(genesis.addresses))
     const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
-    for (const address of Object.keys(snapshot.states)) {
+    const versions = snapshot.info.upgrades?.versions
+    if (!versions || !snapshot.info.upgrades?.ballots) throw new Error('Missing PQ upgrade checkpoint')
+    const hashes = new Set([...Object.keys(snapshot.states), ...Object.values(versions).flat()])
+    for (const address of hashes) {
       if (builtins.has(address)) continue
       const bytes = await globalThis.contractStore.get(address)
       const message = new ContractMessage(bytes)

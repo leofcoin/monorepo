@@ -14,6 +14,7 @@ export type CheckpointSnapshot = {
   info: Record<(typeof counters)[number], bigint> & {
     libraries?: Record<string, string>
     deployments?: Record<string, string>
+    upgrades?: import('@leofcoin/lib/contract-linker').Upgrades
   }
   lastBlock: { index: number | bigint; hash: string }
 }

@@ -452,7 +452,8 @@ export default class Chain extends VersionControl {
   }
 
   #isDeployment(tx: TransactionMessage) {
-    return tx.decoded.to === this.chainAddresses.contractFactory && tx.decoded.method === 'registerContract'
+    return tx.decoded.to === this.chainAddresses.contractFactory && (tx.decoded.method === 'registerContract' ||
+      Boolean(this.genesis && ['voteUpgrade', 'upgradeContract'].includes(tx.decoded.method)))
   }
 
   async #previewDeployments(transactions: TransactionMessage[], fees: Array<{ transactionHash: string; fee: bigint }>,
@@ -722,7 +723,7 @@ export default class Chain extends VersionControl {
     await globalThis.peernet.addRequestHandler('transactionPool', this.#transactionPoolHandler.bind(this))
     await globalThis.peernet.addRequestHandler('stateInfo', async () => {
       const lastblock = (await this.lastBlock) || { index: -1, hash: '0x0', previousHash: '0x0' }
-      const { libraries, deployments, ...values } = this.machine.states.info
+      const { libraries, deployments, upgrades, ...values } = this.machine.states.info
       return new (globalThis.peernet.protos as PeerProtocols)['peernet-response']({
         response: new StateMessage({ lastblock, values }).encoded
       })

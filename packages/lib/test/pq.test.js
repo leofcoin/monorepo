@@ -7,6 +7,7 @@ import { sha512 } from '@noble/hashes/sha2.js'
 import { PqIdentity, PQ_NETWORK, pqAddress, pqPublicKey, verifyPqDigest,
   encodePqPaymentAddress, decodePqPaymentAddress } from '../exports/pq.js'
 import { createPqGenesis, validatePqGenesis } from '../exports/pq-genesis.js'
+import { recordVote, requireApproval, UPGRADE_DELAY, VOTE_LIFETIME } from '../exports/contract-linker.js'
 import { compileContract, prepareLibraries, verifyDeployment, resolveContractSource, linkedParts } from '../exports/contract-linker.js'
 import bytecodes from '../src/bytecodes.json' with { type: 'json' }
 import dexSource from '../src/dex-factory-source.json' with { type: 'json' }
@@ -108,6 +109,26 @@ test('PQ and classical policies do not downgrade; legacy Schnorr verification is
   } finally { pq.destroy() }
 })
 
+test('upgrade governance counts distinct, mature votes for one implementation and validator set', () => {
+  const members = ['a', 'b', 'c', 'd'], hash = 'A'.repeat(60), other = 'B'.repeat(60)
+  let ballot
+  const vote = (voter, implementation = hash) => {
+    ballot = recordVote(ballot, members, { voter, implementation, height: 5 })
+  }
+  const height = 5 + UPGRADE_DELAY
+  assert.throws(() => vote('outsider'), /validator/)
+  vote('a')
+  assert.throws(() => vote('a'), /Duplicate/)
+  vote('b')
+  vote('c', other)
+  assert.throws(() => requireApproval(ballot, members, hash, height), /quorum/)
+  vote('c')
+  assert.throws(() => requireApproval(ballot, members, hash, height - 1), /delay/)
+  assert.throws(() => requireApproval(ballot, members.slice(0, 3), hash, height), /approval/)
+  assert.throws(() => requireApproval(ballot, members, hash, 6 + VOTE_LIFETIME), /quorum/)
+  requireApproval(ballot, [...members].reverse(), hash, height)
+})
+
 test('PQ libraries isolate reviewed declarations, preserve original implementations and reject obsolete formats', async t => {
   const identity = new PqIdentity(randomBytes(64))
   t.after(() => identity.destroy())
@@ -128,6 +149,7 @@ test('PQ libraries isolate reviewed declarations, preserve original implementati
     const { contract } = new ContractMessage(encoded).decoded
     const original = name === 'dexFactory' ? utf8.encode(dexSource) : new ContractMessage(bytecodes[name]).decoded.contract
     const { hashes, body } = linkedParts(contract)
+    assert.equal(linkedParts(contract).policy, 'governance')
     for (const hash of hashes) referenced.add(hash)
     assert.match(body, /^class \w+/)
     assert.doesNotMatch(body, /class Meta\b|const canonicalPair=|const MONETARY_POLICY_AUTHORITY=/)

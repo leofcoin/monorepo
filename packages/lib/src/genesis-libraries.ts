@@ -5,7 +5,9 @@ import type { GenesisSources } from './genesis-contracts.js'
 
 const utf8 = new TextEncoder()
 const decode = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
-const header = utf8.encode('LFC-LIB2')
+const header = utf8.encode('LFC-LIB3')
+const policies = ['immutable', 'owner', 'governance'] as const
+export type UpgradePolicy = typeof policies[number]
 const digestSize = 32
 export type GenesisLibraries = Readonly<Record<string, string>>
 
@@ -41,7 +43,7 @@ export function linkGenesisSources(sources: GenesisSources) {
       if (node.type === 'ClassDeclaration' && node.id?.name === 'Token') code = splitToken(code, dependencies)
       dependencies.push(code)
     }
-    return encodeLinkedSource(source.slice(contract.start), dependencies, libraries)
+    return encodeLinkedSource(source.slice(contract.start), dependencies, libraries, 'governance')
   }
   const linked: GenesisSources = {
     nativeToken: link(sources.nativeToken), validators: link(sources.validators),
@@ -53,13 +55,16 @@ export function linkGenesisSources(sources: GenesisSources) {
 
 export const libraryHash = (code: string) => bytesToHex(sha256(utf8.encode(code)))
 
-export function encodeLinkedSource(source: string, dependencies: string[], libraries: Record<string, string>) {
+export function encodeLinkedSource(source: string, dependencies: string[], libraries: Record<string, string>, policy: UpgradePolicy) {
+  const mode = policies.indexOf(policy)
+  if (mode < 0) throw new Error('Invalid contract upgrade policy')
   if (!source || dependencies.length > 32) throw new Error('Invalid linked contract size or dependency count')
   const body = utf8.encode(source)
-  const result = new Uint8Array(header.length + 1 + dependencies.length * digestSize + body.length)
+  const result = new Uint8Array(header.length + 2 + dependencies.length * digestSize + body.length)
   result.set(header)
-  result[header.length] = dependencies.length
-  let offset = header.length + 1
+  result[header.length] = mode
+  result[header.length + 1] = dependencies.length
+  let offset = header.length + 2
   for (const dependency of dependencies) {
     const digest = sha256(utf8.encode(dependency))
     libraries[bytesToHex(digest)] = dependency
@@ -71,9 +76,10 @@ export function encodeLinkedSource(source: string, dependencies: string[], libra
 }
 
 export function linkedParts(bytes: Uint8Array) {
-  const count = bytes[header.length]
-  let offset = header.length + 1
-  if (!header.every((byte, i) => bytes[i] === byte) || count > 32 || bytes.length <= offset + count * digestSize)
+  const policy = policies[bytes[header.length]]
+  const count = bytes[header.length + 1]
+  let offset = header.length + 2
+  if (!policy || !header.every((byte, i) => bytes[i] === byte) || count > 32 || bytes.length <= offset + count * digestSize)
     throw new Error('Invalid contract library header')
   const hashes: string[] = []
   for (let i = 0; i < count; i++) {
@@ -81,7 +87,7 @@ export function linkedParts(bytes: Uint8Array) {
     offset += digestSize
   }
   if (new Set(hashes).size !== count) throw new Error('Duplicate contract library')
-  return { hashes, body: decode.decode(bytes.subarray(offset)) }
+  return { policy, hashes, body: decode.decode(bytes.subarray(offset)) }
 }
 
 export function resolveContractSource(bytes: Uint8Array, libraries: GenesisLibraries): string {

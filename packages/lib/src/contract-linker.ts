@@ -5,7 +5,10 @@ import type { PqGenesis } from './pq-genesis.js'
 
 const utf8 = new TextEncoder()
 const decode = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
-export type ContractProject = { code: string; modules?: Record<string, string> }
+import type { UpgradePolicy } from './genesis-libraries.js'
+export type { UpgradePolicy }
+export * from './contract-governance.js'
+export type ContractProject = { code: string; modules?: Record<string, string>; policy?: UpgradePolicy }
 export type LibraryTable = Readonly<Record<string, string>>
 export { libraryHash, linkedParts, resolveContractSource }
 
@@ -150,7 +153,7 @@ export function compileContract(genesis: PqGenesis, input: ContractProject | str
   const body = visit('', project.code)
   const libraries: Record<string, string> = {}
   const required = requiredUnits(body, [...dependencies.values()])
-  const contract = encodeLinkedSource(body, required.map(unit => unit.code), libraries)
+  const contract = encodeLinkedSource(body, required.map(unit => unit.code), libraries, project.policy ?? 'immutable')
   parse(resolveContractSource(contract, libraries), options)
   return { contract, libraries }
 }
