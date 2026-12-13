@@ -12,8 +12,21 @@ belong to a different chain. Stop the old process and use a clean, private
 directory with the original validator profile and password only for this new
 test chain. Never clear a signing journal for a chain you will reuse. Do not regenerate it or import a Peach ledger.
 
+In a dedicated server project, use the same root overrides as the SPQ CI
+candidate. A dependency's npm overrides are not inherited. Keep the reviewed
+lockfile and use `npm ci` on subsequent deployments. Do not start a package
+that still resolves the obsolete Showdown-based endpoints release.
+
 ```sh
+npm init -y
+npm pkg set 'overrides.tar=^8.0.2' 'overrides.ws=^8.23.0'
 npm install @leofcoin/launch-chain
+npm audit --omit=dev
+```
+
+After checking the resolved versions and audit report:
+
+```sh
 npx leofcoin node
 # Or under PM2, instead of the foreground process:
 pm2 start node_modules/.bin/leofcoin --name leofcoin-pq -- node

@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "engines": { "node": ">=24.15.0" },
+  "overrides": {
+    "tar": "^8.0.2",
+    "ws": "^8.23.0"
+  },
   "scripts": {
     "pq:wallet:init": "leofcoin pq-wallet-init",
     "pq:node": "leofcoin node --network leofcoin:pq --experimental-pq-network --no-endpoints --no-shell",

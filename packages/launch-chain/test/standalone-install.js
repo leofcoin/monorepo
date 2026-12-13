@@ -17,7 +17,7 @@ const run = (command, args, cwd, timeout = 180_000) => execFileSync(command, arg
 try {
   const dependencies = {}
   const artifacts = new Set()
-  for (const name of ['crypto', 'storage', 'addresses', 'lib', 'workers', 'chain', 'launch-chain']) {
+  for (const name of ['crypto', 'storage', 'addresses', 'lib', 'workers', 'chain', 'endpoints', 'launch-chain']) {
     const directory = join(packages, name)
     const entry = name === 'crypto' ? 'crypto.js' : 'exports/'
     assert.ok(existsSync(join(directory, entry)), `missing ${name} entry before test:package`)
@@ -27,7 +27,8 @@ try {
     dependencies[packed.name] = `file:${join(temporary, packed.filename)}`
     artifacts.add(`node_modules/${packed.name}`)
   }
-  writeFileSync(join(temporary, 'package.json'), JSON.stringify({ private: true, type: 'module', dependencies }))
+  const { overrides } = JSON.parse(readFileSync(join(packages, '../test/fixtures/pq-server/package.json'), 'utf8'))
+  writeFileSync(join(temporary, 'package.json'), JSON.stringify({ private: true, type: 'module', dependencies, overrides }))
   // No hooks are necessary for an offline normal node. HTTP/3 native loading is
   // covered by swarm's relay tests; do not run arbitrary installation hooks here.
   run(npm, ['install', '--ignore-scripts', '--omit=dev', '--no-audit', '--no-fund'], temporary)

@@ -335,8 +335,10 @@ export class ChatView extends LitElement {
         this.messages = []
         this.error = `Chat history could not be opened: ${errorMessage(error)}`
       }
-      trustChatDevice(device.certificate)
-      this.devices = listKnownChatDevices(network)
+      await trustChatDevice(device, device.certificate)
+      const known = await listKnownChatDevices(device)
+      if (!this.#connected || this.device !== device) return
+      this.devices = known
       this.friends = listChatFriends(network, account)
       this.#legacySpaces = await listChatSpaces(account, network, device)
       this.#spaces = new ChatSpaces({ device, send: async envelope => {
@@ -386,9 +388,12 @@ export class ChatView extends LitElement {
       this.status = 'Message delivery confirmed.'
       return
     }
+    const device = this.device
+    if (!device || device.network !== network) return
     if (event.type === 'device' && event.certificate) {
-      rememberChatDevice(event.certificate)
-      this.devices = listKnownChatDevices(network)
+      const known = await rememberChatDevice(device, event.certificate)
+      if (device !== this.device) return
+      this.devices = known
       await this.#spaces?.flush()
       if (this.selectedFriendPeerId === (event.certificate.peerId || event.certificate.account))
         this.selectedDeviceId = event.certificate.deviceId
@@ -402,9 +407,10 @@ export class ChatView extends LitElement {
       event.newCertificate.account === this.device.account
     ) {
       const approvedCertificate = { ...event.newCertificate, approval: event.approval }
-      trustChatDevice(approvedCertificate)
-      rememberChatDevice(approvedCertificate)
-      this.devices = listKnownChatDevices(network)
+      await trustChatDevice(device, approvedCertificate)
+      const known = await rememberChatDevice(device, approvedCertificate)
+      if (device !== this.device) return
+      this.devices = known
       if (approvedCertificate.deviceId === this.device.deviceId) {
         await saveChatDeviceCertificate(approvedCertificate)
         this.device = { ...this.device, certificate: approvedCertificate }
@@ -420,7 +426,7 @@ export class ChatView extends LitElement {
       try {
         const trustedSenders =
           envelope.senderAccount === this.device.account
-            ? listTrustedChatDevices(globalThis.localStorage, network, this.device.account)
+            ? await listTrustedChatDevices(device)
             : [envelope.senderCertificate]
         const opened = await openSpaceMessage({
           envelope,
@@ -458,7 +464,7 @@ export class ChatView extends LitElement {
     try {
       const trustedSenders =
         envelope.senderAccount === this.device.account
-          ? listTrustedChatDevices(globalThis.localStorage, network, this.device.account)
+          ? await listTrustedChatDevices(device)
           : [envelope.senderCertificate]
       const opened = await openDirectMessage({
         envelope,
@@ -785,14 +791,16 @@ export class ChatView extends LitElement {
   #approveDevice = async (certificate: ChatCertificate) => {
     if (!this.device || !this.#transport) return
     try {
+      const device = this.device
       const approved = await this.#transport.approveDevice({
         newCertificate: certificate,
         existingCertificate: this.device.certificate,
         signingKey: this.device.keys.signing.privateKey
       })
-      trustChatDevice(approved)
-      rememberChatDevice(approved)
-      this.devices = listKnownChatDevices(this.device.network)
+      await trustChatDevice(device, approved)
+      const known = await rememberChatDevice(device, approved)
+      if (device !== this.device) return
+      this.devices = known
       this.status = 'Device approved.'
       this.error = ''
     } catch (error) {
