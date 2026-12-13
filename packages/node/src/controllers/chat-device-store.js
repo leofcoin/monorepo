@@ -1,3 +1,4 @@
+import { isPqChat } from './chat-crypto.js'
 import { createDeviceCertificate, createDeviceKeys, verifyDeviceCertificate } from './chat-security.js'
 import { encodeWire, decodeWire } from '@leofcoin/binary'
 
@@ -124,6 +125,7 @@ function transactionComplete(transaction, message) {
 }
 
 async function deriveLocalSpaceKey(device) {
+  if (isPqChat(device.network)) return device.keys.history
   const publicKey = await crypto.subtle.importKey(
     'raw',
     device.keys.encryption.publicKey,
@@ -312,7 +314,7 @@ export async function loadOrCreateChatDevice({
     }
 
     const deviceId = createDeviceId()
-    const keys = await createDeviceKeys()
+    const keys = await createDeviceKeys(network)
     const certificate = await createDeviceCertificate({ account, network, deviceId, peerId, keys, signWithAccount })
     const record = { id, account, network, peerId, deviceId, keys, certificate }
     if (await addDevice(database, record)) return record
@@ -430,9 +432,9 @@ export async function listChatSpaces(account, network, device, indexedDB = globa
 
 // Only the signed public directory record may leave the device store. Project
 // both new and previously stored values; never serialize a caller-owned object.
-function publicFields(record, fields) {
-  if (record?.version !== 1) throw new Error('Invalid chat certificate version.')
-  const result = { version: 1 }
+function publicFields(record, fields, version = 1) {
+  if (record?.version !== version) throw new Error('Invalid chat certificate version.')
+  const result = { version }
   for (const field of fields) {
     const value = record[field]
     if (typeof value !== 'string' || !value) throw new Error('Invalid public chat certificate field.')
@@ -442,7 +444,7 @@ function publicFields(record, fields) {
 }
 
 function publicCertificate(record) {
-  const result = publicFields(record, ['account', 'network', 'deviceId', 'encryptionKey', 'signingKey', 'signature'])
+  const result = publicFields(record, ['account', 'network', 'deviceId', 'encryptionKey', 'signingKey', 'signature'], isPqChat(record?.network) ? 2 : 1)
   if (record.peerId !== undefined) {
     if (typeof record.peerId !== 'string' || !record.peerId.trim()) throw new Error('Invalid chat peer ID.')
     result.peerId = record.peerId

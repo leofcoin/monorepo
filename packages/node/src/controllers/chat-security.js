@@ -1,3 +1,6 @@
+import { createPqDeviceKeys, isPqChat, signChat, verifyChat, encapsulate, decapsulate } from './chat-crypto.js'
+import { verifyPqDigest } from '@leofcoin/lib/pq'
+import { PQ_CHAIN_ID } from '@leofcoin/launch-chain/pq-defaults'
 import MultiWallet from '@leofcoin/multi-wallet-legacy'
 import { encodeWire, decodeWire } from '@leofcoin/binary'
 
@@ -18,6 +21,12 @@ function decodeBase64(value) {
 }
 
 function canonical(value) {
+  // Approval is detached metadata. It has its own signature and may be
+  // attached locally after an envelope has been sealed.
+  if (value?.version === 2 && isPqChat(value.network) && value.approval && value.encryptionKey) {
+    const { approval, ...certificate } = value
+    return canonical(certificate)
+  }
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`
   if (value && typeof value === 'object') {
     return `{${Object.keys(value)
@@ -42,7 +51,8 @@ function envelopePayload(envelope) {
   return payload
 }
 
-export async function createDeviceKeys() {
+export async function createDeviceKeys(network) {
+  if (isPqChat(network)) return createPqDeviceKeys()
   const [encryption, signing] = await Promise.all([
     crypto.subtle.generateKey(ECDH, false, ['deriveKey']),
     crypto.subtle.generateKey(ECDSA, false, ['sign', 'verify'])
@@ -66,7 +76,7 @@ export async function createDeviceCertificate({ account, network, deviceId, peer
     throw new Error('Peer ID must be a non-empty string.')
   if (typeof signWithAccount !== 'function') throw new Error('An unlocked account signer is required.')
   const payload = {
-    version: 1,
+    version: isPqChat(network) ? 2 : 1,
     account,
     network,
     deviceId,
@@ -74,13 +84,18 @@ export async function createDeviceCertificate({ account, network, deviceId, peer
     encryptionKey: encodeBase64(keys.encryption.publicKey),
     signingKey: encodeBase64(keys.signing.publicKey)
   }
-  const signature = await signWithAccount(await digest(payload))
+  const signature = await signWithAccount(await certificateDigest(payload))
+  if (isPqChat(network) && !await verifyDeviceCertificate({ ...payload, signature: encodeBase64(signature) }, network))
+    throw new Error('Invalid PQ account signature or device key.')
   return { ...payload, signature: encodeBase64(signature) }
 }
 
+const certificateDigest = payload => digest(isPqChat(payload.network)
+  ? ['leofcoin:chat:certificate:v2', PQ_CHAIN_ID, payload] : payload)
+
 export async function verifyDeviceCertificate(certificate, network) {
   if (
-    certificate?.version !== 1 ||
+    certificate?.version !== (isPqChat(network) ? 2 : 1) ||
     certificate.network !== network ||
     typeof certificate.account !== 'string' ||
     typeof certificate.deviceId !== 'string' ||
@@ -92,6 +107,10 @@ export async function verifyDeviceCertificate(certificate, network) {
     return false
 
   try {
+    if (isPqChat(network)) return decodeBase64(certificate.signingKey).length === 2592 &&
+      decodeBase64(certificate.encryptionKey).length === 1568 &&
+      verifyPqDigest(certificate.account, decodeBase64(certificate.signature),
+        await certificateDigest(certificatePayload(certificate)), PQ_CHAIN_ID)
     const verifier = new MultiWallet(network)
     await verifier.fromAddress(certificate.account, null, network)
     return await verifier.verify(decodeBase64(certificate.signature), await digest(certificatePayload(certificate)))
@@ -106,7 +125,7 @@ export async function approveDevice({ existingCertificate, existingSigningKey, n
   if (
     existingCertificate.account !== newCertificate.account ||
     existingCertificate.network !== newCertificate.network ||
-    newCertificate.version !== 1
+    newCertificate.version !== (isPqChat(newCertificate.network) ? 2 : 1)
   )
     throw new Error('Devices must belong to the same account and network.')
   const payload = {
@@ -119,11 +138,7 @@ export async function approveDevice({ existingCertificate, existingSigningKey, n
     approverDeviceId: existingCertificate.deviceId,
     approverSigningKey: existingCertificate.signingKey
   }
-  const signature = await crypto.subtle.sign(
-    { name: 'ECDSA', hash: 'SHA-256' },
-    existingSigningKey,
-    encoder.encode(canonical(payload))
-  )
+  const signature = await signChat(existingCertificate.network, existingSigningKey, encoder.encode(canonical(payload)), 'approval')
   return { ...payload, signature: encodeBase64(new Uint8Array(signature)) }
 }
 
@@ -144,15 +159,8 @@ export async function verifyDeviceApproval(approval, existingCertificate, newCer
 
   const { signature, ...payload } = approval
   try {
-    const publicKey = await crypto.subtle.importKey('raw', decodeBase64(existingCertificate.signingKey), ECDSA, false, [
-      'verify'
-    ])
-    return await crypto.subtle.verify(
-      { name: 'ECDSA', hash: 'SHA-256' },
-      publicKey,
-      decodeBase64(signature),
-      encoder.encode(canonical(payload))
-    )
+    return await verifyChat(existingCertificate.network, decodeBase64(existingCertificate.signingKey),
+      decodeBase64(signature), encoder.encode(canonical(payload)), 'approval')
   } catch {
     return false
   }
@@ -179,18 +187,11 @@ export async function isTrustedChatDevice(certificate, trustedCertificates, netw
   return false
 }
 
-async function verifyEnvelopeSignature(envelope, certificate, network) {
+async function verifyEnvelopeSignature(envelope, certificate, network, purpose) {
   if (!(await verifyDeviceCertificate(certificate, network))) return false
   try {
-    const publicKey = await crypto.subtle.importKey('raw', decodeBase64(certificate.signingKey), ECDSA, false, [
-      'verify'
-    ])
-    return await crypto.subtle.verify(
-      { name: 'ECDSA', hash: 'SHA-256' },
-      publicKey,
-      decodeBase64(envelope.signature),
-      encoder.encode(canonical(envelopePayload(envelope)))
-    )
+    return await verifyChat(certificate.network, decodeBase64(certificate.signingKey),
+      decodeBase64(envelope.signature), encoder.encode(canonical(envelopePayload(envelope))), purpose)
   } catch {
     return false
   }
@@ -212,7 +213,7 @@ export async function verifyDirectEnvelope(envelope, network) {
   )
     return false
   return (
-    (await verifyEnvelopeSignature(envelope, envelope.senderCertificate, network)) &&
+    (await verifyEnvelopeSignature(envelope, envelope.senderCertificate, network, 'direct')) &&
     (await verifyDeviceCertificate(envelope.recipientCertificate, network))
   )
 }
@@ -231,7 +232,7 @@ export async function verifySpaceEnvelope(envelope, network) {
     typeof envelope.signature !== 'string'
   )
     return false
-  return verifyEnvelopeSignature(envelope, envelope.senderCertificate, network)
+  return verifyEnvelopeSignature(envelope, envelope.senderCertificate, network, 'space')
 }
 
 async function deriveMessageKey(privateKey, publicKeyBytes) {
@@ -243,6 +244,12 @@ async function deriveMessageKey(privateKey, publicKeyBytes) {
     false,
     ['encrypt', 'decrypt']
   )
+}
+
+async function classicalMessageKey(recipientEncryptionKey) {
+  const ephemeral = await crypto.subtle.generateKey(ECDH, true, ['deriveKey'])
+  const ephemeralPublicKey = new Uint8Array(await crypto.subtle.exportKey('raw', ephemeral.publicKey))
+  return { ephemeralPublicKey, key: await deriveMessageKey(ephemeral.privateKey, recipientEncryptionKey) }
 }
 
 export async function sealDirectMessage({
@@ -273,14 +280,13 @@ export async function sealDirectMessage({
     recipientCertificate?.deviceId !== recipient.deviceId ||
     recipientCertificate?.network !== recipient.network ||
     !(recipientEncryptionKey instanceof Uint8Array) ||
-    recipientEncryptionKey.length !== 65 ||
+    recipientEncryptionKey.length !== (isPqChat(recipient.network) ? 1568 : 65) ||
     recipientCertificate.encryptionKey !== encodeBase64(recipientEncryptionKey)
   )
-    throw new Error('A matching sender certificate, signing key and P-256 recipient key are required.')
+    throw new Error('A matching sender certificate, signing key and recipient key are required.')
 
-  const ephemeral = await crypto.subtle.generateKey(ECDH, true, ['deriveKey'])
-  const ephemeralPublicKey = new Uint8Array(await crypto.subtle.exportKey('raw', ephemeral.publicKey))
-  const key = await deriveMessageKey(ephemeral.privateKey, recipientEncryptionKey)
+  const { key, ephemeralPublicKey } = isPqChat(recipient.network)
+    ? await encapsulate(recipientEncryptionKey) : await classicalMessageKey(recipientEncryptionKey)
   const iv = crypto.getRandomValues(new Uint8Array(12))
   const payload = {
     version: 1,
@@ -301,11 +307,7 @@ export async function sealDirectMessage({
     await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData }, key, body)
   )
   const unsignedEnvelope = { ...payload, ciphertext: encodeBase64(ciphertext) }
-  const signature = await crypto.subtle.sign(
-    { name: 'ECDSA', hash: 'SHA-256' },
-    senderSigningKey,
-    encoder.encode(canonical(unsignedEnvelope))
-  )
+  const signature = await signChat(senderCertificate.network, senderSigningKey, encoder.encode(canonical(unsignedEnvelope)), 'direct')
   return { ...unsignedEnvelope, signature: encodeBase64(new Uint8Array(signature)) }
 }
 
@@ -339,7 +341,8 @@ export async function openDirectMessage({
 
   if (!(await verifyDirectEnvelope(envelope, network))) throw new Error('Message signature is invalid.')
   const payload = envelopePayload(envelope)
-  const key = await deriveMessageKey(recipientPrivateKey, decodeBase64(envelope.ephemeralPublicKey))
+  const derive = isPqChat(network) ? decapsulate : deriveMessageKey
+  const key = await derive(recipientPrivateKey, decodeBase64(envelope.ephemeralPublicKey))
   const authenticatedPayload = { ...payload }
   delete authenticatedPayload.ciphertext
   const plaintext = await crypto.subtle.decrypt(
@@ -377,11 +380,7 @@ export async function createDeliveryReceipt({ messageId, recipientCertificate, s
     network: recipientCertificate.network,
     timestamp: Date.now()
   }
-  const signature = await crypto.subtle.sign(
-    { name: 'ECDSA', hash: 'SHA-256' },
-    signingKey,
-    encoder.encode(canonical(payload))
-  )
+  const signature = await signChat(recipientCertificate.network, signingKey, encoder.encode(canonical(payload)), 'receipt')
   return { ...payload, signature: encodeBase64(new Uint8Array(signature)) }
 }
 
@@ -401,19 +400,8 @@ export async function verifyDeliveryReceipt(receipt, envelope) {
     return false
   const { signature, ...payload } = receipt
   try {
-    const publicKey = await crypto.subtle.importKey(
-      'raw',
-      decodeBase64(envelope.recipientCertificate.signingKey),
-      ECDSA,
-      false,
-      ['verify']
-    )
-    return await crypto.subtle.verify(
-      { name: 'ECDSA', hash: 'SHA-256' },
-      publicKey,
-      decodeBase64(signature),
-      encoder.encode(canonical(payload))
-    )
+    return await verifyChat(envelope.recipientCertificate.network, decodeBase64(envelope.recipientCertificate.signingKey),
+      decodeBase64(signature), encoder.encode(canonical(payload)), 'receipt')
   } catch {
     return false
   }
@@ -430,11 +418,7 @@ export async function createInboxRequest({ certificate, signingKey }) {
     certificate,
     timestamp: Date.now()
   }
-  const signature = await crypto.subtle.sign(
-    { name: 'ECDSA', hash: 'SHA-256' },
-    signingKey,
-    encoder.encode(canonical(payload))
-  )
+  const signature = await signChat(certificate.network, signingKey, encoder.encode(canonical(payload)), 'inbox')
   return { ...payload, signature: encodeBase64(new Uint8Array(signature)) }
 }
 
@@ -453,19 +437,8 @@ export async function verifyChatInboxRequest(request, network) {
     return false
   const { signature, ...payload } = request
   try {
-    const publicKey = await crypto.subtle.importKey(
-      'raw',
-      decodeBase64(request.certificate.signingKey),
-      ECDSA,
-      false,
-      ['verify']
-    )
-    return await crypto.subtle.verify(
-      { name: 'ECDSA', hash: 'SHA-256' },
-      publicKey,
-      decodeBase64(signature),
-      encoder.encode(canonical(payload))
-    )
+    return await verifyChat(request.certificate.network, decodeBase64(request.certificate.signingKey),
+      decodeBase64(signature), encoder.encode(canonical(payload)), 'inbox')
   } catch {
     return false
   }
@@ -525,11 +498,7 @@ export async function sealSpaceMessage({ id, spaceId, text, sender, certificate,
     )
   )
   const unsignedEnvelope = { ...payload, ciphertext: encodeBase64(ciphertext) }
-  const signature = await crypto.subtle.sign(
-    { name: 'ECDSA', hash: 'SHA-256' },
-    signingKey,
-    encoder.encode(canonical(unsignedEnvelope))
-  )
+  const signature = await signChat(certificate.network, signingKey, encoder.encode(canonical(unsignedEnvelope)), 'space')
   return { ...unsignedEnvelope, signature: encodeBase64(new Uint8Array(signature)) }
 }
 
@@ -547,19 +516,8 @@ export async function openSpaceMessage({ envelope, spaceId, spaceKey, network, t
     throw new Error('The sender device certificate does not match the message.')
 
   const unsignedEnvelope = envelopePayload(envelope)
-  const publicKey = await crypto.subtle.importKey(
-    'raw',
-    decodeBase64(envelope.senderCertificate.signingKey),
-    ECDSA,
-    false,
-    ['verify']
-  )
-  const valid = await crypto.subtle.verify(
-    { name: 'ECDSA', hash: 'SHA-256' },
-    publicKey,
-    decodeBase64(envelope.signature),
-    encoder.encode(canonical(unsignedEnvelope))
-  )
+  const valid = await verifyChat(envelope.senderCertificate.network, decodeBase64(envelope.senderCertificate.signingKey),
+      decodeBase64(envelope.signature), encoder.encode(canonical(unsignedEnvelope)), 'space')
   if (!valid) throw new Error('Message signature is invalid.')
 
   const authenticatedPayload = { ...unsignedEnvelope }

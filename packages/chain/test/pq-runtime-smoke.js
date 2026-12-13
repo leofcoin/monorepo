@@ -6,13 +6,13 @@ import { realpath } from 'node:fs/promises'
 import { PqIdentity, PQ_NETWORK } from '@leofcoin/lib/pq'
 import { createPqGenesis } from '@leofcoin/lib/pq-genesis'
 import { signTransaction } from '@leofcoin/lib'
-import { linkedParts } from '@leofcoin/lib/contract-linker'
+import { linkedParts, nativeLibraryProject, nativeLibraryTargets } from '@leofcoin/lib/contract-linker'
 import { BlockMessage, ContractMessage } from '@leofcoin/messages'
 import Node from '../exports/node.js'
 import Chain from '../exports/chain.js'
 import { readCheckpoint } from '../exports/state-checkpoint.js'
 
-const timeout = setTimeout(() => { console.error('PQ_RUNTIME_TIMEOUT'); process.exit(2) }, 25000)
+const timeout = setTimeout(() => { console.error('PQ_RUNTIME_TIMEOUT'); process.exit(2) }, 60000)
 try {
   const dataRoot = await realpath(process.env.LEOFCOIN_PQ_TEST_ROOT)
   const fromTemp = relative(await realpath(tmpdir()), dataRoot)
@@ -73,7 +73,7 @@ try {
   }
   const project = {
     policy: 'owner',
-    code: "import {Meta} from '@leofcoin/standards'; import {answer} from './helper.js'; export default class Example extends Meta { value(){return answer()} }",
+    code: "import {Meta} from '@leofcoin/standards'; import {answer} from './helper.js'; export default class Example extends Meta { value(){return answer()} context(){return [Object.isFrozen(Object.prototype), Object.isFrozen(msg), msg.contract, state.peers.length]} }",
     modules: { 'helper.js': 'const base=40; export function answer(){return base+2} export function unused(){return 99}' }
   }
   const other = { ...project, policy: 'immutable', code: project.code.replace('Example', 'Second') }
@@ -142,16 +142,27 @@ try {
     assert.deepEqual(await chain.staticCall(firstAddress, 'state'), { ...before, revision: 43 })
     await (await chain.upgradeContract(identity, dex, replacement)).wait
     assert.equal(chain.contractVersion(dex).implementation, proposal.next)
+    for (const name of nativeLibraryTargets) {
+      const prepared = await chain.prepareUpgrade(genesis.addresses[name], nativeLibraryProject(genesis, name))
+      await (await chain.voteUpgrade(identity, prepared)).wait
+    }
+    for (const name of nativeLibraryTargets)
+      await (await chain.upgradeContract(identity, genesis.addresses[name], nativeLibraryProject(genesis, name))).wait
   }
-  assert.equal(Number((await chain.lastBlock).index), 6)
+  assert.equal(Number((await chain.lastBlock).index), 6 + 2 * nativeLibraryTargets.length)
+  for (const name of nativeLibraryTargets) {
+    const prepared = await chain.prepareUpgrade(genesis.addresses[name], nativeLibraryProject(genesis, name))
+    assert.equal(prepared.current, prepared.next)
+  }
   assert.equal(chain.contractVersion(firstAddress).history.length, 2)
   assert.equal(chain.contractVersion(genesis.addresses.dexFactory).policy, 'governance')
   assert.equal(await chain.staticCall(genesis.addresses.dexFactory, 'revision'), 2)
   assert.deepEqual(await chain.staticCall(genesis.addresses.contractFactory, 'contracts'), [firstAddress, secondAddress])
   assert.equal(await chain.staticCall(firstAddress, 'value'), 43)
   assert.equal(await chain.staticCall(secondAddress, 'value'), 42)
+  assert.deepEqual(await chain.staticCall(secondAddress, 'context'), [true, true, secondAddress, 0])
   const published = Object.entries(chain.machine.states.info.libraries)
-  assert.equal(published.length, 2)
+  assert.equal(published.length, 6) // PublicVoting is shared by two native contracts
   for (const [hash, source] of published) {
     assert.equal(new TextDecoder().decode(await globalThis.chainStore.get('pq:library:' + hash)), source)
     assert.doesNotMatch(source, /unused/)

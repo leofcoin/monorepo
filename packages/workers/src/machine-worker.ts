@@ -1,3 +1,4 @@
+import 'ses'
 import { encodeValue } from '@leofcoin/binary'
 import { ContractMessage } from '@leofcoin/messages'
 import { formatBytes, jsonParseBigInt, jsonStringifyBigInt } from '@leofcoin/utils'
@@ -101,7 +102,8 @@ const createMessage = (sender = globalThis.peerid, contract) => {
       const previousMessage = globalThis.msg
       globalThis.msg = createMessage(contract, callParams.contract)
       try {
-        return await _.execute(callParams)
+        const { contract: target, method: name, params: values = [] } = callParams
+        return await _.execute({ contract: target, method: name, params: values })
       } finally {
         globalThis.msg = previousMessage
       }
@@ -120,7 +122,8 @@ const createMessage = (sender = globalThis.peerid, contract) => {
 }
 
 const createState = async () => ({
-  peers: await askFor('peers'),
+  // Local routing and connection objects are never consensus inputs.
+  peers: pqGenesis ? [] : await askFor('peers'),
   lastBlock
 })
 
@@ -149,6 +152,34 @@ const beginExecution = (seed: string, timestamp = Number(lastBlock.timestamp ?? 
 }
 
 const cloneState = (value) => structuredClone(value)
+
+// Only this worker realm is locked down. Never import endowed application
+// modules into a guest, or share a mutable global object across implementations.
+function evaluateContract(address: string, source: string) {
+  if (!pqGenesis) {
+    const legacy = new Function('__lfcMeter', 'Date', 'crypto', source)
+    return legacy(meterBridge, dateBridge, cryptoBridge)
+  }
+  const realm = new Compartment()
+  Object.defineProperties(realm.globalThis, {
+    __lfcMeter: { value: harden(meterBridge) },
+    Date: { value: harden(dateBridge) },
+    crypto: { value: harden(cryptoBridge) },
+    state: { get: () => cloneState(globalThis.state) },
+    msg: { get: () => {
+      const current = globalThis.msg
+      if (!current || current.contract !== address) throw new Error('Inactive contract context')
+      const invoke = async (method: 'call' | 'staticCall', args: unknown[]) => {
+        if (!activeMeter || globalThis.msg !== current) throw new Error('Expired contract call')
+        if (method === 'call' && !activeExecution) throw new Error('Mutation outside transaction')
+        return cloneState(await current[method](...cloneState(args)))
+      }
+      return harden({ contract: address, sender: current.sender,
+        call: (...args) => invoke('call', args), staticCall: (...args) => invoke('staticCall', args) })
+    } }
+  })
+  return realm.evaluate('(function () {\n' + source + '\n})()')
+}
 
 const blockSubsidy = (block: { protocolVersion: string; reward: unknown }): bigint => {
   if (!supportsMonetaryPolicy(block.protocolVersion)) return 0n
@@ -371,7 +402,7 @@ async function changeImplementation(sender: string, method: string, params: unkn
   globalThis.msg = Object.freeze({ sender: original.creator, contract: address, call: blocked, staticCall: blocked })
   globalThis.state = { peers: [], lastBlock: { index: lastBlock.index, hash: lastBlock.hash } }
   const source = instrumentContractSource(verified.source, true)
-  const Replacement = new Function('__lfcMeter', 'Date', 'crypto', source)(meterBridge, dateBridge, cryptoBridge)
+  const Replacement = evaluateContract(address, source)
   const migrated = Object.hasOwn(Replacement, 'migrate') ? Replacement.migrate(cloneState(before)) : before
   if (!migrated || typeof migrated !== 'object' || Array.isArray(migrated) || migrated instanceof Promise)
     throw new Error('Expected synchronous migration returning state')
@@ -441,8 +472,7 @@ const _ = {
           readCodeBytes += size
         }
       }
-      const func = new Function('__lfcMeter', 'Date', 'crypto', source)
-      const Contract = func(meterBridge, dateBridge, cryptoBridge)
+      const Contract = evaluateContract(hash, source)
       if (activeExecution && !contractDefinitions[hash]) activeExecution.deployed.add(hash)
       contractDefinitions[hash] = {
         Contract,
@@ -647,6 +677,7 @@ const _ = {
   },
   init: async (message) => {
     if (message.genesis) {
+      if (!genesisInitialized) lockdown()
       const verified = await validatePqGenesis(message.genesis)
       if (genesisInitialized && (!pqGenesis || pqGenesis.chainId !== verified.chainId || !message.readOnly))
         throw new Error('Worker genesis cannot be replaced/reinitialized')

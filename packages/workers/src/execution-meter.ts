@@ -100,6 +100,8 @@ export const instrumentContractSource = (source: string, linked = false): string
 
   walk(ast, undefined, (node, parent) => {
     if (linked && node.type === 'ImportExpression') throw new ContractDeterminismError('dynamic import')
+    if (linked && node.type === 'Identifier' && ['__lfcMeter', 'Compartment', 'harden', 'lockdown'].includes(node.name))
+      throw new ContractDeterminismError(node.name)
     if (node.type === 'Identifier' && node.name === 'Date' && !isPropertyName(node, parent)) {
       const isDeterministicNow =
         parent?.type === 'MemberExpression' &&

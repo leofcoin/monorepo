@@ -27,6 +27,7 @@ export type ValidatorHandle = {
   transfer: (to: string, amount: bigint) => Promise<string>
   batch: import('./node.js').LocalNodeHandle['batch']
   walletBusy: boolean
+  withWalletLock: import('./node.js').LocalNodeHandle['withWalletLock']
   stop: () => void
 }
 
@@ -148,7 +149,7 @@ export const startValidator = async (options: ValidatorOptions = {}): Promise<Va
   controller.signal.addEventListener('abort', () => interval && clearInterval(interval), { once: true })
 
   return { account, chain, endpoints: node.endpoints, transfer,
-    batch: node.batch, get walletBusy() { return node.walletBusy }, stop }
+    batch: node.batch, withWalletLock: node.withWalletLock, get walletBusy() { return node.walletBusy }, stop }
   } catch (error) {
     controller.abort(error)
     node.stop()

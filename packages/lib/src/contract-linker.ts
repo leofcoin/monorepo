@@ -2,6 +2,7 @@ import { parse } from 'acorn'
 import { ContractMessage } from '@leofcoin/messages'
 import { encodeLinkedSource, libraryHash, linkedParts, resolveContractSource } from './genesis-libraries.js'
 import type { PqGenesis } from './pq-genesis.js'
+import sources from './reviewed-standards.js'
 
 const utf8 = new TextEncoder()
 const decode = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
@@ -70,6 +71,31 @@ function relativePath(parent: string, specifier: string) {
   return parts.join('/')
 }
 
+const reviewed = new Map(sources.map(code => {
+  const unit = library(code)
+  return [unit.name, unit] as const
+}))
+
+export const nativeLibraryTargets = ['nativeToken', 'contractFactory', 'nameService'] as const
+
+export function nativeLibraryProject(genesis: PqGenesis, name: typeof nativeLibraryTargets[number]): ContractProject {
+  if (!nativeLibraryTargets.includes(name)) throw new Error('Unknown library upgrade target')
+  const { contract } = new ContractMessage(genesis.bytecodes[name]).decoded
+  const { hashes, body, policy } = linkedParts(contract)
+  if (policy !== 'governance') throw new Error('Expected native governance')
+  const names = hashes.map(hash => library(genesis.libraries[hash]).name)
+  const project = { code: "import {" + names.join(',') + "} from '@leofcoin/standards';\n" + body, policy }
+  const next = compileContract(genesis, project)
+  // Genesis may include constants already inlined by its compiler. Never
+  // publish dead code or silently introduce dependencies outside this graph.
+  const expected = requiredUnits(body, hashes.map((hash, i) =>
+    reviewed.get(names[i]) ?? library(genesis.libraries[hash]))).map(unit => libraryHash(unit.code))
+  if (expected.every((hash, i) => hash === hashes[i]) ||
+      linkedParts(next.contract).hashes.join() !== expected.join())
+    throw new Error('Unexpected native library dependencies: ' + name)
+  return project
+}
+
 // Static ES modules only. Each reachable declaration becomes one content
 // record, even when several are exported from the same file.
 export function compileContract(genesis: PqGenesis, input: ContractProject | string | Uint8Array) {
@@ -79,7 +105,7 @@ export function compileContract(genesis: PqGenesis, input: ContractProject | str
   const exportsByPath = new Map<string, Map<string, string>>()
   const standards = new Map(Object.values(genesis.libraries).map(code => {
     const unit = library(code)
-    return [unit.name, unit] as const
+    return [unit.name, reviewed.get(unit.name) ?? unit] as const
   }))
   function add(unit: Unit) {
     const existing = dependencies.get(unit.name)

@@ -182,7 +182,7 @@ export default class Machine {
         } else if (data.question === 'peers') {
           this.worker.postMessage({
             id: data.id,
-            input: peernet.connections ? Object.values(peernet.connections).map(peer => {
+            input: !this.genesis && peernet.connections ? Object.values(peernet.connections).map(peer => {
               if (!('toJSON' in peer) || typeof peer.toJSON !== 'function') throw new Error('Peer cannot be serialized')
               return peer.toJSON()
             }) : []
