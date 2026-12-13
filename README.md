@@ -41,12 +41,10 @@ An input has this shape (replace every placeholder with reviewed values):
 }
 ```
 
-This is a private-chain prototype, not a production-ready quantum-secure
-network. The browser wallet does not yet start a PQ chain, and other consensus
-and transport cryptography still needs review. PQ peer transport is offline
-by default. [Experimental SPQ/1](docs/experimental-pq.md) requires matching
-Peernet and Swarm builds, explicit opt-in and an explicit Star. The browser
-uses a private workspace snapshot of wallet v8. The shareable
+The browser node, launcher and validator default to the same [pinned PQ testnet](packages/launch-chain/README.md).
+They require [experimental SPQ/1](docs/experimental-pq.md) for online operation;
+custom genesis files are offline by default. This is not a production network.
+The browser uses a private workspace snapshot of wallet v8. The shareable
 `LFC-PQ1:` payment form has a SHA-256 checksum and is decoded to the existing
 internal `lfc-pq1:` account before a transfer. The checksum does not authenticate
 the recipient or identify a genesis. PQ address QR codes are dense; the QR
@@ -56,13 +54,10 @@ not randomized ML-DSA signatures. PQ activation through the persistent beacon
 lifecycle is disabled until certificates are verified against canonical
 validator state and the classical beacon is replaced.
 
-The explicit offline operator path is `npm run pq:wallet:init`, followed by
-`npm run pq:validator -- --genesis /absolute/path/pq-genesis.json` (or `pq:node`).
-It uses a dedicated encrypted host profile and private generated password;
-existing wallets are not migrated or replaced. See the
-[offline instructions](docs/experimental-pq.md#offline-operator-commands) and
-[remaining network rollout gates](docs/pq-network-rollout.md). **Do not update
-the public server expecting connected PQ nodes yet.**
+Use `npm run pq:node` for an observer, or add `-- --no-stars` for offline use.
+A fresh browser starts on PQ. Existing network selections are respected; select
+PQ testnet to switch. Create or import a PQ wallet; Peach keys are not converted.
+See the [rollout gates](docs/pq-network-rollout.md).
 
 `@leofcoin/storage` is maintained locally in [packages/storage](./packages/storage).
 Both core build/test scripts include it before dependent packages; existing
@@ -78,10 +73,13 @@ reconstructs the same identity.
 
 ## Local validator
 
-After building the workspace and creating genesis credentials, run the local `peach` validator with:
+After the workspace build, on the host with the funded PQ validator profile:
 
 ```sh
 npm run validator
 ```
 
-It loads `genesis-credentials/leofcoin-peach/genesis-password.txt`, activates validator participation, and submits one minimal self-transfer every five minutes. Override the credential path or interval with `LEOFCOIN_PASSWORD_FILE` and `LEOFCOIN_TRANSACTION_INTERVAL_MINUTES`. Never commit either the password or identity backup.
+This reads `~/.leofcoin/pq/pq-wallet.json` and `.pq-wallet-password` without prompting.
+Use `LEOFCOIN_PQ_DATA_ROOT` to select a dedicated root, and `LEOFCOIN_PQ_PASSWORD_FILE`
+for a private external password file. A new observer wallet is not a genesis validator.
+Never commit private credentials. See the [operator guide](packages/launch-chain/README.md).

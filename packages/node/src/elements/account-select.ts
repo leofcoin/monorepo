@@ -16,7 +16,7 @@ const isTestnet = (network?: Network) => /test/i.test(network?.label ?? '')
 export class AccountSelect extends LiteElement {
   @property({ type: Object, consumer: true }) accessor wallet
   @property({ type: String, provider: true }) accessor selectedAccount
-  @property({ type: String, reflect: true, attribute: 'network-key' }) accessor networkKey = 'peach'
+  @property({ type: String, reflect: true, attribute: 'network-key' }) accessor networkKey = 'pq'
   @property({ type: Boolean, reflect: true }) accessor selecting
   @property({ type: String }) accessor copied = ''
 

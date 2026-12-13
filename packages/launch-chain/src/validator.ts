@@ -51,7 +51,7 @@ export const validateIntervalMinutes = (value: number): number => {
 
 export const startValidator = async (options: ValidatorOptions = {}): Promise<ValidatorHandle> => {
   if (options.signal?.aborted) throw options.signal.reason ?? new Error('validator startup aborted')
-  const network = options.network ?? 'leofcoin:peach'
+  const network = options.network ?? PQ_NETWORK
   const networkVersion = options.networkVersion ?? network.split(':')[1] ?? 'peach'
   const intervalMinutes = validateIntervalMinutes(options.intervalMinutes ?? 5)
   const registrationTimeoutMs = options.registrationTimeoutMs ?? 5 * 60_000
@@ -60,6 +60,7 @@ export const startValidator = async (options: ValidatorOptions = {}): Promise<Va
   options.signal?.addEventListener('abort', () => controller.abort(options.signal?.reason), { once: true })
 
   const node = await startNode({
+    initializeObserver: false,
     network,
     networkVersion,
     stars: options.stars,

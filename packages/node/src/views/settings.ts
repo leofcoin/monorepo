@@ -66,7 +66,7 @@ export class SettingsView extends LitElement {
     input.value = ''
     this.passkeyBusy = true; this.passkeyMessage = ''; this.passkeyFailure = ''
     this.#passkeyRequest = new AbortController()
-    const store = globalThis.walletStore
+    const store = (globalThis.pqWalletStore ?? globalThis.walletStore)
     try {
       await new WalletPasskeys({ store, verifyPassword: async currentPassword => {
         const raw = await store.get('identity')

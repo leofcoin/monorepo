@@ -4,6 +4,7 @@ import nodeConfig from '@leofcoin/lib/node-config'
 import WSClient from '@leofcoin/endpoint-clients/ws'
 import HttpClient from '@leofcoin/endpoint-clients/http'
 import networks from '@leofcoin/networks'
+import { PQ_NETWORK } from '@leofcoin/lib/pq'
 
 type launchMode = 'direct' | 'remote' | 'server'
 
@@ -19,6 +20,7 @@ type clientReturns = {
 
 type launchReturn = {
   chain?: Chain
+  stop?: () => void
   mode: launchMode
   endpoints: endpointReturns
   clients: clientReturns
@@ -31,6 +33,8 @@ type endpointOptions = {
 
 type launchOptions = {
   network?: string
+  genesisFile?: string
+  experimentalPqNetwork?: boolean
   networkVersion?: string
   stars?: string[]
   forceRemote?: boolean
@@ -40,11 +44,11 @@ type launchOptions = {
   http?: endpointOptions[] | undefined
 }
 
-type resolvedLaunchOptions = Required<Omit<launchOptions, 'ws' | 'http' | 'root'>> &
+type resolvedLaunchOptions = Required<Omit<launchOptions, 'ws' | 'http' | 'root' | 'genesisFile' | 'experimentalPqNetwork'>> &
   Pick<launchOptions, 'root'> &
   Pick<launchOptions, 'ws' | 'http'>
 
-const defaultOptions: resolvedLaunchOptions = {
+const classicalDefaults: resolvedLaunchOptions = {
   network: 'leofcoin:peach',
   networkVersion: 'peach',
   stars: networks.leofcoin.peach.stars,
@@ -128,7 +132,19 @@ const hasClient = async (httpURL: string, wsURL: string, networkVersion: string)
  * @returns '{ mode: string, endpoints: object, chain}'
  */
 const launch = async (input: launchOptions = {}, password?: string): Promise<launchReturn> => {
-  const options: resolvedLaunchOptions = { ...defaultOptions, ...input }
+  if ((input.network ?? PQ_NETWORK) === PQ_NETWORK) {
+    if (input.mode === 'remote' || input.forceRemote || input.http?.length || input.ws?.length)
+      throw new Error('PQ requires a local node without API endpoints')
+    const controller = new AbortController()
+    const { chain, endpoints } = await (await import('./pq-node.js')).launchPqNode({
+      ...input, password, signal: controller.signal
+    })
+    return { chain, mode: input.mode ?? 'direct', endpoints, clients: { http: [], ws: [] },
+      stop: () => controller.abort() }
+  }
+  if (input.genesisFile !== undefined || input.experimentalPqNetwork)
+    throw new Error('PQ options require leofcoin:pq')
+  const options: resolvedLaunchOptions = { ...classicalDefaults, ...input }
 
   const clients: clientReturns = {
     http: [],

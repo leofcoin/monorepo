@@ -14,7 +14,8 @@ export function storageOperation(action, networkKey) {
   const network = SUPPORTED_NETWORKS[networkKey]
   const names = action === 'chain' ? genesisStateStores.map(name => name.slice(0, -5)) : ['transactionPool']
   return { version: 1, action, networkKey, network: network.network, root: network.storageRoot,
-    stores: names.map(name => `${name}-${networkKey}`) }
+    ...(networkKey === 'pq' ? { browserNamespace: `pq-${network.chainId.slice(4)}` } : {}),
+    stores: networkKey === 'pq' ? names : names.map(name => `${name}-${networkKey}`) }
 }
 
 function parseRequest(value) {
@@ -96,12 +97,12 @@ export async function completePendingStorageMaintenance({ storage = globalThis.s
       if (current && record(parseRequest(current)) !== record(operation)) throw new Error('Another storage operation is incomplete; finish it first')
       const stores = []
       for (const name of operation.stores) {
-        const store = new StorageClass(name, operation.root)
+        const store = new StorageClass(name, operation.root, { browserNamespace: operation.browserNamespace })
         await store.init(); stores.push(store)
       }
       let wallet, before
       if (operation.action === 'chain') {
-        wallet = new StorageClass('wallet', '.leofcoin/wallet'); await wallet.init()
+        wallet = new StorageClass('wallet', '.leofcoin/wallet', { browserNamespace: operation.browserNamespace }); await wallet.init()
         before = snapshot((await wallet.entries()).filter(([key]) => !isTargetBeacon(key, operation.network)))
       }
       // Every tab checks this origin-wide journal before starting a writer. A
@@ -135,7 +136,13 @@ export async function browserStorageOverview({ networkKey, navigator = globalThi
     result.usage = validBytes(estimate.usage); result.quota = validBytes(estimate.quota)
   } catch { result.warnings.push('The browser storage estimate is unavailable.') }
   let root
-  try { root = await navigator.storage.getDirectory() }
+  try {
+    root = await navigator.storage.getDirectory()
+    if (operation.browserNamespace) {
+      root = await root.getDirectoryHandle('__leofcoin_browser_namespaces_v1__')
+      root = await root.getDirectoryHandle(operation.browserNamespace)
+    }
+  }
   catch { return { ...result, bytes: null, incomplete: true, warnings: [...result.warnings, 'Local store sizes are unavailable in this browser.'] } }
   for (const name of operation.stores) {
     let count = 0, bytes = 0, truncated = false, incomplete = false

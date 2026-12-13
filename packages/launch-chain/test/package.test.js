@@ -9,6 +9,37 @@ import test from 'node:test'
 
 const run = promisify(execFile)
 
+test('default CLI and repository validator select the pinned SPQ network without Peach credentials', async () => {
+  const cli = fileURLToPath(new URL('../exports/cli.js', import.meta.url))
+  const script = fileURLToPath(new URL('../../../scripts/run-validator.js', import.meta.url))
+  const urls = ['node', 'validator'].map(name => new URL(`../exports/${name}.js`, import.meta.url).href)
+  const hook = `import { registerHooks } from 'node:module'
+    registerHooks({ load(url, context, next) {
+      if (${JSON.stringify(urls)}.includes(url)) return {
+        format: 'module', shortCircuit: true,
+        source: 'export function startNode(o) { console.log(JSON.stringify(o)); process.exit(0) }; export const startValidator = startNode;'
+      }
+      return next(url, context)
+    } })`
+  const env = { ...process.env, LEOFCOIN_DATA_ROOT: '/old', LEOFCOIN_PASSWORD_FILE: '/old/password' }
+  for (const key of ['LEOFCOIN_NETWORK', 'LEOFCOIN_PQ_PASSWORD_FILE', 'LEOFCOIN_PQ_DATA_ROOT']) delete env[key]
+  for (const args of [[cli, 'node'], [cli, 'validator'], [script]]) {
+    const { stdout } = await run(process.execPath, [
+      '--import', `data:text/javascript,${encodeURIComponent(hook)}`, ...args
+    ], { env, timeout: 10000 })
+    const options = JSON.parse(stdout.trim().split('\n').at(-1))
+    assert.equal(options.network, 'leofcoin:pq')
+    assert.equal(options.initializeObserver, args[1] === 'node')
+    assert.equal(options.experimentalPqNetwork, true)
+    assert.deepEqual(options.stars, ['wss://star.leofcoin.org'])
+    assert.equal(options.httpPort, false)
+    assert.equal(options.wsPort, false)
+    assert.equal(options.password, undefined)
+    assert.equal(options.root, undefined)
+    assert.equal(options.genesisFile, undefined)
+  }
+})
+
 test('exports the built launch function', async () => {
   const manifest = JSON.parse(
     await readFile(new URL('../package.json', import.meta.url), 'utf8')

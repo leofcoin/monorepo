@@ -6,7 +6,7 @@ constants, bundled genesis or shared address exports are changed.
 Protocol 0.10 requires signed commit certificates on both classical and PQ
 chains. It cannot replay 0.9 ledgers. Start this experiment with a fresh
 private genesis, a new chain ID and dedicated roots. Keep each signing journal
-with its wallet; never clone or roll back an active validator. The launcher is offline by default. Experimental peer networking
+with its wallet; never clone or roll back an active validator. The bundled testnet uses SPQ/1 by default; custom genesis files default to offline. Experimental peer networking
 does not enable public API listeners, the faucet, or a server-wide PQ upgrade.
 See [network rollout gates](pq-network-rollout.md) before planning deployment.
 
@@ -169,7 +169,10 @@ the result as `pqSession` with explicit `stars` to Node. Provide a separate
 32-byte random host seed from encrypted storage, wipe the caller buffer and
 destroy the session signer after closing the client. Never put the seed in
 localStorage, discovery, or the genesis. Only the owning browser realm runs
-the node; this does not enable PQ in the browser wallet UI.
+the node. The browser wallet loads the same pinned public bundle as the launcher,
+validates it before binding the signer, and derives its routing seed from a
+chain/account-specific wallet key and an installation salt. Following tabs
+unlock locally and share the owner’s public state, not its keys.
 
 ### Standalone server candidate (Linux, Node 24.15+)
 

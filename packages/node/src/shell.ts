@@ -83,6 +83,7 @@ globalThis.pubsub = globalThis.pubsub || new Pubsub(true)
 
 declare global {
   var walletStore: Storage
+  var pqWalletStore: Storage
 }
 
 @customElement('app-shell')
@@ -317,7 +318,7 @@ class AppShell extends LiteElement {
       this.nodeStartError = `Unsupported network: ${key}`
       return
     }
-    if (!window.confirm(`Switch to ${next.label}? The browser node will restart and unsaved work will be lost. Finish or note any pending transactions first. Your wallet is shared; chain data stays separate.`)) {
+    if (!window.confirm(`Switch to ${next.label}? The browser node will restart and unsaved work will be lost. Finish or note any pending transactions first. PQ wallets are separate from classical wallets. Chain data stays separate.`)) {
       return
     }
     try {
@@ -335,8 +336,8 @@ class AppShell extends LiteElement {
     const previous = this.wallet
     this.wallet = { ...previous, selectedAccountIndex: index, selectedAccount: account[1] }
     try {
-      await globalThis.walletStore.put('selectedAccount', account[1])
-      await globalThis.walletStore.put('selectedAccountIndex', String(index))
+      await (globalThis.pqWalletStore ?? globalThis.walletStore).put('selectedAccount', account[1])
+      await (globalThis.pqWalletStore ?? globalThis.walletStore).put('selectedAccountIndex', String(index))
       globalThis.pubsub?.publish('identity-change', {
         accounts: this.wallet.accounts,
         selectedAccount: this.wallet.selectedAccount,
@@ -619,18 +620,15 @@ class AppShell extends LiteElement {
   #observePeers = () => this.#refreshNodeStatus()
 
   async #login() {
-    if (!globalThis.walletStore) {
-      // todo: race condition introduced?
-      // for some reason walletStore can't find current wallet
-      globalThis.walletStore = globalThis.walletStore || (await new Storage('wallet', '.leofcoin/wallet'))
-      await walletStore.init()
+    const pq = this.selectedNetworkKey === 'pq'
+    const key = pq ? 'pqWalletStore' : 'walletStore'
+    if (!globalThis[key]) {
+      const name = pq ? 'pq-wallet' : 'wallet'
+      const store = new Storage(name, `.leofcoin/${name}`)
+      await store.init()
+      globalThis[key] = store
     }
-
-    console.log('wallet')
-    console.log(walletStore)
-
-    const hasWallet = Boolean(await walletStore.has('identity'))
-    console.log(hasWallet)
+    const hasWallet = Boolean(await globalThis[key].has('identity'))
 
     const login = this.shadowRoot?.querySelector<LoginScreenElement>('login-screen')
     if (!login) throw new Error('wallet login screen did not render')

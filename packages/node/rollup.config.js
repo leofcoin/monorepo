@@ -103,6 +103,7 @@ await Promise.all([
   cp('src/sw.js', 'www/sw.js')
 ])
 await cp(chainBrowserExports, 'www/chain', { recursive: true })
+await cp('../launch-chain/pq-genesis.json', 'www/chain/pq-genesis.json')
 
 export default [
   {

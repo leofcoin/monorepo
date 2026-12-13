@@ -8,6 +8,8 @@ import test from 'node:test'
 import { validatorPasswordFile } from '../../../../scripts/validator-config.js'
 
 test('PQ validator uses its private host profile, never classical genesis credentials', () => {
+  assert.equal(validatorPasswordFile([], {}), undefined)
+  assert.equal(validatorPasswordFile(['--root', '/custom/data'], { GENESIS_PASSWORD_FILE: '/old' }), undefined)
   assert.equal(validatorPasswordFile(['--network', 'leofcoin:pq'], {}), undefined)
   assert.equal(validatorPasswordFile([], {
     LEOFCOIN_NETWORK: 'leofcoin:pq',
@@ -18,10 +20,12 @@ test('PQ validator uses its private host profile, never classical genesis creden
 
 const execute = promisify(execFile)
 
-test('repository validator defaults to the generated Peach password file independently of cwd', () => {
+const peach = ['--network', 'leofcoin:peach']
+
+test('explicit Peach validator uses the generated password file independently of cwd', () => {
   const expected = new URL('../../../../genesis-credentials/leofcoin-peach/genesis-password.txt', import.meta.url)
-  assert.equal(validatorPasswordFile([], {}), decodeURIComponent(expected.pathname))
-  assert.equal(validatorPasswordFile(['--root', '/custom/data'], {}), decodeURIComponent(expected.pathname))
+  assert.equal(validatorPasswordFile(peach, {}), decodeURIComponent(expected.pathname))
+  assert.equal(validatorPasswordFile([...peach, '--root', '/custom/data'], {}), decodeURIComponent(expected.pathname))
 })
 
 test('explicit password sources and informational commands bypass automatic credentials', () => {
@@ -30,16 +34,16 @@ test('explicit password sources and informational commands bypass automatic cred
   }
   assert.equal(validatorPasswordFile([], { LEOFCOIN_PASSWORD_FILE: '/explicit/file' }), undefined)
   assert.equal(validatorPasswordFile([], { LEOFCOIN_PASSWORD: 'test-only-placeholder' }), undefined)
-  assert.equal(validatorPasswordFile([], { GENESIS_PASSWORD_FILE: '/genesis/password.txt' }), '/genesis/password.txt')
-  assert.equal(validatorPasswordFile([], { GENESIS_PASSWORD_FILE: 'custom/password.txt' }, '/repo'), '/repo/custom/password.txt')
+  assert.equal(validatorPasswordFile(peach, { GENESIS_PASSWORD_FILE: '/genesis/password.txt' }), '/genesis/password.txt')
+  assert.equal(validatorPasswordFile(peach, { GENESIS_PASSWORD_FILE: 'custom/password.txt' }, '/repo'), '/repo/custom/password.txt')
 })
 
 test('custom genesis credentials resolve from the repository without borrowing another network identity', () => {
-  assert.equal(validatorPasswordFile([], { LFC_GENESIS_CREDENTIALS_DIR: '/private/custom' }), '/private/custom/genesis-password.txt')
-  assert.equal(validatorPasswordFile([], { LFC_GENESIS_CREDENTIALS_DIR: 'custom' }, '/repo'), '/repo/custom/genesis-password.txt')
+  assert.equal(validatorPasswordFile(peach, { LFC_GENESIS_CREDENTIALS_DIR: '/private/custom' }), '/private/custom/genesis-password.txt')
+  assert.equal(validatorPasswordFile(peach, { LFC_GENESIS_CREDENTIALS_DIR: 'custom' }, '/repo'), '/repo/custom/genesis-password.txt')
   assert.throws(() => validatorPasswordFile(['--network', 'leofcoin:mainnet'], {}), /non-Peach/)
   assert.throws(() => validatorPasswordFile([], { LEOFCOIN_NETWORK: 'leofcoin:mainnet' }), /non-Peach/)
-  assert.equal(validatorPasswordFile(['--network', 'leofcoin:peach'], { LEOFCOIN_NETWORK: 'leofcoin:mainnet' }), validatorPasswordFile([], {}))
+  assert.equal(validatorPasswordFile(peach, { LEOFCOIN_NETWORK: 'leofcoin:mainnet' }), validatorPasswordFile(peach, {}))
 })
 
 test('missing automatic password file fails before opening an identity or prompting', async () => {

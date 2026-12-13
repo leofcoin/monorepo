@@ -89,6 +89,7 @@ async function restorePqWallet(profile: PqWalletProfile, password: string) {
 export type WalletAccount = [name: string, external: string, internal: string]
 
 export default class IdentityController {
+  readonly network: string
   #walletInput
   #wallet
   #walletRevision = 0
@@ -148,6 +149,14 @@ export default class IdentityController {
     return this.#wallet.sign(hash)
   }
 
+  bindPqNode(chainId: string, address: string) {
+    const wallet = this.#wallet
+    if (this.network !== PQ_NETWORK || !(wallet instanceof PqWallet) || wallet.selectedAccount !== address)
+      throw new Error('Unlock the matching PQ account before starting the node.')
+    wallet.bindChainId(chainId)
+    return wallet
+  }
+
   async signer(address: string) {
     if (!this.#wallet) throw new Error('Unlock your wallet before signing.')
     if (this.#wallet instanceof PqWallet) {
@@ -201,7 +210,7 @@ export default class IdentityController {
         const internal = await (await derived.internal(offset)).address
         if (!external || !internal) throw new Error('Could not derive the new account addresses.')
         const updated: WalletAccount[] = [...accounts, [label, external, internal]]
-        await globalThis.walletStore.put('accounts', JSON.stringify(updated))
+        await (globalThis.pqWalletStore ?? globalThis.walletStore).put('accounts', JSON.stringify(updated))
         return updated
       }
       throw new Error('Saved accounts do not match a supported wallet derivation scheme.')
@@ -256,6 +265,6 @@ export default class IdentityController {
   }
 
   async accounts() {
-    return JSON.parse(await new TextDecoder().decode(await globalThis.walletStore.get('accounts')))
+    return JSON.parse(await new TextDecoder().decode(await (globalThis.pqWalletStore ?? globalThis.walletStore).get('accounts')))
   }
 }

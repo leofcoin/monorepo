@@ -2,6 +2,7 @@ import { html, css, LiteElement, property, customElement, map } from '@vandeuren
 import { render } from 'lit-html'
 import generateAccount from '@leofcoin/generate-account'
 import { PqWallet } from '@leofcoin/pq-wallet'
+import { assertPqStartup, loadPqGenesis, startPqBrowserNode } from '../controllers/pq-browser.js'
 import IdentityController from '../controllers/identity.js'
 import { assertClassicalWalletStartup, assertPqWalletSelection, bindWalletToNode } from '../controllers/wallet-bootstrap.js'
 import { getBrowserTestnetResetFailure } from '../controllers/browser-testnet-reset.js'
@@ -86,20 +87,12 @@ export class LoginScreen extends LiteElement {
     super.disconnectedCallback()
   }
 
-  async getIdentity() {
-    if (!globalThis.walletStore) {
-      if (!globalThis.LeofcoinStorage) {
-        const storage = (await import('@leofcoin/storage')).default
-        globalThis.LeofcoinStorage = globalThis.LeofcoinStorage || storage
-      }
-      globalThis.walletStore = new LeofcoinStorage('wallet')
-    }
+  get #walletStore() {
+    return getSelectedNetwork().key === 'pq' ? globalThis.pqWalletStore : globalThis.walletStore
   }
-  async _hasWallet() {
-    const has = await globalThis.walletStore?.has('identity')
-    console.log(has)
 
-    return has as boolean
+  async _hasWallet() {
+    return Boolean(await this.#walletStore?.has('identity'))
   }
 
   get #pages() {
@@ -242,20 +235,29 @@ export class LoginScreen extends LiteElement {
     this.hasWallet = await this._hasWallet()
 
     if (!this.hasWallet && !this.importing) {
-      wallet = await generateAccount(password, network)
-      await globalThis.walletStore.put('identity', JSON.stringify(wallet.identity))
-      await globalThis.walletStore.put('accounts', JSON.stringify(wallet.accounts))
-      await globalThis.walletStore.put('selectedAccount', wallet.accounts[0][1])
-      await globalThis.walletStore.put('selectedAccountIndex', '0')
+      if (network === 'leofcoin:pq') {
+        const pq = new PqWallet()
+        try {
+          this.decodedMnemonic = await pq.generate()
+          wallet = { identity: await pq.exportProfile(password), accounts: await pq.accounts,
+            selectedAccount: pq.selectedAccount, selectedAccountIndex: 0 }
+        } finally { pq.destroy() }
+      } else wallet = await generateAccount(password, network)
+      await this.#walletStore.put('identity', JSON.stringify(wallet.identity))
+      await this.#walletStore.put('accounts', JSON.stringify(wallet.accounts))
+      await this.#walletStore.put('selectedAccount', wallet.accounts[0][1])
+      await this.#walletStore.put('selectedAccountIndex', '0')
     } else if (this.hasWallet) {
-      const identity = JSON.parse(await new TextDecoder().decode(await globalThis.walletStore.get('identity')))
-      const accounts = JSON.parse(await new TextDecoder().decode(await globalThis.walletStore.get('accounts')))
-      const selectedAccount = await new TextDecoder().decode(await globalThis.walletStore.get('selectedAccount'))
-      const selectedAccountIndexText = await new TextDecoder().decode(await globalThis.walletStore.get('selectedAccountIndex'))
+      const identity = JSON.parse(await new TextDecoder().decode(await this.#walletStore.get('identity')))
+      const accounts = JSON.parse(await new TextDecoder().decode(await this.#walletStore.get('accounts')))
+      const selectedAccount = await new TextDecoder().decode(await this.#walletStore.get('selectedAccount'))
+      const selectedAccountIndexText = await new TextDecoder().decode(await this.#walletStore.get('selectedAccountIndex'))
       const selectedAccountIndex = identity.format === 'leofcoin:pq-wallet-profile' && selectedAccountIndexText !== '0'
         ? NaN : Number(selectedAccountIndexText)
       wallet = { identity, accounts, selectedAccount, selectedAccountIndex }
     }
+    if ((wallet.identity?.format === 'leofcoin:pq-wallet-profile') !== (network === 'leofcoin:pq'))
+      throw new Error('The saved wallet does not match this network.')
     if (wallet.identity?.format === 'leofcoin:pq-wallet-profile') {
       assertPqWalletSelection(wallet)
     } else {
@@ -283,7 +285,11 @@ export class LoginScreen extends LiteElement {
   }
 
   #iUnderstand = () => {
-    if (this.mnemonicShowed && this.passwordShowed) this.#dismiss()
+    if (this.mnemonicShowed && this.passwordShowed) {
+      this.decodedMnemonic = this.mnemonic = ''
+      this.#viewPassword = undefined
+      this.#dismiss()
+    }
   }
 
   #dismiss() {
@@ -298,15 +304,18 @@ export class LoginScreen extends LiteElement {
 
     try {
       await globalThis.identityController.unlock(password)
-      this.mnemonic = wallet.identity.mnemonic
-      this.decodedMnemonic = await decrypt(password, base58.decode(wallet.identity.mnemonic))
+      const pq = wallet.identity.format === 'leofcoin:pq-wallet-profile'
+      if (!pq) {
+        this.mnemonic = wallet.identity.mnemonic
+        this.decodedMnemonic = await decrypt(password, base58.decode(wallet.identity.mnemonic))
+      }
       this.#viewPassword = () => this.#viewPasswordMethod(password)
       this.headline = ''
       this.subline = ''
       this.shadowRoot.querySelector('input:focus')?.blur()
       this.#pages.select('create')
       await this.#handleAfterLogin(wallet)
-      this.loadChain(password)
+      this.loadChain(pq ? undefined : password)
     } catch (e) {
       console.error(e)
       throw e
@@ -318,7 +327,9 @@ export class LoginScreen extends LiteElement {
       const importSection = this.shadowRoot.querySelector('[data-route="import"]')
 
       const _onImport = (result) => {
-        resolve(importSection.querySelector('input').value)
+        const input = importSection.querySelector('input')
+        resolve(input.value)
+        input.value = ''
 
         importSection.querySelector('custom-button').removeEventListener('click', _onImport)
       }
@@ -331,20 +342,25 @@ export class LoginScreen extends LiteElement {
     this.shadowRoot.querySelector('input:focus')?.blur()
     this.#pages.select('import')
     this.headline = 'Import Wallet!'
-    this.subline = 'Paste your encrypted wallet backup or PQ wallet profile to restore the wallet'
-    const encrypted = await this.#waitForKey()
+    this.subline = 'Paste your encrypted backup or PQ recovery phrase'
+    const encrypted = await this.#waitForKey() as string
     try {
       const identityController = new IdentityController(getSelectedNetwork().network)
 
-      const imported = await identityController.import(password, encrypted)
+      const pq = getSelectedNetwork().key === 'pq'
+      const phrase = pq && typeof encrypted === 'string' && !encrypted.trimStart().startsWith('{')
+      const imported = phrase ? new PqWallet() : await identityController.import(password, encrypted)
+      if (pq !== (imported instanceof PqWallet)) {
+        if (imported instanceof PqWallet) imported.destroy()
+        throw new Error('Select the matching network before importing this wallet.')
+      }
       let wallet
       if (imported instanceof PqWallet) {
-        wallet = {
-          identity: JSON.parse(await identityController.export(password)),
-          accounts: await imported.accounts,
-          selectedAccount: imported.selectedAccount,
-          selectedAccountIndex: 0
-        }
+        try {
+          if (phrase) await imported.recover(encrypted.trim())
+          wallet = { identity: await imported.exportProfile(password), accounts: await imported.accounts,
+            selectedAccount: imported.selectedAccount, selectedAccountIndex: 0 }
+        } finally { imported.destroy() }
       } else {
         const multiWIF = new Uint8Array(await encrypt(password, await imported.multiWIF))
         const external = await imported.account(1).external(1)
@@ -361,10 +377,10 @@ export class LoginScreen extends LiteElement {
           selectedAccountIndex: 0
         }
       }
-      await globalThis.walletStore.put('identity', JSON.stringify(wallet.identity))
-      await globalThis.walletStore.put('accounts', JSON.stringify(wallet.accounts))
-      await globalThis.walletStore.put('selectedAccount', wallet.selectedAccount)
-      await globalThis.walletStore.put('selectedAccountIndex', String(wallet.selectedAccountIndex))
+      await this.#walletStore.put('identity', JSON.stringify(wallet.identity))
+      await this.#walletStore.put('accounts', JSON.stringify(wallet.accounts))
+      await this.#walletStore.put('selectedAccount', wallet.selectedAccount)
+      await this.#walletStore.put('selectedAccountIndex', String(wallet.selectedAccountIndex))
       this.importing = false
       await this.#handleLogin(password)
     } catch (error) {
@@ -429,16 +445,30 @@ export class LoginScreen extends LiteElement {
   async #spawnChain(password) {
     await acquireBrowserStorageLease()
     const network = getSelectedNetwork()
+    const wallet = document.querySelector('app-shell').wallet
+    const genesis = network.key === 'pq' ? await loadPqGenesis() : undefined
+    const identity = genesis ? globalThis.identityController.bindPqNode(genesis.chainId, wallet.selectedAccount) : undefined
     let startupPassword = password
     password = undefined
     let follower
     const session = createBrowserNodeTabs({
       network: network.network,
+      scope: genesis ? `${network.network}:${genesis.chainId}:${identity.id}` : network.network,
       start: async () => {
         follower?.uninstall()
         pubsub.publish('node:starting', true)
         const credential = startupPassword
         startupPassword = undefined
+        if (getSelectedNetwork().key !== network.key) throw new Error('Network changed. Reload your browser node.')
+        if (genesis) {
+          const selected = document.querySelector('app-shell').wallet
+          assertPqStartup(selected, credential)
+          if (globalThis.identityController.bindPqNode(genesis.chainId, selected.selectedAccount) !== identity)
+            throw new Error('Wallet changed while waiting for the main tab.')
+          await startPqBrowserNode(genesis, identity)
+          return { chain: globalThis.chain, peernet: globalThis.peernet, pubsub: globalThis.pubsub,
+            stores: Object.fromEntries(TAB_STORES.map(name => [name, globalThis[`${name}Store`]])) }
+        }
         return this.#startOwnedChain(credential)
       },
       onFollower: shared => {
@@ -467,7 +497,7 @@ export class LoginScreen extends LiteElement {
     let importee
     if (direct) {
       importee = await import('@leofcoin/endpoint-clients/direct')
-      globalThis.client = await new importee.default('wss://ws-remote.leofcoin.org', networkVersion)
+      globalThis.client = new importee.default('', networkVersion)
     } else {
       importee = await import('@leofcoin/endpoint-clients/ws')
       globalThis.client = await new importee.default('wss://ws-remote.leofcoin.org', networkVersion)
@@ -478,7 +508,17 @@ export class LoginScreen extends LiteElement {
 
   async loadChain(password, direct = true) {
     try {
-      assertClassicalWalletStartup(document.querySelector('app-shell').wallet)
+      const wallet = document.querySelector('app-shell').wallet
+      const network = getSelectedNetwork()
+      if (network.key === 'pq') {
+        assertPqStartup(wallet, password, direct)
+        if (globalThis.chain) {
+          const current = await globalThis.chain.getChainIdentity()
+          if (current.network !== network.network || current.chainId !== network.chainId ||
+              globalThis.peernet?.selectedAccount !== wallet.selectedAccount)
+            throw new Error('Reload to switch PQ chains or accounts.')
+        }
+      } else assertClassicalWalletStartup(wallet)
       if (globalThis.chain) return
       pubsub.publish('node:starting', true)
       if (getBrowserTestnetResetFailure()) throw new Error(getBrowserTestnetResetFailure())
@@ -928,7 +968,7 @@ export class LoginScreen extends LiteElement {
       <custom-tabs>
         <custom-tab type="round" data-route="json">JSON</custom-tab>
         <custom-tab type="round" data-route="string">String</custom-tab>
-        <custom-tab type="round" data-route="encrypted">Encrypted</custom-tab>
+        ${this.mnemonic ? '<custom-tab type="round" data-route="encrypted">Encrypted</custom-tab>' : ''}
       </custom-tabs>
       <custom-pages attr-for-selected="data-route">
         <flex-wrap-between data-route="json">
@@ -948,7 +988,7 @@ export class LoginScreen extends LiteElement {
         <flex-column data-route="encrypted">
           <h2>Encrypted</h2>
           <p>This is the encrypted version of your mnemonic, requiring your password to unlock.</p>
-          <p>${this.mnemonic}</p>
+          <p>${this.mnemonic || ''}</p>
         </flex-column>
       </custom-pages>
 
@@ -1089,7 +1129,7 @@ export class LoginScreen extends LiteElement {
           <flex-column data-route="import">
             <flex-column data-route="qr"> </flex-column>
 
-            <input type="password" placeholder="multiwif" tabindex="0" autocomplete="off" />
+            <input type="password" placeholder="Wallet backup or PQ recovery phrase" tabindex="0" autocomplete="off" />
 
             <custom-button type="outlined" label="import"></custom-button>
           </flex-column>

@@ -175,7 +175,7 @@ async function main() {
   if (!args.length || args.includes('--interactive')) {
     const interactiveArgs = args.filter(arg => arg !== '--interactive')
     const { validatorPasswordFile } = await import('./validator-config.js')
-    const file = validatorPasswordFile(interactiveArgs)
+    const file = validatorPasswordFile(interactiveArgs, { LEOFCOIN_NETWORK: 'leofcoin:peach', ...process.env })
     if (file) process.env.LEOFCOIN_PASSWORD_FILE = file
     const { runCli } = await import('../packages/launch-chain/exports/cli.js')
     await runCli(['batch', ...interactiveArgs])

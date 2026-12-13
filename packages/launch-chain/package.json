@@ -1,8 +1,9 @@
 {
   "name": "@leofcoin/launch-chain",
-  "version": "0.5.6",
+  "version": "0.6.0",
   "description": "",
   "exports": {
+    "./pq-defaults": "./pq-defaults.js",
     ".": {
       "import": "./exports/index.js",
       "types": "./exports/index.d.ts"
@@ -21,7 +22,9 @@
     "leofcoin-validator": "./exports/validator-cli.js"
   },
   "files": [
-    "exports"
+    "exports",
+    "pq-defaults.js",
+    "pq-genesis.json"
   ],
   "type": "module",
   "scripts": {

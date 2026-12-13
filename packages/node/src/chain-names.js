@@ -1,4 +1,5 @@
 export const KNOWN_NETWORKS = Object.freeze({
+  'leofcoin:pq': 'PQ testnet',
   'leofcoin:mainnet': 'Mainnet (experimental)',
   'leofcoin:peach': 'Peach testnet'
 })

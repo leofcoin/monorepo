@@ -6,7 +6,7 @@ const repositoryRoot = fileURLToPath(new URL('../', import.meta.url))
 export const validatorPasswordFile = (args, env = process.env, root = repositoryRoot) => {
   if (args.some((arg) => ['--help', '-h', '--version', '-v', '--password-file'].includes(arg))) return undefined
   if (env.LEOFCOIN_PASSWORD_FILE || env.LEOFCOIN_PASSWORD) return undefined
-  let network = env.LEOFCOIN_NETWORK || 'leofcoin:peach'
+  let network = env.LEOFCOIN_NETWORK || 'leofcoin:pq'
   for (let index = 0; index < args.length; index++) {
     if (args[index] === '--network') network = args[++index]
   }
