@@ -59,10 +59,13 @@ export async function startPqBrowserNode(genesis, wallet) {
   let chain
   try {
     await new Node({ ...config, pqSession })
+    // Chain publishes chain:ready (and hence node:ready) before resolving
+    // its promise. Install the handle first so subscribers can read the ledger.
     chain = new Chain(config)
-    await chain.ready
     globalThis.chain = chain
+    await chain.ready
   } catch (error) {
+    if (chain && globalThis.chain === chain) delete globalThis.chain
     chain?.stopPeerMonitor()
     if (globalThis.peernet?.identity === identity) void globalThis.peernet.client?.close().catch(() => {})
     pqSession.destroy()

@@ -19,26 +19,16 @@ export class AddressAmount extends LiteElement {
   }
 
   #updateAmount = async () => {
-    console.log(state)
-
     await state.ready
-    console.log(state)
-    console.log(chain)
-
-    let amount
+    const address = this.address
     try {
-      // todo amount should update dynamically
-      amount = await chain.balanceOf(this.address)
-      console.log({ amount })
-    } catch (error) {
-      console.error('Error fetching balance, falling back to remote:', error)
-      try {
-        amount = await globalThis.client.balanceOf(this.address, false)
-      } catch (error) {
-        console.error('Error fetching balance:', error)
-      }
+      const amount = globalThis.chain
+        ? await globalThis.chain.balanceOf(address)
+        : await globalThis.client?.balanceOf(address, false)
+      if (address === this.address) this.amount = amount == null ? 'Unavailable' : formatUnits(BigInt(amount))
+    } catch {
+      if (address === this.address) this.amount = 'Unavailable'
     }
-    this.amount = amount === undefined ? 'Unavailable' : formatUnits(BigInt(amount ?? 0n))
   }
 
   static styles = [

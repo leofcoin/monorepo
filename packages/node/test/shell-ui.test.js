@@ -493,6 +493,8 @@ test('default browser wallet starts the pinned PQ ledger and registers its SPQ r
   assert.match(id, /^pq-peer1:[0-9a-f]{128}$/)
   for (let i = 0; i < 100 && !star.peers.has(id); i++) await new Promise(resolve => setTimeout(resolve, 50))
   assert.ok(star.peers.has(id))
+  const balance = "app.shadowRoot.querySelector('account-select')?.shadowRoot?.querySelector('address-amount')?.amount"
+  await waitFor(`Number(${balance}) === 0`)
   assert.deepEqual(errors, [])
 })
 
@@ -580,7 +582,12 @@ async function createShellFixture(t, pqPort) {
       if (message.error) request.reject(new Error(`${request.method}: ${message.error.message} ${message.error.data || ''}`))
       else request.accept(message.result)
     }
-    if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails.text)
+    if (message.method === 'Runtime.exceptionThrown') {
+      const details = message.params.exceptionDetails
+      const frame = details.stackTrace?.callFrames?.[0]
+      errors.push([details.text, details.exception?.className, frame?.functionName,
+        frame?.url?.split('?')[0], frame?.lineNumber].filter(Boolean).join(' '))
+    }
   })
   const call = (method, params = {}) => new Promise((accept, reject) => {
     const id = ++nextId
