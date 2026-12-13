@@ -10,6 +10,110 @@ with its wallet; never clone or roll back an active validator. The launcher is o
 does not enable public API listeners, the faucet, or a server-wide PQ upgrade.
 See [network rollout gates](pq-network-rollout.md) before planning deployment.
 
+## Shared genesis code
+
+PQ bundles use only `leofcoin:pq-genesis:v3`. Each library is stored once by
+SHA-256 of its UTF-8 bytes. The binary contract field contains ASCII
+`LFC-LIB3`, one policy byte (0 immutable, 1 owner, 2 governance), a one-byte
+count, ordered 32-byte digests and the remaining code.
+The contract hashes therefore bind the dependencies and their order into
+the chain ID. The libraries have no callable address or state of their own.
+
+| Contract | Libraries in execution order |
+| --- | --- |
+| Native token | Meta, Roles, restoreBalances, restoreApprovals, Token, MONETARY_POLICY_AUTHORITY |
+| Validators | Meta, Roles |
+| Contract factory, name service | Meta, PublicVoting, TokenReceiver |
+| DEX factory (optional) | Meta, canonicalPair |
+
+Nodes rebuild and verify the table from reviewed sources, persist each entry
+under `pq:library:<digest>` in the chain store, and pass the verified table to
+workers as part of genesis. Workers resolve the linked code before
+metering, including reads and checkpoint restore. Each contract keeps its own
+sender context, roles, votes and balances. No lookup by mutable name is used.
+
+Earlier experimental bundles are rejected. This is a fresh network, not an
+in-place migration. Do not reuse a data root from a different genesis.
+
+## Publishing contracts on PQ
+
+Pass JavaScript modules directly to the running node, before bundling. Use
+project-relative paths as keys. No module is fetched from npm by validators.
+
+```js
+const project = {
+  code: `import { Meta } from '@leofcoin/standards'
+    import { answer } from './helper.js'
+    export default class Example extends Meta {
+      value() { return answer() }
+    }`,
+  modules: { 'helper.js': 'export function answer() { return 42 }' }
+}
+const address = await chain.createContractAddress(identity.selectedAccount, project)
+const receipt = await chain.deployContract(identity, project)
+await receipt.wait
+console.log(await chain.staticCall(address, 'value'))
+```
+
+The factory still requires an existing native token allowance for its registration
+charge. The signed transaction contains the linked code, constructor arguments
+and only missing library bytes, in dependency order. The normal size fee and
+32 KiB signed transaction limit apply. Wait for confirmation before reusing a
+new library. Each contract can reference up to 32 libraries, with a 64 KiB
+expanded source limit. Each referenced class, function or constant is published
+as its own immutable record, not a separate transaction. The linker follows
+references across modules and drops unused declarations. Identical UTF-8 bytes
+share a digest; differently formatted implementations are not normalized.
+Checkpoints store contract state keyed by address, not copies of source code.
+On restart the worker verifies the contract and library hashes. Full replay
+can reconstruct both stores from signed transactions.
+
+The linker supports static named imports of the genesis libraries from
+`@leofcoin/standards`, plus relative JavaScript modules. Use a named default
+class or a final `return ClassName` as entry, one name per declaration, and
+no top-level side effects. Imports share a lexical scope: use unique names,
+including local bindings, as references are followed conservatively.
+Aliases, cycles, namespace
+imports, package resolution and runtime imports are not supported. Transpile
+TypeScript to JavaScript modules first, preserving imports.
+
+## VM upgrades on PQ
+
+Set `policy` on the project **before** computing its address. The default
+`immutable` rejects upgrades. With `owner` only the verified original deployer
+can sign an upgrade; a contract's mutable roles cannot transfer that right.
+`governance` is mandatory for all genesis contracts and optional for applications.
+The VM dispatches signed top-level factory transactions, not proxy calls.
+
+```js
+// Each validator reviews and builds the exact same replacement project.
+const proposal = await chain.prepareUpgrade(address, replacement)
+console.log(proposal.current, proposal.next)
+await (await chain.voteUpgrade(validator, proposal)).wait
+// Once enough votes have matured, any account can pay to activate that code.
+await (await chain.upgradeContract(payer, address, replacement)).wait
+console.log(chain.contractVersion(address))
+```
+
+A vote is for one address, current implementation and candidate hash. One
+vote per validator per address; a different choice replaces the old one.
+More than two thirds of the validator set at the start of the activation
+block must approve. Votes count at ages 2 through 720 blocks inclusive, only
+for the matching validator set. A one-validator test chain needs one explicit
+vote. Block approval alone is never an upgrade vote. The chain does not produce
+empty blocks: allow other transactions to advance height. Owner upgrades use
+only the activation call, signed by the deployer.
+
+The replacement retains the original constructor arguments, creator, address
+and policy. Its constructor receives saved state as the final argument.
+An optional synchronous `static migrate(oldState)` in the replacement class
+returns the new state. It runs once at activation, not on checkpoint restore.
+The constructor must reproduce the result exactly. Native upgrades must also
+preserve existing state fields and public members. Validators must still review
+behavior: a matching interface does not prove that new code is correct.
+The switch takes effect in canonical transaction order, not retroactively.
+History and votes are checkpointed; old code remains available by hash.
+
 ## Offline operator commands
 
 After the workspace build, initialize a separate encrypted PQ host wallet on

@@ -7,6 +7,10 @@ import { sha512 } from '@noble/hashes/sha2.js'
 import { PqIdentity, PQ_NETWORK, pqAddress, pqPublicKey, verifyPqDigest,
   encodePqPaymentAddress, decodePqPaymentAddress } from '../exports/pq.js'
 import { createPqGenesis, validatePqGenesis } from '../exports/pq-genesis.js'
+import { recordVote, requireApproval, UPGRADE_DELAY, VOTE_LIFETIME } from '../exports/contract-linker.js'
+import { compileContract, prepareLibraries, verifyDeployment, resolveContractSource, linkedParts } from '../exports/contract-linker.js'
+import bytecodes from '../src/bytecodes.json' with { type: 'json' }
+import dexSource from '../src/dex-factory-source.json' with { type: 'json' }
 import { verifyIdentityDigest } from '../exports/identity-signature.js'
 import { signTransaction, createTransactionHash, MAX_TRANSACTION_BYTES } from '../exports/index.js'
 import { TransactionMessage, ContractMessage } from '@leofcoin/messages'
@@ -103,6 +107,102 @@ test('PQ and classical policies do not downgrade; legacy Schnorr verification is
     assert.ok(tx.encoded.length < MAX_TRANSACTION_BYTES)
     assert.equal(verifyPqDigest(raw.from, fromBase58(tx.decoded.signature), await createTransactionHash(tx), chain), true)
   } finally { pq.destroy() }
+})
+
+test('upgrade governance counts distinct, mature votes for one implementation and validator set', () => {
+  const members = ['a', 'b', 'c', 'd'], hash = 'A'.repeat(60), other = 'B'.repeat(60)
+  let ballot
+  const vote = (voter, implementation = hash) => {
+    ballot = recordVote(ballot, members, { voter, implementation, height: 5 })
+  }
+  const height = 5 + UPGRADE_DELAY
+  assert.throws(() => vote('outsider'), /validator/)
+  vote('a')
+  assert.throws(() => vote('a'), /Duplicate/)
+  vote('b')
+  vote('c', other)
+  assert.throws(() => requireApproval(ballot, members, hash, height), /quorum/)
+  vote('c')
+  assert.throws(() => requireApproval(ballot, members, hash, height - 1), /delay/)
+  assert.throws(() => requireApproval(ballot, members.slice(0, 3), hash, height), /approval/)
+  assert.throws(() => requireApproval(ballot, members, hash, 6 + VOTE_LIFETIME), /quorum/)
+  requireApproval(ballot, [...members].reverse(), hash, height)
+})
+
+test('PQ libraries isolate reviewed declarations, preserve original implementations and reject obsolete formats', async t => {
+  const identity = new PqIdentity(randomBytes(64))
+  t.after(() => identity.destroy())
+  const creator = identity.selectedAccount
+  const genesis = await createPqGenesis({ creator, target: '100', initial: '100', allocations: [{ address: creator, amount: '100' }] })
+  await assert.rejects(validatePqGenesis({ ...genesis, schema: 'obsolete' }), /Invalid PQ genesis/)
+  assert.ok(Object.isFrozen(genesis.libraries))
+  const libraries = Object.entries(genesis.libraries)
+  const referenced = new Set()
+  for (const [hash, source] of libraries) assert.equal(createHash('sha256').update(source).digest('hex'), hash)
+  const [key, code] = libraries[0]
+  for (const invalid of [undefined, Object.fromEntries(libraries.slice(1)),
+    { ...genesis.libraries, [key]: code + ' ' }, { ...genesis.libraries, extra: code }])
+    await assert.rejects(validatePqGenesis({ ...genesis, libraries: invalid }), /library mismatch/)
+
+  let originalSize = 0, linkedSize = libraries.reduce((sum, [, source]) => sum + Buffer.byteLength(source), 0)
+  for (const [name, encoded] of Object.entries(genesis.bytecodes)) {
+    const { contract } = new ContractMessage(encoded).decoded
+    const original = name === 'dexFactory' ? utf8.encode(dexSource) : new ContractMessage(bytecodes[name]).decoded.contract
+    const { hashes, body } = linkedParts(contract)
+    assert.equal(linkedParts(contract).policy, 'governance')
+    for (const hash of hashes) referenced.add(hash)
+    assert.match(body, /^class \w+/)
+    assert.doesNotMatch(body, /class Meta\b|const canonicalPair=|const MONETARY_POLICY_AUTHORITY=/)
+    let restored = resolveContractSource(contract, genesis.libraries)
+    // Reverse the two lifted calls and compare every byte with the reviewed input.
+    if (name === 'nativeToken') {
+      for (const helper of ['restoreBalances', 'restoreApprovals']) {
+        const prefix = 'const ' + helper + '='
+        const source = hashes.map(hash => genesis.libraries[hash]).find(code => code.startsWith(prefix))
+        assert.ok(source)
+        restored = restored.replace(source, '').replace(helper + '(', '(' + source.slice(prefix.length, -1) + ')(')
+      }
+    }
+    assert.deepEqual(utf8.encode(restored), original)
+    originalSize += original.length
+    linkedSize += contract.length
+  }
+  assert.deepEqual(referenced, new Set(Object.keys(genesis.libraries)))
+  assert.ok(linkedSize < originalSize)
+})
+
+test('links transitive modules once, binds arguments and rejects missing, substituted or redundant code', async t => {
+  const identity = new PqIdentity(randomBytes(64))
+  t.after(() => identity.destroy())
+  const creator = identity.selectedAccount
+  const genesis = await createPqGenesis({ creator, target: '100', initial: '100', allocations: [{ address: creator, amount: '100' }] })
+  const code = "import {Token} from '@leofcoin/standards'; import {sum} from './math/sum.js'; export default class Coin extends Token { value() { return sum() } }"
+  const modules = { 'math/sum.js': "import {n} from '../number.js'; export function sum(){return n+1}", 'number.js': 'export const n = 3' }
+  const { contract, libraries } = compileContract(genesis, { code, modules })
+  const additions = prepareLibraries(contract, genesis.libraries, libraries)
+  assert.equal(additions.length, 2)
+  const extra = compileContract(genesis, {
+    code: code.replace('{sum}', '{sum,unused}'),
+    modules: { ...modules, 'math/sum.js': 'export const n = 3; export function sum(){return n+1} export function unused(){return 99}' }
+  })
+  assert.deepEqual(extra.contract, contract)
+  assert.deepEqual(extra.libraries, libraries)
+  assert.equal(linkedParts(contract).body, 'class Coin extends Token { value() { return sum() } }\nreturn Coin')
+  assert.ok(Object.values(libraries).some(code => code.startsWith('const restoreBalances=')))
+  const args = ['Test', 'T', 18]
+  const hash = await new ContractMessage({ creator, contract, constructorParameters: args }).hash()
+  const check = (parts, available = genesis.libraries) => verifyDeployment(creator, [hash, contract, args, parts], available)
+  const verified = await check(additions)
+  const all = { ...genesis.libraries, ...verified.libraries }
+  assert.deepEqual(prepareLibraries(contract, all, libraries), [])
+  assert.equal((await check([], all)).source, verified.source)
+  await assert.rejects(check(additions, all), /redundant/)
+  await assert.rejects(check([]), /Missing/)
+  await assert.rejects(check([...additions].reverse()), /hash mismatch/)
+  await assert.rejects(verifyDeployment(creator, [hash, contract, [], additions], genesis.libraries), /address mismatch/)
+  assert.throws(() => compileContract(genesis, { code }), /Missing contract module/)
+  assert.throws(() => compileContract(genesis, { code, modules: { ...modules,
+    'number.js': "import {sum} from './math/sum.js'; export const n = sum()" } }), /Circular/)
 })
 
 test('PQ genesis is deterministic, immutable, chain-ID verified, linked, and leaves bundled addresses alone', async () => {

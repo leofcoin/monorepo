@@ -25,7 +25,7 @@ export const methods = (file, className, names) => {
   }).join('\n')
 }
 const applicationMethods = methods('../../src/chain.ts', 'Chain', [
-  '#addBlock', '#applyBlock', 'applyRecoveredBlock', '#executeTransaction', '#handleTransaction'
+  '#addBlock', '#applyBlock', '#isDeployment', 'applyRecoveredBlock', '#executeTransaction', '#handleTransaction'
 ])
 const stateMethods = methods('../../src/state.ts', 'State', [
   'withCanonicalState', 'canonicalTip', 'syncChain', '#syncChain', '#loadBlocks', 'restoreChain'

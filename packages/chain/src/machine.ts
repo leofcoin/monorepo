@@ -10,6 +10,7 @@ import { writeCheckpoint, type Checkpoint, type CheckpointSnapshot } from './hel
 import { ReadOnlyMachine, type ReadSeed } from './read-only-machine.js'
 import type { TransactionExecution } from '@leofcoin/workers/machine-worker'
 import { assertPqGenesis, type PqGenesis } from '@leofcoin/lib/pq-genesis'
+import { linkedParts } from '@leofcoin/lib/contract-linker'
 import { BlockMessage } from '@leofcoin/messages'
 import type { BlockInMemory, ChainTip } from './types.js'
 
@@ -164,7 +165,8 @@ export default class Machine {
         }
         if (data.question === 'contract' || data.question === 'transaction') {
           try {
-            const input = await peernet.get(data.input, data.question)
+            const input = this.genesis && data.question === 'contract'
+              ? await globalThis.contractStore.get(data.input) : await peernet.get(data.input, data.question)
             if (input === undefined) {
               this.worker.postMessage({ id: data.id, error: `could not get ${data.question} @${data.input}` })
               this.wantList.push(data.input)
@@ -192,6 +194,43 @@ export default class Machine {
     }
   }
 
+  // Only checkpoint state keys determine which deployments exist. Content left
+  // by an interrupted write must never make a library available to consensus.
+  async #persistCode(snapshot: CheckpointSnapshot) {
+    const { libraries = {}, deployments = {}, ...info } = snapshot.info
+    for (const [hash, source] of Object.entries(libraries)) {
+      if (this.states.info.libraries?.[hash] === source) continue
+      await globalThis.chainStore.put('pq:library:' + hash, new TextEncoder().encode(source))
+    }
+    for (const [address, encoded] of Object.entries(deployments)) {
+      if (this.states.info.deployments?.[address] === encoded) continue
+      await globalThis.contractStore.put(address, new ContractMessage(encoded).encoded)
+    }
+    return { ...snapshot, info }
+  }
+
+  async #restoreCode(snapshot: CheckpointSnapshot, genesis: PqGenesis) {
+    const deployments: Record<string, string> = {}
+    const libraries: Record<string, string> = {}
+    const builtins = new Set(Object.values(genesis.addresses))
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+    const versions = snapshot.info.upgrades?.versions
+    if (!versions || !snapshot.info.upgrades?.ballots) throw new Error('Missing PQ upgrade checkpoint')
+    const hashes = new Set([...Object.keys(snapshot.states), ...Object.values(versions).flat()])
+    for (const address of hashes) {
+      if (builtins.has(address)) continue
+      const bytes = await globalThis.contractStore.get(address)
+      const message = new ContractMessage(bytes)
+      if (await message.hash() !== address) throw new Error('Checkpoint deployment hash mismatch')
+      deployments[address] = Uint8Array.from(message.encoded).toString()
+      for (const hash of linkedParts(message.decoded.contract).hashes) {
+        if (Object.hasOwn(genesis.libraries, hash) || Object.hasOwn(libraries, hash)) continue
+        libraries[hash] = decoder.decode(await globalThis.chainStore.get('pq:library:' + hash))
+      }
+    }
+    return { ...snapshot, info: { ...snapshot.info, deployments, libraries } }
+  }
+
   async updateState(strict = false) {
     try {
       const snapshot = await this.#askWorker('snapshot')
@@ -203,7 +242,8 @@ export default class Machine {
       }
       snapshot.accounts = accounts
       const generation = this.#checkpointGeneration + 1
-      await writeCheckpoint(stateStore, snapshot, generation, Object.values(this.genesis?.addresses ?? genesisContracts))
+      const durable = this.genesis ? await this.#persistCode(snapshot) : snapshot
+      await writeCheckpoint(stateStore, durable, generation, Object.values(this.genesis?.addresses ?? genesisContracts))
       // Advance the in-memory durable tip only after the complete record succeeds.
       this.#checkpointGeneration = generation
       this.states = snapshot
@@ -219,6 +259,8 @@ export default class Machine {
     const identity = await createChainIdentity(this.genesis ? 'leofcoin:pq' : chainNetwork(), this.genesis?.addresses ?? addresses)
     this.#chainId = identity.chainId
     if (checkpoint) {
+      if (this.genesis && !checkpoint.snapshot.info.deployments)
+        checkpoint = { ...checkpoint, snapshot: await this.#restoreCode(checkpoint.snapshot, this.genesis) }
       this.#checkpointGeneration = checkpoint.generation
       this.states = checkpoint.snapshot
     }
@@ -290,7 +332,7 @@ export default class Machine {
   ): Promise<any> {
     if (this.#closed) throw new Error('State machine is closed')
     try {
-      if (contract === (this.genesis?.addresses.contractFactory ?? contractFactory) && method === 'registerContract') {
+      if (!this.genesis && contract === contractFactory && method === 'registerContract') {
         if (typeof parameters[0] !== 'string') throw new Error('contract hash required')
         if (await this.has(parameters[0])) throw new Error(`duplicate contract @${parameters[0]}`)
         let message
@@ -350,6 +392,24 @@ export default class Machine {
   async executeTransactions(transactions: TransactionExecution[]): Promise<void> {
     const result = await this.#askWorker('executeTransactions', transactions, 30_000 * Math.max(1, transactions.length))
     if (result !== true) throw new Error('Worker did not acknowledge transaction execution batch')
+  }
+
+  // Never run speculative constructors in the canonical worker. No checkpoint,
+  // account, contract or transaction writes are performed by executeTransactions.
+  async previewDeployments(transactions: TransactionExecution[], rewards: Array<[string, bigint]>) {
+    if (!this.genesis || !this.#readSnapshot) throw new Error('Missing PQ deployment snapshot')
+    const snapshot = { ...this.#readSnapshot, chainId: this.#chainId, accounts: {} } as CheckpointSnapshot
+    const trial = new Machine(await this.getBlocks(), { generation: 0, snapshot }, this.genesis)
+    try {
+      await trial.ready
+      await trial.executeTransactions(transactions)
+      const upgrade = [...transactions].reverse().find(tx => tx.to === this.genesis.addresses.contractFactory &&
+        tx.method === 'upgradeContract' && tx.params[0] === this.genesis.addresses.nativeToken)
+      if (upgrade && rewards.some(([, amount]) => amount > 0n)) {
+        try { await trial.settleRewards(rewards) }
+        catch (error) { throw Object.assign(error, { transactionHash: upgrade.hash }) }
+      }
+    } finally { trial.close() }
   }
 
   settleRewards(rewards: Array<[string, bigint]>): Promise<bigint> {

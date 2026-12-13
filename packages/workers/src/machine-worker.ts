@@ -6,6 +6,8 @@ import bytecodes from '@leofcoin/lib/bytecodes.json' with { type: 'json' }
 import { MONETARY_POLICY_AUTHORITY, MAX_BLOCK_TRANSACTIONS, supportsMonetaryPolicy } from '@leofcoin/lib'
 import EasyWorker from './binary-worker.js'
 import { validatePqGenesis, type PqGenesis } from '@leofcoin/lib/pq-genesis'
+import { verifyDeployment, resolveContractSource, libraryHash, linkedParts } from '@leofcoin/lib/contract-linker'
+import { checkBallot, electorate, recordVote, requireApproval, validImplementation, type Upgrades } from '@leofcoin/lib/contract-linker'
 import LittlePubSub from '@vandeurenglenn/little-pubsub'
 import { DEFAULT_CONTRACT_EXECUTION_UNITS, ExecutionMeter, instrumentContractSource } from './execution-meter.js'
 import { createCryptoBridge, DeterministicCrypto } from './deterministic-crypto.js'
@@ -40,6 +42,8 @@ let totalBlocks: bigint
 let blocks = []
 let contracts = {}
 let contractDefinitions = {}
+let libraries: Record<string, string> = {}
+let deployments: Record<string, string> = {}
 const readCodeCache = new Map<string, { decoded: any; encoded: Uint8Array; source: string; size: number }>()
 let readCodeBytes = 0
 let readOnly = false
@@ -178,7 +182,7 @@ const instantiateContract = async (hash: string, state?) => {
 }
 
 const snapshotContract = (contract: string) => {
-  if (!activeExecution || activeExecution.snapshots.has(contract)) return
+  if (!activeExecution || activeExecution.snapshots.has(contract) || activeExecution.deployed.has(contract)) return
   if (!contracts[contract]) throw new Error(`contract ${contract} is not loaded`)
   activeExecution.snapshots.set(contract, cloneState(contracts[contract].state))
 }
@@ -301,14 +305,130 @@ export interface TransactionExecution {
   feePayments: { payments: Array<{ to: string; amount: bigint }>; burned: bigint }
 }
 
+let upgrades: Upgrades = { versions: {}, ballots: {} }
+const implementation = (address: string) => upgrades.versions[address]?.at(-1) ?? address
+const originalCode = (address: string) => {
+  const name = Object.keys(pqGenesis.addresses).find(key => pqGenesis.addresses[key] === address)
+  return name ? pqGenesis.bytecodes[name] : deployments[address]
+}
+const same = (left, right) => {
+  const a = encodeValue(left), b = encodeValue(right)
+  return a.length === b.length && a.every((byte, i) => byte === b[i])
+}
+
+function validateNative(address: string, previous, candidate) {
+  // Existing native state and public API are protocol dependencies. Migrations
+  // may add fields but cannot rewrite e.g. balances, validators or role grants.
+  for (const [key, value] of Object.entries(previous.state)) {
+    if (!Object.hasOwn(candidate.state, key) || !same(candidate.state[key], value))
+      throw new Error('Native upgrade changed protected state: ' + key)
+  }
+  for (let proto = Object.getPrototypeOf(previous); proto && proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) {
+    for (const key of Object.getOwnPropertyNames(proto)) {
+      if (key === 'constructor') continue
+      const old = Object.getOwnPropertyDescriptor(proto, key)
+      let replacement
+      for (let p = Object.getPrototypeOf(candidate); p && p !== Object.prototype && !replacement; p = Object.getPrototypeOf(p))
+        replacement = Object.getOwnPropertyDescriptor(p, key)
+      if (!replacement || typeof replacement.value !== typeof old.value || typeof replacement.get !== typeof old.get)
+        throw new Error('Missing native member: ' + key)
+    }
+  }
+  if (address === addresses.validators && !same(previous.validators, candidate.validators))
+    throw new Error('Upgrade changed validator membership')
+  if (address === nativeToken && (candidate.totalSupply !== previous.totalSupply ||
+      candidate.targetSupply !== previous.targetSupply ||
+      !candidate.hasRole(MONETARY_POLICY_AUTHORITY, 'MINT') || !candidate.hasRole(MONETARY_POLICY_AUTHORITY, 'BURN')))
+    throw new Error('Upgrade changed monetary policy')
+}
+
+async function changeImplementation(sender: string, method: string, params: unknown[], members: string[]) {
+  const [address, current, next, code, additions] = params
+  const voting = method === 'voteUpgrade'
+  if (params.length !== (voting ? 3 : 5) || !validImplementation(address) || !Object.hasOwn(contracts, address) ||
+      current !== implementation(address) || !validImplementation(next) || current === next)
+    throw new Error('Invalid or stale contract upgrade')
+  const original = new ContractMessage(originalCode(address)).decoded
+  const { policy } = linkedParts(original.contract)
+  const native = Object.values(pqGenesis.addresses).includes(address)
+  if (policy === 'immutable' || (native && policy !== 'governance')) throw new Error('Immutable contract')
+  const height = Number(lastBlock.index) + 1
+  const ballots = { ...upgrades.ballots }
+  if (voting) {
+    if (policy !== 'governance') throw new Error('Contract has no validator governance')
+    ballots[address] = recordVote(ballots[address], members, { voter: sender, implementation: next, height })
+    upgrades = { ...upgrades, ballots }
+    return
+  }
+  if (policy === 'governance') requireApproval(ballots[address], members, next, height)
+  else if (original.creator !== sender) throw new Error('Only the original owner may upgrade')
+  const verified = await verifyDeployment(original.creator, [next, code, original.constructorParameters, additions],
+    { ...pqGenesis.libraries, ...libraries })
+  if (linkedParts(verified.message.decoded.contract).policy !== policy) throw new Error('Upgrade policy mismatch')
+  const previous = contracts[address]
+  const before = cloneState(previous.state)
+  const blocked = () => { throw new Error('Contract calls disabled during upgrade') }
+  globalThis.msg = Object.freeze({ sender: original.creator, contract: address, call: blocked, staticCall: blocked })
+  globalThis.state = { peers: [], lastBlock: { index: lastBlock.index, hash: lastBlock.hash } }
+  const source = instrumentContractSource(verified.source, true)
+  const Replacement = new Function('__lfcMeter', 'Date', 'crypto', source)(meterBridge, dateBridge, cryptoBridge)
+  const migrated = Object.hasOwn(Replacement, 'migrate') ? Replacement.migrate(cloneState(before)) : before
+  if (!migrated || typeof migrated !== 'object' || Array.isArray(migrated) || migrated instanceof Promise)
+    throw new Error('Expected synchronous migration returning state')
+  const candidate = new Replacement(...cloneState(original.constructorParameters), cloneState(migrated))
+  if (candidate.creator !== original.creator || !same(candidate.state, migrated))
+    throw new Error('Upgrade did not preserve creator or restore migrated state')
+  if (native) validateNative(address, previous, candidate)
+  // Everything above can fail. Publish the new definition only after all checks.
+  delete ballots[address]
+  const versions = { ...upgrades.versions, [address]: [...(upgrades.versions[address] ?? []), next] }
+  if (!Object.values(pqGenesis.addresses).includes(next))
+    deployments = { ...deployments, [next]: verified.message.encoded.toString() }
+  libraries = { ...libraries, ...verified.libraries }
+  upgrades = { versions, ballots }
+  contractDefinitions[address] = { ...contractDefinitions[address], Contract: Replacement }
+  contracts[address] = candidate
+}
+
+function verifyUpgradeHistory(state, height: number) {
+  if (!upgrades || !upgrades.ballots || !upgrades.versions ||
+      [upgrades.versions, upgrades.ballots].some(map => typeof map !== 'object' || Array.isArray(map)))
+    throw new Error('Invalid upgrade checkpoint')
+  const known = new Set(Object.keys(state))
+  for (const [address, history] of Object.entries(upgrades.versions)) {
+    if (!known.has(address) || !Array.isArray(history) || !history.length)
+      throw new Error('Invalid contract upgrade history')
+    const original = new ContractMessage(originalCode(address)).decoded
+    const { policy } = linkedParts(original.contract)
+    let previous = address
+    for (const hash of history) {
+      if (!validImplementation(hash) || hash === previous || !originalCode(hash))
+        throw new Error('Invalid contract implementation')
+      const next = new ContractMessage(originalCode(hash)).decoded
+      if (policy === 'immutable' || policy !== linkedParts(next.contract).policy ||
+          original.creator !== next.creator || !same(original.constructorParameters, next.constructorParameters))
+        throw new Error('Checkpoint implementation mismatch')
+      previous = hash
+    }
+  }
+  for (const [address, ballot] of Object.entries(upgrades.ballots)) {
+    if (!known.has(address) || linkedParts(new ContractMessage(originalCode(address)).decoded.contract).policy !== 'governance')
+      throw new Error('Invalid upgrade ballot target')
+    checkBallot(ballot, height)
+  }
+}
+
 const _ = {
   get,
   runContract: async ({ decoded, hash, encoded }, state?) => {
     const topLevelDeployment = !activeExecution
     try {
       if (topLevelDeployment) beginExecution(`deploy:${hash}`, Number(lastBlock.timestamp ?? 0))
-      const cached = readOnly ? readCodeCache.get(hash) : undefined
-      const source = cached?.source ?? instrumentContractSource(new TextDecoder().decode(decoded.contract))
+      const codeHash = implementation(hash)
+      const cached = readOnly ? readCodeCache.get(codeHash) : undefined
+      const source = cached?.source ?? instrumentContractSource(pqGenesis
+        ? resolveContractSource(decoded.contract, { ...pqGenesis.libraries, ...libraries })
+        : new TextDecoder().decode(decoded.contract), Boolean(pqGenesis))
       if (readOnly && !cached) {
         const size = encoded.byteLength + source.length * 2
         if (size <= 8 * 1024 * 1024) {
@@ -317,7 +437,7 @@ const _ = {
             readCodeBytes -= readCodeCache.get(oldest).size
             readCodeCache.delete(oldest)
           }
-          readCodeCache.set(hash, { decoded: cloneState(decoded), encoded: encoded.slice(), source, size })
+          readCodeCache.set(codeHash, { decoded: cloneState(decoded), encoded: encoded.slice(), source, size })
           readCodeBytes += size
         }
       }
@@ -350,6 +470,12 @@ const _ = {
   execute: async ({ contract, method, params, sender, executionSeed, executionTimestamp, executionRandomness }) => {
     if (readOnly) throw new Error('Read-only worker cannot execute canonical transactions')
     const topLevel = !activeExecution
+    const factory = pqGenesis && contract === addresses.contractFactory
+    const registering = factory && method === 'registerContract'
+    if (factory && (method === 'upgradeContract' || method === 'voteUpgrade'))
+      throw new Error('Upgrade requires a signed transaction in a block')
+    if (registering && !topLevel) throw new Error('Deployment requires a signed top-level transaction')
+    const previousLibraries = libraries, previousDeployments = deployments
     try {
       if (topLevel) {
         const seed = executionSeed ?? `${contract}:${method}:${JSON.stringify(params, jsonStringifyBigInt)}`
@@ -366,6 +492,17 @@ const _ = {
       }
       let result
 
+      if (registering) {
+        const { address, message, libraries: additions } = await verifyDeployment(sender, params,
+          { ...pqGenesis.libraries, ...libraries })
+        if (Object.hasOwn(contracts, address)) throw new Error('Duplicate contract deployment')
+        libraries = { ...libraries, ...additions }
+        deployments = { ...deployments, [address]: message.encoded.toString() }
+        await _.runContract({ hash: address, decoded: message.decoded, encoded: message.encoded })
+        if (contracts[address].creator !== sender || !contracts[address].state ||
+          typeof contracts[address].state !== 'object') throw new Error('Invalid contract creator or state')
+        params = [address]
+      }
       if (sender) globalThis.msg = createMessage(sender, contract)
       snapshotContract(contract)
 
@@ -403,7 +540,11 @@ const _ = {
       // state.put(result)
       return result
     } catch (e) {
-      if (topLevel && activeExecution) await rollbackExecution()
+      if (topLevel && activeExecution) {
+        libraries = previousLibraries
+        deployments = previousDeployments
+        await rollbackExecution()
+      }
       console.log({ e })
       throw new Error(
         `error: ${e.message}
@@ -445,10 +586,30 @@ const _ = {
     if (readOnly) throw new Error('Read-only worker cannot execute canonical transactions')
     if (!Array.isArray(transactions) || transactions.length > MAX_BLOCK_TRANSACTIONS)
       throw new Error('Invalid transaction execution batch')
+    const isUpgrade = (tx: TransactionExecution) => pqGenesis && tx.to === addresses.contractFactory &&
+      (tx.method === 'voteUpgrade' || tx.method === 'upgradeContract')
+    // One immutable electorate per block; a call earlier in the batch cannot
+    // authorize its own validator set. Nested calls never enter this path.
+    const members = transactions.some(isUpgrade)
+      ? cloneState(await get({ contract: addresses.validators, method: 'validators', params: [] })) : []
     for (const transaction of transactions) {
       try {
         const { payments, burned } = transaction.feePayments
         if (payments.length || burned > 0n) await _.collectFee({ from: transaction.from, payments, burned })
+        if (isUpgrade(transaction)) {
+          const previousMessage = globalThis.msg, previousState = globalThis.state
+          beginExecution(transaction.hash, transaction.timestamp)
+          try {
+            await changeImplementation(transaction.from, transaction.method, transaction.params, members)
+            totalTransactions++
+          } finally {
+            activeMeter = undefined
+            activeCrypto = undefined
+            globalThis.msg = previousMessage
+            globalThis.state = previousState
+          }
+          continue
+        }
         await _.execute({
           contract: transaction.to, method: transaction.method, params: transaction.params,
           sender: transaction.from, executionSeed: transaction.hash, executionTimestamp: transaction.timestamp,
@@ -459,6 +620,14 @@ const _ = {
           transactionHash: transaction.hash
         })
       }
+    }
+    // Discard votes when membership changes, even if a future block reinstates
+    // exactly the same validators. Never revive the old electorate's approvals.
+    if (pqGenesis && Object.keys(upgrades.ballots).length) {
+      const current = await get({ contract: addresses.validators, method: 'validators', params: [] })
+      const id = electorate(current)
+      const ballots = Object.fromEntries(Object.entries(upgrades.ballots).filter(([, ballot]) => ballot.electorate === id))
+      upgrades = { ...upgrades, ballots }
     }
     return true
   },
@@ -496,6 +665,33 @@ const _ = {
       activeCrypto = undefined
     }
     let { peerid, fromState, state, info } = message
+    libraries = {}
+    deployments = {}
+    upgrades = { versions: {}, ballots: {} }
+    if (pqGenesis && fromState) {
+      upgrades = info?.upgrades
+      libraries = info?.libraries ?? {}
+      deployments = info?.deployments ?? {}
+      // An intra-block static call can see votes before addLoadedBlock advances the tip.
+      verifyUpgradeHistory(state, Number(message.lastBlock.index) + (readOnly ? 1 : 0))
+      const historical = new Set(Object.values(upgrades.versions).flat())
+      const referenced = new Set<string>()
+      for (const [hash, encoded] of Object.entries(deployments)) {
+        if ((!Object.hasOwn(state, hash) && !historical.has(hash)) || Object.values(pqGenesis.addresses).includes(hash))
+          throw new Error('Invalid checkpoint deployment')
+        const contract = new ContractMessage(encoded)
+        if (await contract.hash() !== hash) throw new Error('Checkpoint deployment hash mismatch')
+        for (const digest of linkedParts(contract.decoded.contract).hashes) referenced.add(digest)
+      }
+      for (const [hash, code] of Object.entries(libraries))
+        if (!referenced.has(hash) || Object.hasOwn(pqGenesis.libraries, hash) || typeof code !== 'string' || libraryHash(code) !== hash)
+          throw new Error('Invalid checkpoint library')
+      for (const digest of referenced)
+        if (!Object.hasOwn(libraries, digest) && !Object.hasOwn(pqGenesis.libraries, digest)) throw new Error('Missing checkpoint library')
+      for (const address of Object.keys(state))
+        if (!Object.values(pqGenesis.addresses).includes(address) && !Object.hasOwn(deployments, address))
+          throw new Error('Missing checkpoint deployment')
+    }
     if (readOnly) readBaseline = stateFingerprint(state)
 
     globalThis.peerid = peerid
@@ -516,20 +712,21 @@ const _ = {
       }
 
       const setState = async (address, state?) => {
-        if (readOnly && readCodeCache.has(address)) {
+        const codeHash = implementation(address)
+        if (readOnly && readCodeCache.has(codeHash)) {
           // Re-evaluate the cached instrumented source, never reuse a live class:
           // static fields and lexical closure variables must not leak between reads.
-          const cached = readCodeCache.get(address)
+          const cached = readCodeCache.get(codeHash)
           await _.runContract({ hash: address, decoded: cached.decoded, encoded: cached.encoded }, state)
           return
         }
-        const contractBytes = await resolveContract(address)
+        const contractBytes = deployments[codeHash] ?? await resolveContract(codeHash)
         if (!contractBytes || contractBytes === address) {
           addToWantList(address)
           throw new Error(`Checkpoint contract unavailable: ${address}`)
         }
         const contract = await new ContractMessage(contractBytes)
-        if (await contract.hash() !== address) throw new Error(`Checkpoint contract hash mismatch: ${address}`)
+        if (await contract.hash() !== codeHash) throw new Error(`Checkpoint contract hash mismatch: ${address}`)
 
         await _.runContract({ hash: address, decoded: contract.decoded, encoded: contract.encoded }, state)
       }
@@ -614,7 +811,8 @@ const _ = {
   snapshot: async () => {
     const states = {}
     for (const address of Object.keys(contracts)) states[address] = cloneState(await get({ contract: address, method: 'state', params: [] }))
-    return { lastBlock: cloneState(lastBlock), states, info: { ...snapshotCounters(), totalBlocks } }
+    const linked = pqGenesis ? { libraries, deployments, upgrades } : {}
+    return { lastBlock: cloneState(lastBlock), states, info: { ...snapshotCounters(), totalBlocks, ...linked } }
   },
   addLoadedBlock: (block) => {
     const size = formatBytes(encodeValue(block).length)

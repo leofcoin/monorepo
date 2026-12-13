@@ -89,7 +89,7 @@ const blockEntry = (block) => {
  * Adds deterministic checkpoints without changing the contract wire format.
  * The exact transformation is protocol code and must remain identical on every node.
  */
-export const instrumentContractSource = (source: string): string => {
+export const instrumentContractSource = (source: string, linked = false): string => {
   const ast: any = parse(source, {
     allowAwaitOutsideFunction: false,
     allowReturnOutsideFunction: true,
@@ -99,6 +99,7 @@ export const instrumentContractSource = (source: string): string => {
   const edits: Edit[] = [{ start: 0, end: 0, text: '__lfcMeter.tick();' }]
 
   walk(ast, undefined, (node, parent) => {
+    if (linked && node.type === 'ImportExpression') throw new ContractDeterminismError('dynamic import')
     if (node.type === 'Identifier' && node.name === 'Date' && !isPropertyName(node, parent)) {
       const isDeterministicNow =
         parent?.type === 'MemberExpression' &&

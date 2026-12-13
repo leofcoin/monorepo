@@ -444,7 +444,29 @@ export default class Chain extends VersionControl {
         })
       )
     }
+    if (this.genesis && transactions.some(tx => this.#isDeployment(tx))) {
+      await this.#previewDeployments(transactions, feeEntries, validatorAddresses, policy.burnBasisPoints,
+        Number(blockMessage.decoded.timestamp), subsidyRewards)
+    }
     return transactions
+  }
+
+  #isDeployment(tx: TransactionMessage) {
+    return tx.decoded.to === this.chainAddresses.contractFactory && (tx.decoded.method === 'registerContract' ||
+      Boolean(this.genesis && ['voteUpgrade', 'upgradeContract'].includes(tx.decoded.method)))
+  }
+
+  async #previewDeployments(transactions: TransactionMessage[], fees: Array<{ transactionHash: string; fee: bigint }>,
+    validators: string[], burn: bigint, timestamp: number, rewards: Map<string, bigint>) {
+    const byHash = new Map(fees.map(entry => [entry.transactionHash, entry.fee]))
+    const execution: TransactionExecution[] = []
+    for (const transaction of [...transactions].sort(compareExecutionTransactions)) {
+      const hash = await transaction.hash()
+      const { from, to, method, params } = transaction.decoded
+      const { payments, burned } = distributeTransactionFee(byHash.get(hash) ?? 0n, hash, validators, burn)
+      execution.push({ hash, from, to, method, params, timestamp, feePayments: { payments, burned } })
+    }
+    await this.machine.previewDeployments(execution, [...rewards])
   }
 
   async #assertFeeBurnSupported(protocolVersion: string): Promise<void> {
@@ -634,7 +656,22 @@ export default class Chain extends VersionControl {
     this.#connectionMonitor = new ConnectionMonitor()
     console.log('[chain] init:start')
 
-    const initialized = await globalThis.contractStore.has(this.chainAddresses.contractFactory)
+    // Code libraries are not callable contracts or checkpoint state. Materialize
+    // them before dependents and recover interrupted writes from verified genesis.
+    if (this.genesis) {
+      for (const [hash, source] of Object.entries(this.genesis.libraries)) {
+        const key = 'pq:library:' + hash
+        const bytes = new TextEncoder().encode(source)
+        if (await globalThis.chainStore.has(key)) {
+          const stored = await globalThis.chainStore.get(key)
+          if (stored.length !== bytes.length || !bytes.every((byte, i) => byte === stored[i]))
+            throw new Error('Stored PQ genesis library mismatch: ' + hash)
+        } else await globalThis.chainStore.put(key, bytes)
+      }
+    }
+    const initialized = this.genesis
+      ? (await globalThis.contractStore.has(Object.values(this.genesis.addresses))).every(Boolean)
+      : await globalThis.contractStore.has(this.chainAddresses.contractFactory)
     console.log(`chain initialized: ${initialized}`)
     if (!initialized) await this.#setup()
 
@@ -686,7 +723,7 @@ export default class Chain extends VersionControl {
     await globalThis.peernet.addRequestHandler('transactionPool', this.#transactionPoolHandler.bind(this))
     await globalThis.peernet.addRequestHandler('stateInfo', async () => {
       const lastblock = (await this.lastBlock) || { index: -1, hash: '0x0', previousHash: '0x0' }
-      const values = this.machine?.states?.info || {}
+      const { libraries, deployments, upgrades, ...values } = this.machine.states.info
       return new (globalThis.peernet.protos as PeerProtocols)['peernet-response']({
         response: new StateMessage({ lastblock, values }).encoded
       })
@@ -1384,9 +1421,8 @@ export default class Chain extends VersionControl {
 
     // Deployment preparation can depend on preceding contract calls. Preserve
     // the existing per-call path for those blocks.
-    const canBatch = allTransactions.length <= MAX_BLOCK_TRANSACTIONS && !execution.some(
-      transaction => transaction.to === this.chainAddresses.contractFactory && transaction.method === 'registerContract'
-    )
+    const canBatch = allTransactions.length <= MAX_BLOCK_TRANSACTIONS &&
+      (Boolean(this.genesis) || !allTransactions.some(tx => this.#isDeployment(tx)))
     if (canBatch) {
       try {
         if (execution.length) await this.machine.executeTransactions(execution)
@@ -1697,13 +1733,26 @@ export default class Chain extends VersionControl {
           }))
         )
       : []
-    const validatorFees = supportsTransactionFees(this.version)
-      ? aggregateValidatorFees(feeEntries, sortedValidators, monetaryPolicy.burnBasisPoints)
-      : new Map(sortedValidators.map((address) => [address, 0n]))
     const subsidyRewards = supportsMonetaryPolicy(this.version)
       ? distributeAmount(monetaryPolicy.subsidy, sortedValidators, Number(block.index) % sortedValidators.length)
       : new Map(sortedValidators.map((address) => [address, monetaryPolicy.subsidy / BigInt(sortedValidators.length)]))
-
+    if (this.genesis && allTransactions.some(({ transaction }) => this.#isDeployment(transaction))) {
+      try {
+        await this.#previewDeployments(allTransactions.map(entry => entry.transaction), feeEntries,
+          sortedValidators, monetaryPolicy.burnBasisPoints, timestamp, subsidyRewards)
+      } catch (error) {
+        const failed = allTransactions.find(entry => entry.hash === (error as { transactionHash?: string }).transactionHash)
+        if (!failed || (await this.lastBlock).hash !== block.previousHash) throw error
+        await globalThis.transactionPoolStore.delete(failed.hash)
+        this.removePendingTransaction(failed.hash)
+        publishObserverEvent(globalThis.pubsub, 'transaction.completed.' + failed.hash, { status: 'fail', error })
+        this.#pendingTransactionsRevision++
+        return false
+      }
+    }
+    const validatorFees = supportsTransactionFees(this.version)
+      ? aggregateValidatorFees(feeEntries, sortedValidators, monetaryPolicy.burnBasisPoints)
+      : new Map(sortedValidators.map((address) => [address, 0n]))
     // Apply the protocol reward and actually collectible validator fees.
     block.validators = sortedValidators.map((validatorAddress) => ({
       address: validatorAddress,
