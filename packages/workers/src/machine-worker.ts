@@ -5,7 +5,8 @@ import bundledAddresses from '@leofcoin/addresses'
 import bytecodes from '@leofcoin/lib/bytecodes.json' with { type: 'json' }
 import { MONETARY_POLICY_AUTHORITY, MAX_BLOCK_TRANSACTIONS, supportsMonetaryPolicy } from '@leofcoin/lib'
 import EasyWorker from './binary-worker.js'
-import { pqContractSource, validatePqGenesis, type PqGenesis } from '@leofcoin/lib/pq-genesis'
+import { validatePqGenesis, type PqGenesis } from '@leofcoin/lib/pq-genesis'
+import { verifyDeployment, resolveContractSource, libraryHash, linkedParts } from '@leofcoin/lib/contract-linker'
 import LittlePubSub from '@vandeurenglenn/little-pubsub'
 import { DEFAULT_CONTRACT_EXECUTION_UNITS, ExecutionMeter, instrumentContractSource } from './execution-meter.js'
 import { createCryptoBridge, DeterministicCrypto } from './deterministic-crypto.js'
@@ -40,6 +41,8 @@ let totalBlocks: bigint
 let blocks = []
 let contracts = {}
 let contractDefinitions = {}
+let libraries: Record<string, string> = {}
+let deployments: Record<string, string> = {}
 const readCodeCache = new Map<string, { decoded: any; encoded: Uint8Array; source: string; size: number }>()
 let readCodeBytes = 0
 let readOnly = false
@@ -178,7 +181,7 @@ const instantiateContract = async (hash: string, state?) => {
 }
 
 const snapshotContract = (contract: string) => {
-  if (!activeExecution || activeExecution.snapshots.has(contract)) return
+  if (!activeExecution || activeExecution.snapshots.has(contract) || activeExecution.deployed.has(contract)) return
   if (!contracts[contract]) throw new Error(`contract ${contract} is not loaded`)
   activeExecution.snapshots.set(contract, cloneState(contracts[contract].state))
 }
@@ -309,8 +312,8 @@ const _ = {
       if (topLevelDeployment) beginExecution(`deploy:${hash}`, Number(lastBlock.timestamp ?? 0))
       const cached = readOnly ? readCodeCache.get(hash) : undefined
       const source = cached?.source ?? instrumentContractSource(pqGenesis
-        ? pqContractSource(pqGenesis, hash, decoded.contract)
-        : new TextDecoder().decode(decoded.contract))
+        ? resolveContractSource(decoded.contract, { ...pqGenesis.libraries, ...libraries })
+        : new TextDecoder().decode(decoded.contract), Boolean(pqGenesis))
       if (readOnly && !cached) {
         const size = encoded.byteLength + source.length * 2
         if (size <= 8 * 1024 * 1024) {
@@ -352,6 +355,10 @@ const _ = {
   execute: async ({ contract, method, params, sender, executionSeed, executionTimestamp, executionRandomness }) => {
     if (readOnly) throw new Error('Read-only worker cannot execute canonical transactions')
     const topLevel = !activeExecution
+    const registering = pqGenesis &&
+      contract === addresses.contractFactory && method === 'registerContract'
+    if (registering && !topLevel) throw new Error('Deployment requires a signed top-level transaction')
+    const previousLibraries = libraries, previousDeployments = deployments
     try {
       if (topLevel) {
         const seed = executionSeed ?? `${contract}:${method}:${JSON.stringify(params, jsonStringifyBigInt)}`
@@ -368,6 +375,17 @@ const _ = {
       }
       let result
 
+      if (registering) {
+        const { address, message, libraries: additions } = await verifyDeployment(sender, params,
+          { ...pqGenesis.libraries, ...libraries })
+        if (Object.hasOwn(contracts, address)) throw new Error('Duplicate contract deployment')
+        libraries = { ...libraries, ...additions }
+        deployments = { ...deployments, [address]: message.encoded.toString() }
+        await _.runContract({ hash: address, decoded: message.decoded, encoded: message.encoded })
+        if (contracts[address].creator !== sender || !contracts[address].state ||
+          typeof contracts[address].state !== 'object') throw new Error('Invalid contract creator or state')
+        params = [address]
+      }
       if (sender) globalThis.msg = createMessage(sender, contract)
       snapshotContract(contract)
 
@@ -405,7 +423,11 @@ const _ = {
       // state.put(result)
       return result
     } catch (e) {
-      if (topLevel && activeExecution) await rollbackExecution()
+      if (topLevel && activeExecution) {
+        libraries = previousLibraries
+        deployments = previousDeployments
+        await rollbackExecution()
+      }
       console.log({ e })
       throw new Error(
         `error: ${e.message}
@@ -498,6 +520,28 @@ const _ = {
       activeCrypto = undefined
     }
     let { peerid, fromState, state, info } = message
+    libraries = {}
+    deployments = {}
+    if (pqGenesis && fromState) {
+      libraries = info?.libraries ?? {}
+      deployments = info?.deployments ?? {}
+      const referenced = new Set<string>()
+      for (const [hash, encoded] of Object.entries(deployments)) {
+        if (!Object.hasOwn(state, hash) || Object.values(pqGenesis.addresses).includes(hash))
+          throw new Error('Invalid checkpoint deployment')
+        const contract = new ContractMessage(encoded)
+        if (await contract.hash() !== hash) throw new Error('Checkpoint deployment hash mismatch')
+        for (const digest of linkedParts(contract.decoded.contract).hashes) referenced.add(digest)
+      }
+      for (const [hash, code] of Object.entries(libraries))
+        if (!referenced.has(hash) || Object.hasOwn(pqGenesis.libraries, hash) || typeof code !== 'string' || libraryHash(code) !== hash)
+          throw new Error('Invalid checkpoint library')
+      for (const digest of referenced)
+        if (!Object.hasOwn(libraries, digest) && !Object.hasOwn(pqGenesis.libraries, digest)) throw new Error('Missing checkpoint library')
+      for (const address of Object.keys(state))
+        if (!Object.values(pqGenesis.addresses).includes(address) && !Object.hasOwn(deployments, address))
+          throw new Error('Missing checkpoint deployment')
+    }
     if (readOnly) readBaseline = stateFingerprint(state)
 
     globalThis.peerid = peerid
@@ -525,7 +569,7 @@ const _ = {
           await _.runContract({ hash: address, decoded: cached.decoded, encoded: cached.encoded }, state)
           return
         }
-        const contractBytes = await resolveContract(address)
+        const contractBytes = deployments[address] ?? await resolveContract(address)
         if (!contractBytes || contractBytes === address) {
           addToWantList(address)
           throw new Error(`Checkpoint contract unavailable: ${address}`)
@@ -616,7 +660,8 @@ const _ = {
   snapshot: async () => {
     const states = {}
     for (const address of Object.keys(contracts)) states[address] = cloneState(await get({ contract: address, method: 'state', params: [] }))
-    return { lastBlock: cloneState(lastBlock), states, info: { ...snapshotCounters(), totalBlocks } }
+    const linked = pqGenesis ? { libraries, deployments } : {}
+    return { lastBlock: cloneState(lastBlock), states, info: { ...snapshotCounters(), totalBlocks, ...linked } }
   },
   addLoadedBlock: (block) => {
     const size = formatBytes(encodeValue(block).length)

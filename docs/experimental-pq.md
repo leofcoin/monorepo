@@ -12,9 +12,9 @@ See [network rollout gates](pq-network-rollout.md) before planning deployment.
 
 ## Shared genesis code
 
-New PQ bundles use `leofcoin:pq-genesis:v2`. Each library is stored once by
+PQ bundles use only `leofcoin:pq-genesis:v3`. Each library is stored once by
 SHA-256 of its UTF-8 bytes. The binary contract field contains ASCII
-`LFC-LIB1`, a one-byte count, ordered 32-byte digests and the remaining code.
+`LFC-LIB2`, a one-byte count, ordered 32-byte digests and the remaining code.
 The contract hashes therefore bind the dependencies and their order into
 the chain ID. The libraries have no callable address or state of their own.
 
@@ -30,8 +30,42 @@ workers as part of genesis. Workers reconstruct the original code before
 metering, including reads and checkpoint restore. Each contract keeps its own
 sender context, roles, votes and balances. No lookup by mutable name is used.
 
-Existing v1 bundles still use their original inline code and chain ID. Never
-regenerate an existing chain from its allocations: v2 produces a different ID.
+Earlier experimental bundles are rejected. This is a fresh network, not an
+in-place migration. Do not reuse a data root from a different genesis.
+
+## Publishing contracts on PQ
+
+Pass JavaScript modules directly to the running node, before bundling. Use
+project-relative paths as keys. No module is fetched from npm by validators.
+
+```js
+const project = {
+  code: `import { Meta } from '@leofcoin/standards'
+    import { answer } from './helper.js'
+    export default class Example extends Meta {
+      value() { return answer() }
+    }`,
+  modules: { 'helper.js': 'export function answer() { return 42 }' }
+}
+const address = await chain.createContractAddress(identity.selectedAccount, project)
+const receipt = await chain.deployContract(identity, project)
+await receipt.wait
+console.log(await chain.staticCall(address, 'value'))
+```
+
+The factory still requires an existing native token allowance for its registration
+charge. The signed transaction contains the linked code, constructor arguments
+and only missing library bytes, in dependency order. The normal size fee and
+32 KiB signed transaction limit apply. Wait for confirmation before reusing a
+new library. Each contract can reference up to 32 libraries, with a 64 KiB
+expanded source limit. Published libraries are part of checkpoint state and
+can be reconstructed from signed transactions.
+
+The linker supports static named imports of Meta, Roles, Token, PublicVoting
+and TokenReceiver, plus relative JavaScript modules with named declarations.
+Imports share a lexical scope: use unique names. Aliases, cycles, namespace
+imports, package resolution and runtime imports are not supported. Transpile
+TypeScript to JavaScript modules first, preserving imports.
 
 ## Offline operator commands
 

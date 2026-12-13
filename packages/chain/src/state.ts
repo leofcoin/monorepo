@@ -172,6 +172,10 @@ export default abstract class State extends Contract {
     return this.#machine
   }
 
+  protected override deploymentLibraries() {
+    return { ...super.deploymentLibraries(), ...this.#machine.states.info.libraries }
+  }
+
   constructor(config?: ChainConfig) {
     super(config)
   }

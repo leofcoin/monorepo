@@ -70,6 +70,13 @@ try {
     assert.deepEqual(await chain.staticCall(genesis.addresses.dexFactory, 'pools'), [])
     assert.equal(await chain.staticCall(genesis.addresses.dexFactory, 'creator'), identity.selectedAccount)
   }
+  const project = {
+    code: "import {Meta} from '@leofcoin/standards'; import {answer} from './helper.js'; export default class Example extends Meta { value(){return answer()} }",
+    modules: { 'helper.js': 'export function answer(){return 42}' }
+  }
+  const other = { ...project, code: project.code.replace('Example', 'Second') }
+  const firstAddress = await chain.createContractAddress(identity.selectedAccount, project)
+  const secondAddress = await chain.createContractAddress(identity.selectedAccount, other)
   if (process.argv.includes('create')) {
     await chain.participate(identity.selectedAccount)
     const raw = { from: identity.selectedAccount, to: genesis.addresses.nativeToken, method: 'transfer',
@@ -81,9 +88,21 @@ try {
     const pending = await chain.sendTransaction(signed)
     await pending.wait
     assert.equal(Number((await chain.lastBlock).index), 0)
-  } else {
-    assert.equal(Number((await chain.lastBlock).index), 0)
+    const approval = await chain.sendTransaction(await signTransaction({ ...raw, method: 'approve', nonce: 2,
+      params: [genesis.addresses.contractFactory, 2000n * 10n ** 18n] }, identity))
+    await approval.wait
+    const first = await chain.deployContract(identity, project)
+    assert.equal(first.message.decoded.params[3].length, 1)
+    await first.wait
+    const second = await chain.deployContract(identity, other)
+    assert.equal(second.message.decoded.params[3].length, 0)
+    await second.wait
   }
+  assert.equal(Number((await chain.lastBlock).index), 3)
+  assert.deepEqual(await chain.staticCall(genesis.addresses.contractFactory, 'contracts'), [firstAddress, secondAddress])
+  assert.equal(await chain.staticCall(firstAddress, 'value'), 42)
+  assert.equal(await chain.staticCall(secondAddress, 'value'), 42)
+  assert.equal(Object.keys(chain.machine.states.info.libraries).length, 1)
   assert.equal(await chain.staticCall(genesis.addresses.nativeToken, 'balanceOf', [recipient.selectedAccount]), 100n)
   // Repeated nodes/chains must fail without replacing globals or opening a second root.
   const peer = globalThis.peernet

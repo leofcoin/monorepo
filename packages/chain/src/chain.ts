@@ -444,7 +444,23 @@ export default class Chain extends VersionControl {
         })
       )
     }
+    if (this.genesis && transactions.some(tx => this.#isDeployment(tx))) {
+      const byHash = new Map(feeEntries.map(entry => [entry.transactionHash, entry.fee]))
+      const execution: TransactionExecution[] = []
+      for (const transaction of [...transactions].sort(compareExecutionTransactions)) {
+        const hash = await transaction.hash()
+        const { from, to, method, params } = transaction.decoded
+        const { payments, burned } = distributeTransactionFee(byHash.get(hash) ?? 0n, hash, validatorAddresses, policy.burnBasisPoints)
+        execution.push({ hash, from, to, method, params, timestamp: Number(blockMessage.decoded.timestamp),
+          feePayments: { payments, burned } })
+      }
+      await this.machine.previewDeployments(execution)
+    }
     return transactions
+  }
+
+  #isDeployment(tx: TransactionMessage) {
+    return tx.decoded.to === this.chainAddresses.contractFactory && tx.decoded.method === 'registerContract'
   }
 
   async #assertFeeBurnSupported(protocolVersion: string): Promise<void> {
@@ -636,7 +652,7 @@ export default class Chain extends VersionControl {
 
     // Code libraries are not callable contracts or checkpoint state. Materialize
     // them before dependents and recover interrupted writes from verified genesis.
-    if (this.genesis?.libraries) {
+    if (this.genesis) {
       for (const [hash, source] of Object.entries(this.genesis.libraries)) {
         const key = 'pq:library:' + hash
         const bytes = new TextEncoder().encode(source)
@@ -647,7 +663,7 @@ export default class Chain extends VersionControl {
         } else await globalThis.chainStore.put(key, bytes)
       }
     }
-    const initialized = this.genesis?.libraries
+    const initialized = this.genesis
       ? (await globalThis.contractStore.has(Object.values(this.genesis.addresses))).every(Boolean)
       : await globalThis.contractStore.has(this.chainAddresses.contractFactory)
     console.log(`chain initialized: ${initialized}`)
@@ -1399,9 +1415,8 @@ export default class Chain extends VersionControl {
 
     // Deployment preparation can depend on preceding contract calls. Preserve
     // the existing per-call path for those blocks.
-    const canBatch = allTransactions.length <= MAX_BLOCK_TRANSACTIONS && !execution.some(
-      transaction => transaction.to === this.chainAddresses.contractFactory && transaction.method === 'registerContract'
-    )
+    const canBatch = allTransactions.length <= MAX_BLOCK_TRANSACTIONS &&
+      (Boolean(this.genesis) || !allTransactions.some(tx => this.#isDeployment(tx)))
     if (canBatch) {
       try {
         if (execution.length) await this.machine.executeTransactions(execution)

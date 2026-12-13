@@ -6,8 +6,8 @@ import { hkdf } from '@noble/hashes/hkdf.js'
 import { sha512 } from '@noble/hashes/sha2.js'
 import { PqIdentity, PQ_NETWORK, pqAddress, pqPublicKey, verifyPqDigest,
   encodePqPaymentAddress, decodePqPaymentAddress } from '../exports/pq.js'
-import { createPqGenesis, validatePqGenesis, pqContractSource } from '../exports/pq-genesis.js'
-import { createChainIdentity } from '../exports/chain-identity.js'
+import { createPqGenesis, validatePqGenesis } from '../exports/pq-genesis.js'
+import { compileContract, prepareLibraries, verifyDeployment, resolveContractSource } from '../exports/contract-linker.js'
 import bytecodes from '../src/bytecodes.json' with { type: 'json' }
 import dexSource from '../src/dex-factory-source.json' with { type: 'json' }
 import { verifyIdentityDigest } from '../exports/identity-signature.js'
@@ -108,12 +108,12 @@ test('PQ and classical policies do not downgrade; legacy Schnorr verification is
   } finally { pq.destroy() }
 })
 
-test('PQ libraries reproduce the inline contracts byte-for-byte without changing v1 replay', async t => {
+test('PQ libraries reproduce the inline contracts byte-for-byte and reject obsolete formats', async t => {
   const identity = new PqIdentity(randomBytes(64))
   t.after(() => identity.destroy())
   const creator = identity.selectedAccount
   const genesis = await createPqGenesis({ creator, target: '100', initial: '100', allocations: [{ address: creator, amount: '100' }] })
-  assert.equal(genesis.schema, 'leofcoin:pq-genesis:v2')
+  await assert.rejects(validatePqGenesis({ ...genesis, schema: 'obsolete' }), /Invalid PQ genesis/)
   assert.ok(Object.isFrozen(genesis.libraries))
   const libraries = Object.entries(genesis.libraries)
   assert.equal(libraries.length, 4)
@@ -123,28 +123,41 @@ test('PQ libraries reproduce the inline contracts byte-for-byte without changing
     { ...genesis.libraries, [key]: code + ' ' }, { ...genesis.libraries, extra: code }])
     await assert.rejects(validatePqGenesis({ ...genesis, libraries: invalid }), /library mismatch/)
 
-  // Recreate v1 using the original inline sources and constructor address links.
-  const inline = { schema: 'leofcoin:pq-genesis:v1', network: PQ_NETWORK, addresses: {}, bytecodes: {} }
-  const previous = new Map()
   let originalSize = 0, linkedSize = libraries.reduce((sum, [, source]) => sum + Buffer.byteLength(source), 0)
-  for (const name of ['nativeToken', 'contractFactory', 'validators', 'nameService', 'dexFactory']) {
-    const { contract, constructorParameters } = new ContractMessage(genesis.bytecodes[name]).decoded
+  for (const [name, encoded] of Object.entries(genesis.bytecodes)) {
+    const { contract } = new ContractMessage(encoded).decoded
     const original = name === 'dexFactory' ? utf8.encode(dexSource) : new ContractMessage(bytecodes[name]).decoded.contract
-    const restored = pqContractSource(genesis, genesis.addresses[name], contract)
-    assert.deepEqual(utf8.encode(restored), original)
+    assert.deepEqual(utf8.encode(resolveContractSource(contract, genesis.libraries)), original)
     originalSize += original.length
     linkedSize += contract.length
-    const legacy = new ContractMessage({ creator, contract: original,
-      constructorParameters: constructorParameters.map(value => previous.get(value) ?? value) })
-    inline.addresses[name] = await legacy.hash()
-    previous.set(genesis.addresses[name], inline.addresses[name])
-    inline.bytecodes[name] = legacy.encoded.toString()
   }
   assert.ok(linkedSize < originalSize)
-  inline.chainId = (await createChainIdentity(PQ_NETWORK, inline.addresses)).chainId
-  assert.notEqual(inline.chainId, genesis.chainId)
-  assert.deepEqual(await validatePqGenesis(inline), inline)
-  await assert.rejects(validatePqGenesis({ ...inline, libraries: genesis.libraries }), /library mismatch/)
+})
+
+test('links transitive modules once, binds arguments and rejects missing, substituted or redundant code', async t => {
+  const identity = new PqIdentity(randomBytes(64))
+  t.after(() => identity.destroy())
+  const creator = identity.selectedAccount
+  const genesis = await createPqGenesis({ creator, target: '100', initial: '100', allocations: [{ address: creator, amount: '100' }] })
+  const code = "import {Token} from '@leofcoin/standards'; import {sum} from './math/sum.js'; export default class Coin extends Token { value() { return sum() } }"
+  const modules = { 'math/sum.js': "import {n} from '../number.js'; export function sum(){return n+1}", 'number.js': 'export const n = 3' }
+  const { contract, libraries } = compileContract(genesis, { code, modules })
+  const additions = prepareLibraries(contract, genesis.libraries, libraries)
+  assert.equal(additions.length, 3) // Token and both modules, but not Meta or Roles
+  const args = ['Test', 'T', 18]
+  const hash = await new ContractMessage({ creator, contract, constructorParameters: args }).hash()
+  const check = (parts, available = genesis.libraries) => verifyDeployment(creator, [hash, contract, args, parts], available)
+  const verified = await check(additions)
+  const all = { ...genesis.libraries, ...verified.libraries }
+  assert.deepEqual(prepareLibraries(contract, all, libraries), [])
+  assert.equal((await check([], all)).source, verified.source)
+  await assert.rejects(check(additions, all), /redundant/)
+  await assert.rejects(check([]), /Missing/)
+  await assert.rejects(check([...additions].reverse()), /hash mismatch/)
+  await assert.rejects(verifyDeployment(creator, [hash, contract, [], additions], genesis.libraries), /address mismatch/)
+  assert.throws(() => compileContract(genesis, { code }), /Missing contract module/)
+  assert.throws(() => compileContract(genesis, { code, modules: { ...modules,
+    'number.js': "import {sum} from './math/sum.js'; export const n = sum()" } }), /Circular/)
 })
 
 test('PQ genesis is deterministic, immutable, chain-ID verified, linked, and leaves bundled addresses alone', async () => {

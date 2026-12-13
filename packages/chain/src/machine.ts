@@ -164,7 +164,8 @@ export default class Machine {
         }
         if (data.question === 'contract' || data.question === 'transaction') {
           try {
-            const input = await peernet.get(data.input, data.question)
+            const input = this.genesis && data.question === 'contract'
+              ? await globalThis.contractStore.get(data.input) : await peernet.get(data.input, data.question)
             if (input === undefined) {
               this.worker.postMessage({ id: data.id, error: `could not get ${data.question} @${data.input}` })
               this.wantList.push(data.input)
@@ -290,7 +291,7 @@ export default class Machine {
   ): Promise<any> {
     if (this.#closed) throw new Error('State machine is closed')
     try {
-      if (contract === (this.genesis?.addresses.contractFactory ?? contractFactory) && method === 'registerContract') {
+      if (!this.genesis && contract === contractFactory && method === 'registerContract') {
         if (typeof parameters[0] !== 'string') throw new Error('contract hash required')
         if (await this.has(parameters[0])) throw new Error(`duplicate contract @${parameters[0]}`)
         let message
@@ -350,6 +351,18 @@ export default class Machine {
   async executeTransactions(transactions: TransactionExecution[]): Promise<void> {
     const result = await this.#askWorker('executeTransactions', transactions, 30_000 * Math.max(1, transactions.length))
     if (result !== true) throw new Error('Worker did not acknowledge transaction execution batch')
+  }
+
+  // Never run speculative constructors in the canonical worker. No checkpoint,
+  // account, contract or transaction writes are performed by executeTransactions.
+  async previewDeployments(transactions: TransactionExecution[]) {
+    if (!this.genesis || !this.#readSnapshot) throw new Error('Missing PQ deployment snapshot')
+    const snapshot = { ...this.#readSnapshot, chainId: this.#chainId, accounts: {} } as CheckpointSnapshot
+    const trial = new Machine(await this.getBlocks(), { generation: 0, snapshot }, this.genesis)
+    try {
+      await trial.ready
+      await trial.executeTransactions(transactions)
+    } finally { trial.close() }
   }
 
   settleRewards(rewards: Array<[string, bigint]>): Promise<bigint> {

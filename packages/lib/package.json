@@ -9,6 +9,10 @@
     "node": ">=24.15.0"
   },
   "exports": {
+    "./contract-linker": {
+      "import": "./exports/contract-linker.js",
+      "types": "./exports/contract-linker.d.ts"
+    },
     "./identity-signature": {
       "import": "./exports/identity-signature.js",
       "types": "./exports/identity-signature.d.ts"
@@ -62,6 +66,7 @@
   "author": "",
   "license": "MIT",
   "dependencies": {
+    "acorn": "8.19.0",
     "@leofcoin/addresses": "^1.1.3",
     "@leofcoin/messages": "^2.0.1",
     "@leofcoin/multi-wallet": "^5.0.0",

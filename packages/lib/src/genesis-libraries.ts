@@ -3,8 +3,8 @@ import { bytesToHex } from '@noble/hashes/utils.js'
 import type { GenesisSources } from './genesis-contracts.js'
 
 const utf8 = new TextEncoder()
-const decode = new TextDecoder('utf-8', { fatal: true })
-const header = utf8.encode('LFC-LIB1')
+const decode = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+const header = utf8.encode('LFC-LIB2')
 const digestSize = 32
 export type GenesisLibraries = Readonly<Record<string, string>>
 
@@ -28,19 +28,7 @@ export function linkGenesisSources(sources: GenesisSources) {
     const prefix = dependencies.join('')
     if (!source.startsWith(prefix) || source.length === prefix.length)
       throw new Error('Genesis library differs between contracts')
-    const body = utf8.encode(source.slice(prefix.length))
-    const result = new Uint8Array(header.length + 1 + dependencies.length * digestSize + body.length)
-    result.set(header)
-    result[header.length] = dependencies.length
-    let offset = header.length + 1
-    for (const dependency of dependencies) {
-      const digest = sha256(utf8.encode(dependency))
-      libraries[bytesToHex(digest)] = dependency
-      result.set(digest, offset)
-      offset += digestSize
-    }
-    result.set(body, offset)
-    return result
+    return encodeLinkedSource(source.slice(prefix.length), dependencies, libraries)
   }
   const linked: GenesisSources = {
     nativeToken: link(sources.nativeToken, [meta, roles]),
@@ -52,20 +40,48 @@ export function linkGenesisSources(sources: GenesisSources) {
   return { sources: linked, libraries: Object.freeze(libraries) }
 }
 
-// Only called for verified v2 genesis addresses. No name service, recursive
-// linking, network lookups, or shared class instances during execution.
-export function resolveGenesisSource(bytes: Uint8Array, libraries: GenesisLibraries): string {
-  const count = bytes[header.length]
+export const libraryHash = (code: string) => bytesToHex(sha256(utf8.encode(code)))
+
+export function encodeLinkedSource(source: string, dependencies: string[], libraries: Record<string, string>) {
+  if (!source || dependencies.length > 32) throw new Error('Invalid linked contract size or dependency count')
+  const body = utf8.encode(source)
+  const result = new Uint8Array(header.length + 1 + dependencies.length * digestSize + body.length)
+  result.set(header)
+  result[header.length] = dependencies.length
   let offset = header.length + 1
-  if (!header.every((byte, i) => bytes[i] === byte) || !count || count > 3 || bytes.length <= offset + count * digestSize)
-    throw new Error('Invalid genesis library header')
-  let source = ''
-  for (let i = 0; i < count; i++) {
-    const hash = bytesToHex(bytes.subarray(offset, offset + digestSize))
-    const code = libraries[hash]
-    if (!code || bytesToHex(sha256(utf8.encode(code))) !== hash) throw new Error('Invalid genesis library: ' + hash)
-    source += code
+  for (const dependency of dependencies) {
+    const digest = sha256(utf8.encode(dependency))
+    libraries[bytesToHex(digest)] = dependency
+    result.set(digest, offset)
     offset += digestSize
   }
-  return source + decode.decode(bytes.subarray(offset))
+  result.set(body, offset)
+  return result
+}
+
+export function linkedParts(bytes: Uint8Array) {
+  const count = bytes[header.length]
+  let offset = header.length + 1
+  if (!header.every((byte, i) => bytes[i] === byte) || count > 32 || bytes.length <= offset + count * digestSize)
+    throw new Error('Invalid contract library header')
+  const hashes: string[] = []
+  for (let i = 0; i < count; i++) {
+    hashes.push(bytesToHex(bytes.subarray(offset, offset + digestSize)))
+    offset += digestSize
+  }
+  if (new Set(hashes).size !== count) throw new Error('Duplicate contract library')
+  return { hashes, body: decode.decode(bytes.subarray(offset)) }
+}
+
+export function resolveContractSource(bytes: Uint8Array, libraries: GenesisLibraries): string {
+  const { hashes, body } = linkedParts(bytes)
+  let source = ''
+  for (const hash of hashes) {
+    const code = libraries[hash]
+    if (!code || libraryHash(code) !== hash) throw new Error('Invalid contract library: ' + hash)
+    source += code
+    if (source.length > 65536) throw new Error('Expanded contract exceeds limit')
+  }
+  if (utf8.encode(source + body).length > 65536) throw new Error('Expanded contract exceeds limit')
+  return source + body
 }

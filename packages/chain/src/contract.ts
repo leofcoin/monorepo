@@ -1,12 +1,16 @@
 import Transaction from './transaction.js'
-import { createContractMessage, signTransaction } from '@leofcoin/lib'
+import { createContractMessage, signTransaction, validateTransactionResourceLimits } from '@leofcoin/lib'
+import { compileContract, prepareLibraries, type ContractProject, type LibraryTable } from '@leofcoin/lib/contract-linker'
+import type { PqIdentity } from '@leofcoin/lib/pq'
 import type MultiWallet from '@leofcoin/multi-wallet'
 import { contractRegistry } from './contract-registry.js'
 import { isDerivedFrom, parseContractInheritance } from './contract-utils.js'
 import type { ChainConfig } from './types.js'
 import type { ContractMessage } from '@leofcoin/messages'
 
-async function signerAddress(signer: MultiWallet): Promise<string> {
+type Signer = MultiWallet | PqIdentity
+type Source = string | Uint8Array | ContractProject
+async function signerAddress(signer: Signer): Promise<string> {
   const address = await signer.address
   if (!address) throw new Error('Contract signer has no address')
   return address
@@ -26,7 +30,9 @@ export default class Contract extends Transaction {
    * @param {Array} constructorParameters
    * @returns lib.createContractMessage
    */
-  async createContractMessage(creator: string, contract: string | Uint8Array, constructorParameters: unknown[] = []) {
+  async createContractMessage(creator: string, contract: Source, constructorParameters: unknown[] = []) {
+    if (this.genesis) contract = compileContract(this.genesis, contract).contract
+    if (typeof contract !== 'string' && !(contract instanceof Uint8Array)) throw new Error('Module projects require PQ')
     return createContractMessage(creator, contract, constructorParameters)
   }
 
@@ -37,7 +43,7 @@ export default class Contract extends Transaction {
    * @param {Array} constructorParameters
    * @returns {Address}
    */
-  async createContractAddress(creator: string, contract: string | Uint8Array, constructorParameters: unknown[] = []) {
+  async createContractAddress(creator: string, contract: Source, constructorParameters: unknown[] = []) {
     const message = await this.createContractMessage(creator, contract, constructorParameters)
     return message.hash()
   }
@@ -48,8 +54,14 @@ export default class Contract extends Transaction {
    * @param {Array} parameters
    * @returns
    */
-  async deployContract(signer: MultiWallet, contract: string | Uint8Array, constructorParameters: unknown[] = []) {
-    const message = await createContractMessage(await signerAddress(signer), contract, constructorParameters)
+  async deployContract(signer: Signer, contract: Source, constructorParameters: unknown[] = []) {
+    const creator = await signerAddress(signer)
+    if (this.genesis) {
+      const linked = compileContract(this.genesis, contract)
+      const message = await createContractMessage(creator, linked.contract, constructorParameters)
+      return this.deployContractMessage(signer, message, linked.libraries)
+    }
+    const message = await this.createContractMessage(creator, contract, constructorParameters)
     return this.deployContractMessage(signer, message)
   }
 
@@ -62,6 +74,7 @@ export default class Contract extends Transaction {
    * @returns {Promise<string>} The contract hash
    */
   async registerBaseContract(name: string, contract: string, constructorParameters: unknown[] = []) {
+    if (this.genesis) throw new Error('Use deployContract with module imports on PQ')
     const creator = this.chainAddresses.contractFactory
     // Base contracts are hashed without constructor parameters
     const message = await createContractMessage(creator, contract, [])
@@ -91,6 +104,7 @@ export default class Contract extends Transaction {
     baseContractIdentifier?: string,
     constructorParameters: unknown[] = []
   ) {
+    if (this.genesis) throw new Error('Use deployContract with module imports on PQ')
     // Try to get base contract by name or hash
     if (baseContractIdentifier) {
       const baseContract =
@@ -121,20 +135,25 @@ export default class Contract extends Transaction {
     return this.deployContractMessage(signer, message)
   }
 
-  async deployContractMessage(signer: MultiWallet, message: ContractMessage) {
+  protected deploymentLibraries(): LibraryTable {
+    return this.genesis?.libraries ?? {}
+  }
+
+  async deployContractMessage(signer: Signer, message: ContractMessage, libraries: LibraryTable = {}) {
     const from = await signerAddress(signer)
-    try {
-      await globalThis.contractStore.put(await message.hash(), message.encoded)
-    } catch (error) {
-      throw error
-    }
+    const hash = await message.hash()
+    const { creator, contract, constructorParameters } = message.decoded
+    if (this.genesis && from !== creator) throw new Error('Contract creator must sign deployment')
+    if (!this.genesis) await globalThis.contractStore.put(hash, message.encoded)
     const transaction = {
       from,
       to: this.chainAddresses.contractFactory,
       method: 'registerContract',
-      params: [await message.hash()]
+      params: this.genesis ? [hash, contract, constructorParameters,
+        prepareLibraries(contract, this.deploymentLibraries(), libraries)] : [hash]
     }
     const signed = await signTransaction(await this.createTransaction(transaction), signer)
+    await validateTransactionResourceLimits(signed)
     return this.sendTransaction(signed)
   }
 

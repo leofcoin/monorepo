@@ -11,7 +11,10 @@ export type CheckpointSnapshot = {
   chainId: string
   states: Record<string, unknown>
   accounts: Record<string, string>
-  info: Record<(typeof counters)[number], bigint>
+  info: Record<(typeof counters)[number], bigint> & {
+    libraries?: Record<string, string>
+    deployments?: Record<string, string>
+  }
   lastBlock: { index: number | bigint; hash: string }
 }
 export type Checkpoint = { generation: number; snapshot: CheckpointSnapshot }
