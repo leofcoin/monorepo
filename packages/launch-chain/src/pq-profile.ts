@@ -109,6 +109,15 @@ export async function initializePqWallet(options: { root?: string; password?: st
   } finally { wallet.destroy() }
 }
 
+// Only bootstrap a brand-new observer. Missing or damaged files in a used
+// directory are a recovery problem, never a reason to mint a new identity.
+export async function provisionPqObserver(options: { root?: string; password?: string }) {
+  requirePrivateFilesystem()
+  const root = pqDataDirectory(options.root)
+  await privateDirectory(root)
+  if ((await readdir(root)).length === 0) await initializePqWallet(options)
+}
+
 export async function loadPqWallet(options: { root?: string; password?: string }): Promise<PqOperatorWallet> {
   requirePrivateFilesystem()
   const root = pqDataDirectory(options.root)

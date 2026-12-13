@@ -3,7 +3,7 @@ import { chmod, lstat, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from '
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { initializePqWallet, loadPqWallet, loadRoutingSeed, readBoundedFile, PQ_PROFILE_FILENAME, PQ_PASSWORD_FILENAME } from '../exports/pq-profile.js'
+import { initializePqWallet, loadPqWallet, loadRoutingSeed, provisionPqObserver, readBoundedFile, PQ_PROFILE_FILENAME, PQ_PASSWORD_FILENAME } from '../exports/pq-profile.js'
 import { parseCliOptions } from '../exports/cli-options.js'
 import { startNode } from '../exports/node.js'
 import { startValidator } from '../exports/validator.js'
@@ -16,21 +16,33 @@ test('pre-aborted startup never opens or unlocks a node or validator wallet', as
   }
 })
 
-test('PQ operator options are explicit and fail before opening a node realm', async () => {
+test('PQ defaults reject incompatible overrides before opening a node realm', async () => {
   assert.equal(parseCliOptions(['pq-wallet-init']).command, 'pq-wallet-init')
   assert.equal(parseCliOptions(['validator', '--experimental-pq-network']).experimentalPqNetwork, true)
   assert.throws(() => parseCliOptions(['node', '--experimental-pq-network', '--no-stars']), /conflicts/)
-  await assert.rejects(startNode({ experimentalPqNetwork: true }), /requires leofcoin:pq/)
+  assert.throws(() => parseCliOptions(['node', '--star', 'wss://star.example', '--no-stars']), /conflicts/)
+  await assert.rejects(startNode({ network: 'leofcoin:peach', experimentalPqNetwork: true }), /requires leofcoin:pq/)
   await assert.rejects(startValidator({ network: 'leofcoin:pq', genesisFile: '/missing', experimentalPqNetwork: true }), /explicit --star/)
   assert.equal(parseCliOptions(['validator', '--genesis', '/shared/genesis.json']).genesisFile, '/shared/genesis.json')
   assert.throws(() => parseCliOptions(['node', '--genesis']), /requires a value/)
-  await assert.rejects(startNode({ network: 'leofcoin:pq' }), /requires --genesis/)
-  await assert.rejects(startNode({ network: 'leofcoin:pq', genesisFile: '/missing', stars: ['wss://star.example'] }), /OFFLINE/)
-  await assert.rejects(startNode({ network: 'leofcoin:pq', genesisFile: '/missing', httpPort: 8080 }), /OFFLINE/)
-  await assert.rejects(startNode({ genesisFile: '/missing' }), /only supported for leofcoin:pq/)
+  await assert.rejects(startNode({ experimentalPqNetwork: false, stars: ['wss://star.example'] }), /OFFLINE/)
+  await assert.rejects(startNode({ genesisFile: '/missing', stars: ['wss://star.example'] }), /OFFLINE/)
+  await assert.rejects(startNode({ httpPort: 8080 }), /API endpoints/)
+  await assert.rejects(startNode({ network: 'leofcoin:peach', genesisFile: '/missing' }), /only supported for leofcoin:pq/)
+  const { default: launch } = await import('../exports/index.js')
+  await assert.rejects(launch({ mode: 'remote' }), /local node/)
+  await assert.rejects(launch({ ws: [{ port: 4040 }] }), /without API endpoints/)
   const controller = new AbortController()
   controller.abort(new Error('fixture cancelled'))
   await assert.rejects(startNode({ network: 'leofcoin:pq', signal: controller.signal }), /fixture cancelled/)
+})
+
+test('a default validator never provisions a replacement identity', { skip: process.platform === 'win32' }, async t => {
+  const parent = await mkdtemp(join(tmpdir(), 'pq-missing-validator-'))
+  t.after(() => rm(parent, { recursive: true, force: true }))
+  const root = join(parent, 'missing')
+  await assert.rejects(startValidator({ root, stars: [] }), { code: 'ENOENT' })
+  await assert.rejects(lstat(root), { code: 'ENOENT' })
 })
 
 test('Windows PQ profile operations fail closed until private ACLs are supported', { skip: process.platform !== 'win32' }, async () => {
@@ -80,6 +92,7 @@ test('PQ operator credentials roundtrip privately without replacing profiles or 
       await chmod(initialized.profileFile, 0o600)
     }
     await rm(initialized.passwordFile)
+    await provisionPqObserver({ root })
     await assert.rejects(loadPqWallet({ root }), { code: 'ENOENT' })
     await assert.rejects(initializePqWallet({ root }), /already exists/)
     assert.equal(await readFile(initialized.profileFile, 'utf8'), profileBefore)

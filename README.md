@@ -17,7 +17,7 @@ cache. Use `--jobs` to bound parallel builds. `npm run build` / `build:core`
 remain available for the existing core-only build used during releases.
 Building packages does not start a node or change genesis, identities or chain data.
 
-### Experimental PQ genesis
+### Custom experimental PQ genesis (not required for the bundled network)
 
 After building the core packages, `node scripts/create-pq-genesis.js public-config.json`
 prints a reproducible PQ genesis bundle to stdout. The JSON input must contain
@@ -78,10 +78,19 @@ reconstructs the same identity.
 
 ## Local validator
 
-After building the workspace and creating genesis credentials, run the local `peach` validator with:
+After `npm ci` and `npm run build`, on the host with the existing PQ validator wallet:
 
 ```sh
 npm run validator
 ```
 
-It loads `genesis-credentials/leofcoin-peach/genesis-password.txt`, activates validator participation, and submits one minimal self-transfer every five minutes. Override the credential path or interval with `LEOFCOIN_PASSWORD_FILE` and `LEOFCOIN_TRANSACTION_INTERVAL_MINUTES`. Never commit either the password or identity backup.
+This uses the [pinned PQ testnet genesis](packages/launch-chain/pq-genesis.json),
+`~/.leofcoin/pq` and required SPQ/1 via `wss://star.leofcoin.org`. No separate
+operator package, password prompt, genesis generation or wallet migration.
+On a separate host, `npx leofcoin node` from an installation of
+`@leofcoin/launch-chain` 0.6+ provisions an independent observer in an empty root.
+See the [launcher guide](packages/launch-chain/README.md) for flags and recovery.
+PQ does not expose the classical HTTP/WS endpoints.
+
+Use `npm run validator -- --network leofcoin:peach` only for an existing Peach
+installation. Only that explicit network uses the legacy genesis password file.

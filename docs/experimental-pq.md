@@ -1,22 +1,25 @@
-# Experimental private PQ chain
+# Experimental PQ testnet
 
-**Disposable, private test chains only. Not a mainnet upgrade, funds migration,
-or claim that Leofcoin/Peernet is quantum-safe.** No production activation
-constants, bundled genesis or shared address exports are changed.
-Protocol 0.10 requires signed commit certificates on both classical and PQ
-chains. It cannot replay 0.9 ledgers. Start this experiment with a fresh
-private genesis, a new chain ID and dedicated roots. Keep each signing journal
-with its wallet; never clone or roll back an active validator. The launcher is offline by default. Experimental peer networking
-does not enable public API listeners, the faucet, or a server-wide PQ upgrade.
+**Not a mainnet upgrade, funds migration or production security claim.**
+The [launcher](../packages/launch-chain/README.md) defaults to the pinned
+`leofcoin:pq` test chain with SPQ/1 via `wss://star.leofcoin.org`.
+Run `npm run validator` with the existing validator profile or `npm run pq:node`
+on a separate host for a new observer. Do not generate another genesis for this
+network. Use `--no-stars` for offline operation. Protocol 0.10 cannot replay 0.9
+ledgers. Keep each signing journal with its wallet; never clone or roll back an
+active validator. No HTTP/WS API or faucet is enabled.
 See [network rollout gates](pq-network-rollout.md) before planning deployment.
 
 ## Offline operator commands
+
+The following example is for a **different, custom chain**. Always use a
+separate root, including on the first initialization.
 
 After the workspace build, initialize a separate encrypted PQ host wallet on
 Linux/macOS (Windows private ACL support is not implemented):
 
 ```sh
-npm run pq:wallet:init
+npm run pq:wallet:init -- --root /var/lib/leofcoin/custom-pq
 ```
 
 The command refuses an existing profile or a non-empty data root. It creates
@@ -31,9 +34,9 @@ create the genesis once with `npm run genesis:pq -- public-config.json`, and
 save its public JSON output as `pq-genesis.json`. Then:
 
 ```sh
-npm run pq:validator -- --genesis /absolute/path/pq-genesis.json
+npm run pq:validator -- --root /var/lib/leofcoin/custom-pq --genesis /absolute/path/pq-genesis.json
 # Or an offline full node, without validator participation:
-npm run pq:node -- --genesis /absolute/path/pq-genesis.json
+npm run pq:node -- --root /var/lib/leofcoin/custom-pq --genesis /absolute/path/pq-genesis.json
 ```
 
 Use the same explicit `--root` for initialization and startup when overriding
@@ -74,7 +77,7 @@ repository with the locked npm transports. It only uploads `pq-server-experiment
 the transfer, cold sync, restart and four-validator checks succeed. Review the
 source commit and artifact before running it. Unpack it in a new directory,
 not over the live Peach installation. The artifact includes no credentials
-or genesis. Use a disposable service account and a separate private root:
+and includes the public testnet genesis in the launcher. Use a disposable service account and a separate private root:
 
 ```sh
 npm ci --ignore-scripts
@@ -84,8 +87,7 @@ npm run pq:wallet:init -- --root /var/lib/leofcoin/pq-test
 npm run pq:node -- --root /var/lib/leofcoin/pq-test --genesis /etc/leofcoin/pq-genesis.json --star wss://star.example.org
 ```
 
-Only the standalone candidate scripts include the experimental flag by
-default. A Star running Swarm v3 handles discovery without wallet keys.
+The standalone candidate scripts supply the experimental flag. A Star running Swarm v3 handles discovery without wallet keys.
 Do not point a public API proxy at this candidate: HTTP/WS endpoints are off.
 
 ## Boundary and cryptography

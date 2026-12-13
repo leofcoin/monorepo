@@ -13,6 +13,7 @@ export type LocalNodeOptions = {
   password?: string
   genesisFile?: string
   experimentalPqNetwork?: boolean
+  initializeObserver?: boolean
   httpPort?: number | false
   wsPort?: number | false
   signal?: AbortSignal
@@ -30,7 +31,7 @@ export type LocalNodeHandle = {
 
 export const startNode = async (options: LocalNodeOptions = {}): Promise<LocalNodeHandle> => {
   if (options.signal?.aborted) throw options.signal.reason ?? new Error('node startup aborted')
-  const network = options.network ?? 'leofcoin:peach'
+  const network = options.network ?? PQ_NETWORK
   if (options.experimentalPqNetwork && network !== PQ_NETWORK)
     throw new Error('Experimental PQ networking requires leofcoin:pq')
   const networkVersion = options.networkVersion ?? network.split(':')[1] ?? 'peach'

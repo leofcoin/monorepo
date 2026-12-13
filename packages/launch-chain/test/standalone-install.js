@@ -54,6 +54,36 @@ try {
   assert.ok(!installedManifest.dependencies['@leofcoin/pq-wallet'], 'private wallet must be bundled, not fetched from npm')
   assert.ok(!lock.packages['node_modules/@leofcoin/pq-wallet'], 'standalone install cannot depend on a private workspace')
   if (process.platform !== 'win32') {
+    const pinned = join(temporary, 'node_modules/@leofcoin/launch-chain/pq-genesis.json')
+    const original = readFileSync(pinned)
+    assert.deepEqual(original, readFileSync(join(packages, 'launch-chain/pq-genesis.json')))
+    const bundledRoot = join(temporary, 'bundled-pq')
+    const check = () => run(process.execPath, [cli, 'status', '--root', bundledRoot, '--no-stars'], temporary, 30_000)
+    const launchPath = join(temporary, 'bundled-smoke.mjs')
+    writeFileSync(launchPath, `
+      import launch from '@leofcoin/launch-chain'
+      import { startNode } from '@leofcoin/launch-chain/node'
+      import assert from 'node:assert/strict'
+      const options = { root: process.argv[2], stars: [] }
+      const node = await (process.argv[3] === 'api' ? launch : startNode)(options)
+      assert.equal(globalThis.peernet.ledgerNetwork, 'leofcoin:pq')
+      assert.deepEqual(node.endpoints, { http: [], ws: [] })
+      assert.equal((await node.chain.getChainIdentity()).chainId, process.argv[4])
+      node.stop()
+      process.exit(0)
+    `)
+    for (const path of ['api', 'node']) {
+      run(process.execPath, [launchPath, bundledRoot, path, JSON.parse(original).chainId], temporary, 30_000)
+    }
+    const profile = join(bundledRoot, 'pq-wallet.json')
+    const before = readFileSync(profile)
+    const status = check()
+    assert.ok(status.includes(JSON.parse(original).chainId))
+    assert.match(status, /transport: OFFLINE/)
+    assert.deepEqual(readFileSync(profile), before)
+    writeFileSync(pinned, Buffer.concat([original, Buffer.from(' ')]))
+    assert.throws(check, /Bundled PQ genesis checksum mismatch/)
+    writeFileSync(pinned, original)
     const pqRoot = join(temporary, 'isolated-pq')
     const initialized = run(process.execPath, [cli, 'pq-wallet-init', '--root', pqRoot], temporary)
     assert.match(initialized, /OFFLINE PQ wallet created/)

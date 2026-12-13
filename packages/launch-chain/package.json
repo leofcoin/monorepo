@@ -1,6 +1,6 @@
 {
   "name": "@leofcoin/launch-chain",
-  "version": "0.5.6",
+  "version": "0.6.0",
   "description": "",
   "exports": {
     ".": {
@@ -21,7 +21,8 @@
     "leofcoin-validator": "./exports/validator-cli.js"
   },
   "files": [
-    "exports"
+    "exports",
+    "pq-genesis.json"
   ],
   "type": "module",
   "scripts": {
