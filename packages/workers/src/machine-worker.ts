@@ -5,7 +5,7 @@ import bundledAddresses from '@leofcoin/addresses'
 import bytecodes from '@leofcoin/lib/bytecodes.json' with { type: 'json' }
 import { MONETARY_POLICY_AUTHORITY, MAX_BLOCK_TRANSACTIONS, supportsMonetaryPolicy } from '@leofcoin/lib'
 import EasyWorker from './binary-worker.js'
-import { validatePqGenesis, type PqGenesis } from '@leofcoin/lib/pq-genesis'
+import { pqContractSource, validatePqGenesis, type PqGenesis } from '@leofcoin/lib/pq-genesis'
 import LittlePubSub from '@vandeurenglenn/little-pubsub'
 import { DEFAULT_CONTRACT_EXECUTION_UNITS, ExecutionMeter, instrumentContractSource } from './execution-meter.js'
 import { createCryptoBridge, DeterministicCrypto } from './deterministic-crypto.js'
@@ -308,7 +308,9 @@ const _ = {
     try {
       if (topLevelDeployment) beginExecution(`deploy:${hash}`, Number(lastBlock.timestamp ?? 0))
       const cached = readOnly ? readCodeCache.get(hash) : undefined
-      const source = cached?.source ?? instrumentContractSource(new TextDecoder().decode(decoded.contract))
+      const source = cached?.source ?? instrumentContractSource(pqGenesis
+        ? pqContractSource(pqGenesis, hash, decoded.contract)
+        : new TextDecoder().decode(decoded.contract))
       if (readOnly && !cached) {
         const size = encoded.byteLength + source.length * 2
         if (size <= 8 * 1024 * 1024) {

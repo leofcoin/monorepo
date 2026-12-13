@@ -56,6 +56,12 @@ try {
     process.exit(0)
   }
   assert.equal(await chain.ready, true)
+  assert.equal(Object.keys(genesis.libraries).length, 4)
+  for (const [hash, source] of Object.entries(genesis.libraries)) {
+    const bytes = await globalThis.chainStore.get('pq:library:' + hash)
+    assert.equal(new TextDecoder().decode(bytes), source)
+    assert.equal(await globalThis.contractStore.has(hash), false)
+  }
   assert.equal((await chain.getChainIdentity()).chainId, genesis.chainId)
   assert.deepEqual(await chain.staticCall(genesis.addresses.validators, 'validators'), [identity.selectedAccount])
   assert.equal(chain.nativeToken, genesis.addresses.nativeToken)

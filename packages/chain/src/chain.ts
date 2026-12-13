@@ -634,7 +634,22 @@ export default class Chain extends VersionControl {
     this.#connectionMonitor = new ConnectionMonitor()
     console.log('[chain] init:start')
 
-    const initialized = await globalThis.contractStore.has(this.chainAddresses.contractFactory)
+    // Code libraries are not callable contracts or checkpoint state. Materialize
+    // them before dependents and recover interrupted writes from verified genesis.
+    if (this.genesis?.libraries) {
+      for (const [hash, source] of Object.entries(this.genesis.libraries)) {
+        const key = 'pq:library:' + hash
+        const bytes = new TextEncoder().encode(source)
+        if (await globalThis.chainStore.has(key)) {
+          const stored = await globalThis.chainStore.get(key)
+          if (stored.length !== bytes.length || !bytes.every((byte, i) => byte === stored[i]))
+            throw new Error('Stored PQ genesis library mismatch: ' + hash)
+        } else await globalThis.chainStore.put(key, bytes)
+      }
+    }
+    const initialized = this.genesis?.libraries
+      ? (await globalThis.contractStore.has(Object.values(this.genesis.addresses))).every(Boolean)
+      : await globalThis.contractStore.has(this.chainAddresses.contractFactory)
     console.log(`chain initialized: ${initialized}`)
     if (!initialized) await this.#setup()
 

@@ -10,6 +10,29 @@ with its wallet; never clone or roll back an active validator. The launcher is o
 does not enable public API listeners, the faucet, or a server-wide PQ upgrade.
 See [network rollout gates](pq-network-rollout.md) before planning deployment.
 
+## Shared genesis code
+
+New PQ bundles use `leofcoin:pq-genesis:v2`. Each library is stored once by
+SHA-256 of its UTF-8 bytes. The binary contract field contains ASCII
+`LFC-LIB1`, a one-byte count, ordered 32-byte digests and the remaining code.
+The contract hashes therefore bind the dependencies and their order into
+the chain ID. The libraries have no callable address or state of their own.
+
+| Contract | Libraries in execution order |
+| --- | --- |
+| Native token, validators | Meta, Roles |
+| Contract factory, name service | Meta, PublicVoting, TokenReceiver |
+| DEX factory (optional) | Meta |
+
+Nodes rebuild and verify the table from reviewed sources, persist each entry
+under `pq:library:<digest>` in the chain store, and pass the verified table to
+workers as part of genesis. Workers reconstruct the original code before
+metering, including reads and checkpoint restore. Each contract keeps its own
+sender context, roles, votes and balances. No lookup by mutable name is used.
+
+Existing v1 bundles still use their original inline code and chain ID. Never
+regenerate an existing chain from its allocations: v2 produces a different ID.
+
 ## Offline operator commands
 
 After the workspace build, initialize a separate encrypted PQ host wallet on
