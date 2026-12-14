@@ -214,15 +214,13 @@ export default class Chain extends VersionControl {
 
   async #canSign(index: number, round: number, from: string) {
     const machine = this.machine
-    if (!machine || machine.closed || !this.#participating || this.#activeAccount !== from || peernet.selectedAccount !== from ||
-      !this.loaded || this.state.chain !== 'loaded' || this.state.sync === 'syncing' ||
-      this.state.sync === 'errored' || this.#consensusRound !== round ||
-      nextBlockIndex((await this.lastBlock).index) !== index) return false
-    if (this.#peerHandshakes.size) return false
+    const active = () => machine && machine === this.machine && !machine.closed && this.#participating &&
+      this.#activeAccount === from && peernet.selectedAccount === from && this.loaded && this.state.chain === 'loaded' &&
+      this.state.sync !== 'syncing' && this.state.sync !== 'errored' && this.#consensusRound === round &&
+      !this.#peerHandshakes.size
+    if (!active() || nextBlockIndex((await this.lastBlock).index) !== index) return false
     const members = await this.#getConsensusValidators(index)
-    if (nextBlockIndex((await this.lastBlock).index) !== index || machine !== this.machine || machine.closed ||
-      !this.#participating || this.#consensusRound !== round || this.#peerHandshakes.size ||
-      this.#activeAccount !== from || peernet.selectedAccount !== from) return false
+    if (nextBlockIndex((await this.lastBlock).index) !== index || !active()) return false
     return members.includes(from) && (members.length === 1 ||
       (this.state.sync === 'synced' && peernet.peers.length > 0))
   }
@@ -559,6 +557,7 @@ export default class Chain extends VersionControl {
       // proposer = validators[(nextBlockIndex + round) % validators.length]
       const nextIndex = nextBlockIndex(localBlock?.index)
       const currentMembers = await this.#getConsensusValidators(nextIndex)
+      if (!this.#participating || !currentMembers.includes(peernet.selectedAccount)) return
       const isProposer = proposerFor(currentMembers, nextIndex, this.#consensusRound) === peernet.selectedAccount
 
       if (!isProposer) {

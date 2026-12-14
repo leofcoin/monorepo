@@ -3,6 +3,7 @@ import test from 'node:test'
 import ts from 'typescript'
 import { methods } from '../helpers/canonical-state-harness.js'
 import { nextBlockIndex, proposalDelay } from '../../src/consensus/cadence.ts'
+import { proposerFor } from '../../src/consensus/quorum.ts'
 
 const timer = methods('../../src/chain.ts', 'Chain', ['#armRoundTimer'])
 function fixture() {
@@ -107,9 +108,9 @@ function activationFixture(stage) {
     ${activationMethods}
   }`
   const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
-  const Activation = new Function('boundary', 'peernet', 'addresses', 'nextBlockIndex', 'proposalDelay', 'BlockMessage',
+  const Activation = new Function('boundary', 'peernet', 'addresses', 'nextBlockIndex', 'proposalDelay', 'proposerFor', 'BlockMessage',
     `${js};return Activation`)(boundary, { selectedAccount: 'validator', get: async hash => hash }, { validators: 'registry' },
-    nextBlockIndex, proposalDelay, class { constructor(hash) { this.hash = async () => hash } })
+    nextBlockIndex, proposalDelay, proposerFor, class { constructor(hash) { this.hash = async () => hash } })
   return { chain: new Activation(), failure }
 }
 
