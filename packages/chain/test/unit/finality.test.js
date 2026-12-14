@@ -19,6 +19,24 @@ test('a certificate binds distinct authorized signatures to one height, round an
   await assert.rejects(verify(Uint8Array.of(1)))
 })
 
+test('quorum verification cannot lower its threshold or count duplicate members', async () => {
+  const proof = encodeCertificate(0n, new Map([['a', 'sig']]))
+  for (const [members, threshold] of [[['a', 'b', 'c'], 1], [['a', 'a'], 2], [[], 0]]) {
+    await assert.rejects(verifyCertificate(proof, 'block', 0n, members, threshold, async () => true), /quorum context/)
+  }
+})
+
+test('invalid persisted signing records cannot be overwritten by a later vote', async () => {
+  const lock = { hash: 'a', round: 1, proof: Uint8Array.of(1) }
+  const record = { height: 2, round: 1, prevote: 'a', precommit: 'a', lock }
+  for (const patch of [{ proposal: 1 }, { prevote: 'b' }, { precommit: '' }, { lock: null },
+    { lock: { ...lock, round: 0 } }, { lock: { ...lock, proof: new Uint8Array() } }]) {
+    const store = { has: async () => true, get: async () => encodeWire('lfc:signing-state:v1', { ...record, ...patch }),
+      put: async () => assert.fail('damaged journal overwritten') }
+    await assert.rejects(new SigningJournal().reserve(store, 'chain', 'account', 3, 0, 'prevote', 'b'), /Invalid signing journal/)
+  }
+})
+
 test('signing reservation serializes concurrent requests and preserves locks across restart', async () => {
   const records = new Map()
   const store = { has: async k => records.has(k), get: async k => records.get(k), put: async (k,v) => records.set(k,v) }

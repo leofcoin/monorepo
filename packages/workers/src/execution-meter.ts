@@ -56,6 +56,11 @@ export class ExecutionMeter {
     if (!Number.isSafeInteger(units) || units <= 0)
       throw new TypeError('execution units must be a positive safe integer')
     this.used += units
+    this.assertWithinLimit()
+  }
+
+  // A guest may catch a thrown tick. The host checks again at the boundary.
+  assertWithinLimit() {
     if (this.used > this.limit) throw new ContractExecutionLimitError(this.limit)
   }
 }

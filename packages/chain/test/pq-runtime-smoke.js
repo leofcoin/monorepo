@@ -73,7 +73,7 @@ try {
   }
   const project = {
     policy: 'owner',
-    code: "import {Meta} from '@leofcoin/standards'; import {answer} from './helper.js'; export default class Example extends Meta { value(){return answer()} context(){return [Object.isFrozen(Object.prototype), Object.isFrozen(msg), msg.contract, state.peers.length]} }",
+    code: "import {Meta} from '@leofcoin/standards'; import {answer} from './helper.js'; export default class Example extends Meta { value(){return answer()} overBudget(){try { for(let i=0;i<110000;i++){} } catch { return 1 } } context(){return [Object.isFrozen(Object.prototype), Object.isFrozen(msg), msg.contract, state.peers.length]} }",
     modules: { 'helper.js': 'const base=40; export function answer(){return base+2} export function unused(){return 99}' }
   }
   const other = { ...project, policy: 'immutable', code: project.code.replace('Example', 'Second') }
@@ -105,6 +105,13 @@ try {
     assert.equal(second.message.decoded.params[3].length, 0)
     await second.wait
     assert.equal(await chain.staticCall(firstAddress, 'value'), 42)
+    const tip = await chain.lastBlock
+    await assert.rejects(chain.machine.previewTransactions([{
+      hash: 'over-budget', from: identity.selectedAccount, to: firstAddress,
+      method: 'overBudget', params: [], timestamp: 1001, feePayments: { payments: [], burned: 0n }
+    }], []), /deterministic limit/)
+    assert.equal((await chain.lastBlock).hash, tip.hash)
+    assert.equal(await chain.staticCall(firstAddress, 'value'), 42)
     await assert.rejects(chain.prepareUpgrade(secondAddress, project), /policy/)
     const dex = genesis.addresses.dexFactory
     const { body } = linkedParts(new ContractMessage(genesis.bytecodes.dexFactory).decoded.contract)
@@ -127,7 +134,7 @@ try {
         value() { return this.revision }
       }` }
     const prepared = await chain.prepareUpgrade(firstAddress, update)
-    await assert.rejects(chain.machine.previewDeployments([{
+    await assert.rejects(chain.machine.previewTransactions([{
       hash: 'unauthorized', from: recipient.selectedAccount, to: genesis.addresses.contractFactory,
       method: 'upgradeContract', params: [firstAddress, firstAddress, prepared.next, prepared.contract, []],
       timestamp: 1001, feePayments: { payments: [], burned: 0n }
