@@ -1,5 +1,7 @@
 import { createServer } from 'node:http'
 import { once } from 'node:events'
+import { createHash } from 'node:crypto'
+import { encodeWire } from '@leofcoin/binary'
 import Koa from 'koa'
 import { verifyChainIdentity } from '@leofcoin/lib/chain-identity'
 import { PQ_NETWORK, pqAddress, pqPublicKey, decodePqPaymentAddress } from '@leofcoin/lib/pq'
@@ -24,7 +26,29 @@ export async function pqApi(chain, chainId: string, options: { httpPort?: number
   if (identity.network !== PQ_NETWORK || identity.chainId !== chainId || chain.genesis?.chainId !== chainId)
     throw new Error('Wrong PQ chain for API')
   const explorer = explorerMiddleware(chain)
+  let fingerprint: { snapshot: object; digest: string } | undefined
   const routes = {
+    checkpointStatus: () => {
+      const peer = globalThis.peernet as any
+      const machine = chain.machine
+      const snapshot = machine?.states
+      if (!peer?.id || !peer.pqSessionEnabled || peer.ledgerNetwork !== PQ_NETWORK ||
+        !Object.entries(peer.connections ?? {}).some(([id, entry]: [string, any]) => id !== peer.id && entry?.connected) ||
+        machine?.closed || chain.state?.chain !== 'loaded' || chain.state?.sync !== 'synced' ||
+        !snapshot || snapshot.chainId !== chainId || Number(snapshot.lastBlock?.index) < 0)
+        fail(503, 'No synced PQ checkpoint')
+      // Only committed snapshots are replaced by Machine.updateState. No VM
+      // calls, secret material, peer lists or local storage paths in the reply.
+      if (fingerprint?.snapshot !== snapshot) {
+        const { states, accounts, info } = snapshot
+        const bytes = encodeWire('lfc:checkpoint-comparison:v1', { chainId, states, accounts, info })
+        fingerprint = { snapshot, digest: createHash('sha256').update(bytes).digest('hex') }
+      }
+      const implementations = Object.fromEntries(Object.entries(identity.genesisContracts)
+        .map(([name, address]) => [name, chain.contractVersion(address).implementation]))
+      return { chainId, routingId: peer.id, height: Number(snapshot.lastBlock.index), hash: snapshot.lastBlock.hash,
+        digest: fingerprint!.digest, implementations }
+    },
     network: () => ({ version: 'pq', network: PQ_NETWORK, chainId }),
     chainIdentity: () => identity,
     lastBlock: () => chain.lastBlock,
@@ -135,6 +159,9 @@ export async function pqApi(chain, chainId: string, options: { httpPort?: number
           catch (error) { send({ error: error.status ? error.message : 'PQ RPC failed' }, error.status || 500) }
         }
       ])))
+      // ws forwards the underlying HTTP server's bind errors. The listen()
+      // promise rejects too; stop both listeners without an unhandled event.
+      sockets.on('error', stop)
       await listen(server, options.wsPort, 'ws')
     }
     return { endpoints, stop }

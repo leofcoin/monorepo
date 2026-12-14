@@ -179,6 +179,7 @@ export default class Client {
   }
 
   chainIdentity() { return this.request('chainIdentity') }
+  checkpointStatus() { return this.request('checkpointStatus') }
 
   submitTransaction(transaction, chainId: string) {
     return this.request('submitTransaction', { transaction, chainId })

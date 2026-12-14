@@ -187,6 +187,7 @@ export default class Client {
   }
 
   chainIdentity() { return this._fetch('chainIdentity') }
+  checkpointStatus() { return this._fetch('checkpointStatus') }
 
   network() {
     return this._fetch('network')

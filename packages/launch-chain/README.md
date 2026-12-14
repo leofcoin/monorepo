@@ -46,6 +46,15 @@ on a shared host without access controls. Clients pin the bundled genesis.
 Only pre-signed transactions can be submitted. Admission is not finality.
 No signing, wallet access, administrative methods or unrestricted VM calls. This is not a production migration.
 
+From the built monorepo, use `npm run pq:compare -- 8080 8081` with two
+independently synced observers (local ports or private SSH forwards). This
+read-only diagnostic requires distinct routing IDs, the pinned chain and the
+same committed height, tip, SHA-256 digest of canonical binary contract state,
+account nonces and VM metadata, and the same active native implementations.
+Retry different heights after sync. Stop on a mismatch. A matching snapshot
+does not verify history, prove honest peers, or approve governance changes.
+The diagnostic fails closed if the snapshot exceeds the binary codec budget.
+
 `node` initializes its own encrypted profile and random password only in a
 new or empty PQ directory. A validator **must already have a PQ profile**.
 On the original validator host use `npx leofcoin validator` or, after the
