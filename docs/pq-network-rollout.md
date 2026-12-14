@@ -1,12 +1,13 @@
 # PQ network rollout gates
 
-## Current status: experimental opt-in, not production-ready
+## Current status: experimental testnet, not production-ready
 
 `leofcoin:pq` has ML-DSA-87 wallet, transaction, consensus-message and block
 producer signatures. This does **not** make the deployed server, Peernet,
 Spaces, or the complete protocol post-quantum secure. Do not update a public
 network expecting PQ peers to connect: [private SPQ/1 tests](experimental-pq.md)
-require matching builds and explicit opt-in. No production genesis, funds migration, or remote deployment is
+require matching builds. The bundled testnet uses SPQ by default; custom
+genesis files require explicit opt-in. No production genesis, funds migration, or remote deployment is
 performed by this work.
 
 The following boundaries are separate:
@@ -14,9 +15,9 @@ The following boundaries are separate:
 | Boundary | Current implementation | Deployment gate |
 | --- | --- | --- |
 | Ledger signatures | ML-DSA-87, explicit validated genesis/chain context, no classical fallback | Multi-process, multi-validator runtime/fault coverage and review |
-| Peer sessions | Opt-in required SPQ/1 at Swarm's peer boundary | Independent review, released SDKs and real native/browser transport matrix |
+| Peer sessions | Required SPQ/1 for online PQ nodes at Swarm's peer boundary | Independent review, released SDKs and real native/browser transport matrix |
 | Randomness beacon | Classical BLS threshold proofs/DKG and secp256k1 ECDH share envelopes | Reviewed PQ-compatible beacon design or an explicit consensus specification without that beacon |
-| Chat/Spaces | P-256 ECDH encryption-key agreement and P-256 ECDSA device/certificate signatures | Separately versioned PQ messaging/key-distribution protocol and migration |
+| Chat/Spaces | PQ v2 uses ML-KEM-1024 and ML-DSA-87; legacy networks retain P-256 | Review key distribution, device recovery, membership changes and migration separately |
 | Passkey unlock | WebAuthn PRF wraps an encrypted wallet-profile password | Remains device/browser authentication; not a replacement for PQ ledger signatures or sessions |
 
 ML-DSA is a digital-signature standard, not an encryption or key-agreement

@@ -4,7 +4,7 @@ import { createServer } from 'node:http'
 import { readFile, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { resolve, join, extname, sep } from 'node:path'
-import { spawn } from 'node:child_process'
+import { fork, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import { encodeWire, BINARY_CONTENT_TYPE } from '@leofcoin/binary'
@@ -456,8 +456,8 @@ test('chat has compact safe messages, conversation drafts, accessible settings a
   assert.deepEqual(errors, [])
 })
 
-test('default browser wallet starts the pinned PQ ledger and registers its SPQ routing ID', {
-  skip: !runShellUiTests, timeout: 60000
+test('default browser wallet negotiates SPQ and syncs the pinned ledger with a native observer', {
+  skip: !runShellUiTests, timeout: 120000
 }, async t => {
   const { default: Server } = await import('@netpeer/swarm/server')
   const { PQ_CHAIN_ID } = await import('@leofcoin/launch-chain/pq-defaults')
@@ -493,6 +493,28 @@ test('default browser wallet starts the pinned PQ ledger and registers its SPQ r
   assert.match(id, /^pq-peer1:[0-9a-f]{128}$/)
   for (let i = 0; i < 100 && !star.peers.has(id); i++) await new Promise(resolve => setTimeout(resolve, 50))
   assert.ok(star.peers.has(id))
+  const observer = fork(new URL('../../../test/fixtures/pq-browser-peer.js', import.meta.url),
+    [String(star.address().port), id], { execArgv: [], timeout: 75000 })
+  t.after(async () => {
+    if (observer.exitCode !== null || observer.signalCode !== null) return
+    const exited = once(observer, 'exit')
+    if (observer.connected) observer.disconnect()
+    const timer = setTimeout(() => observer.kill('SIGKILL'), 5000)
+    try { await exited } finally { clearTimeout(timer) }
+  })
+  const native = await new Promise((resolve, reject) => {
+    observer.once('error', reject)
+    observer.once('exit', (code, signal) => reject(Error('Observer exited before sync: ' + (signal || code))))
+    observer.once('message', resolve)
+  })
+  assert.match(native.id, /^pq-peer1:[0-9a-f]{128}$/)
+  assert.notEqual(native.id, id)
+  assert.ok(star.peers.has(native.id))
+  await waitFor(`peernet.connections['${native.id}']?.connected &&
+    peernet.connections['${native.id}'].version === chain.version && chain.state.sync === 'synced'`, 500)
+  assert.equal(await evaluate('peernet.security.mode'), 'required-pq')
+  assert.equal(await evaluate('(await chain.lastBlock).hash'), native.hash)
+  assert.equal(await evaluate('Number((await chain.lastBlock).index)'), native.height)
   const balance = "app.shadowRoot.querySelector('account-select')?.shadowRoot?.querySelector('address-amount')?.amount"
   await waitFor(`Number(${balance}) === 0`)
   assert.deepEqual(errors, [])
