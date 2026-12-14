@@ -75,7 +75,8 @@ export class ReadOnlyMachine {
 
   async #start() {
     if (this.#worker) return
-    const worker = await new EasyWorker(this.workerPath, { serialization: 'advanced', type: 'module' })
+    const worker = await new EasyWorker(this.workerPath, { serialization: 'advanced', type: 'module',
+      ...(this.genesis && !globalThis.Worker ? { execArgv: ['--max-old-space-size=512'] } : {}) })
     if (this.#closed) { worker.terminate(); throw new Error('Read-only machine is closed') }
     this.#worker = worker
     worker.onmessage(async (message: WorkerMessage) => {
@@ -122,7 +123,8 @@ export class ReadOnlyMachine {
   #stop(error = new Error('Read-only worker stopped')) {
     const worker = this.#worker
     this.#worker = undefined
-    for (const pending of this.#pending.values()) { clearTimeout(pending.timer); pending.reject(error) }
+    const failure = Object.assign(error, { workerStopped: true })
+    for (const pending of this.#pending.values()) { clearTimeout(pending.timer); pending.reject(failure) }
     this.#pending.clear()
     worker?.terminate()
   }

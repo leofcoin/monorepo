@@ -145,6 +145,7 @@ const has = (address) => {
 }
 
 const beginExecution = (seed: string, timestamp = Number(lastBlock.timestamp ?? 0), randomness?: string) => {
+  if (pqGenesis && randomness !== undefined) throw new Error('PQ execution has no randomness beacon')
   if (!Number.isSafeInteger(timestamp) || timestamp < 0) throw new Error('invalid deterministic execution timestamp')
   activeMeter = new ExecutionMeter(DEFAULT_CONTRACT_EXECUTION_UNITS)
   activeTimestamp = timestamp
@@ -208,7 +209,9 @@ const instantiateContract = async (hash: string, state?) => {
   if (state !== undefined) params.push(cloneState(state))
   globalThis.msg = createMessage(definition.creator, hash)
   globalThis.state = await createState()
-  contracts[hash] = await new definition.Contract(...params)
+  const instance = await new definition.Contract(...params)
+  if (pqGenesis) activeMeter.assertWithinLimit()
+  contracts[hash] = instance
   return contracts[hash]
 }
 
@@ -245,7 +248,9 @@ const runAtomicMutation = async (seed: string, contract: string, callback) => {
   beginExecution(seed, timestamp)
   try {
     snapshotContract(contract)
-    return await callback()
+    const result = await callback()
+    if (pqGenesis) activeMeter.assertWithinLimit()
+    return result
   } catch (error) {
     await rollbackExecution()
     throw error
@@ -260,8 +265,9 @@ const get = async ({ contract, method, params }) => {
   if (topLevelRead) beginExecution(`read:${contract}:${method}:${JSON.stringify(params ?? [], jsonStringifyBigInt)}`)
   try {
     const member = contracts[contract][method]
-    if (typeof member === 'function') return await member.apply(contracts[contract], params ?? [])
-    return member
+    const result = await (typeof member === 'function' ? member.apply(contracts[contract], params ?? []) : member)
+    if (pqGenesis) activeMeter.assertWithinLimit()
+    return result
   } finally {
     if (topLevelRead) {
       activeMeter = undefined
@@ -410,6 +416,7 @@ async function changeImplementation(sender: string, method: string, params: unkn
   if (candidate.creator !== original.creator || !same(candidate.state, migrated))
     throw new Error('Upgrade did not preserve creator or restore migrated state')
   if (native) validateNative(address, previous, candidate)
+  activeMeter.assertWithinLimit()
   // Everything above can fail. Publish the new definition only after all checks.
   delete ballots[address]
   const versions = { ...upgrades.versions, [address]: [...(upgrades.versions[address] ?? []), next] }
@@ -542,6 +549,7 @@ const _ = {
       } else {
         result = await contracts[contract][method](...params)
       }
+      if (pqGenesis) activeMeter.assertWithinLimit()
       if (contract === nativeToken) {
         nativeCalls += 1n
         if (method === 'burn') {
@@ -808,7 +816,9 @@ const _ = {
     // Startup only restores a verified checkpoint. Unapplied blocks are executed
     // by Chain's canonical application path, never by a second replay engine.
     blocks = message.blocks ?? []
-    if (!readOnly && (!Array.isArray(blocks) || blocks.length !== Number(lastBlock.index) + 1 ||
+    if (message.previewOnly && (!pqGenesis || !fromState || readOnly || !message.lastBlock ||
+      !Array.isArray(blocks) || blocks.length !== 0)) throw new Error('Invalid preview seed')
+    if (!readOnly && !message.previewOnly && (!Array.isArray(blocks) || blocks.length !== Number(lastBlock.index) + 1 ||
       (blocks.length && blocks.at(-1)?.hash !== lastBlock.hash))) throw new Error('Checkpoint history does not match tip')
     for (let index = 0; index < blocks.length; index++) {
       if (Number(blocks[index]?.index) !== index ||

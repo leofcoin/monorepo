@@ -23,6 +23,13 @@ test('meters function entries and every loop iteration deterministically', () =>
   assert.equal(meter.used, 5)
 })
 
+test('a guest catching the meter exception cannot reset its execution budget', () => {
+  const { Contract, meter } = load('return class { run() { try { while (true) {} } catch { return 7 } } }', 8)
+  assert.equal(new Contract().run(), 7)
+  assert.throws(() => meter.assertWithinLimit(), ContractExecutionLimitError)
+  assert.doesNotThrow(() => new ExecutionMeter(8).assertWithinLimit())
+})
+
 test('terminates an otherwise infinite contract loop at the exact unit limit', () => {
   const { Contract } = load('return class { run() { while (true) {} } }', 8)
   assert.throws(() => new Contract().run(), ContractExecutionLimitError)

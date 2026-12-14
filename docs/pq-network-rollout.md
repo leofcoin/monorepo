@@ -15,7 +15,7 @@ The following boundaries are separate:
 | --- | --- | --- |
 | Ledger signatures | ML-DSA-87, explicit validated genesis/chain context, no classical fallback | Multi-process, multi-validator runtime/fault coverage and review |
 | Peer sessions | Opt-in required SPQ/1 at Swarm's peer boundary | Independent review, released SDKs and real native/browser transport matrix |
-| Randomness beacon | Classical BLS threshold proofs/DKG and secp256k1 ECDH share envelopes | Reviewed PQ-compatible beacon design or an explicit consensus specification without that beacon |
+| Randomness beacon | No beacon in PQ; deterministic proposer rotation below | Review the beacon-free rules and replay existing PQ history before coordinated rollout |
 | Chat/Spaces | P-256 ECDH encryption-key agreement and P-256 ECDSA device/certificate signatures | Separately versioned PQ messaging/key-distribution protocol and migration |
 | Passkey unlock | WebAuthn PRF wraps an encrypted wallet-profile password | Remains device/browser authentication; not a replacement for PQ ledger signatures or sessions |
 
@@ -95,9 +95,8 @@ production-safe merely because its individual primitives are standardized.
    transaction bodies, restart/replay, partitions/rejoin, duplicate delivery,
    unavailable validators, and equivocation. Single-validator block creation
    is insufficient evidence of this boundary.
-5. Resolve beacon and messaging designs independently. Preserve consensus
-   membership/quorum rules; do not substitute a hash of randomized signatures
-   for a unique/unbiasable threshold beacon without a protocol analysis.
+5. Review the beacon-free rules below independently of messaging. Do not
+   substitute a hash of randomized signatures for threshold randomness.
 6. Publish and pin the complete tested dependency graph. Check package installs
    outside the monorepo, browser artifacts, and the server/browser compatibility
    matrix. Only then enable a **disposable private** network behind an explicit
@@ -107,3 +106,29 @@ GitHub Actions verifies these release boundaries. A green build is a release
 prerequisite, not a cryptographic audit. No milestone here authorizes deleting old roots,
 rewriting an existing public genesis, automatically migrating balances, or
 changing a deployed server.
+
+## PQ consensus without a beacon
+
+For the next height, use the canonical validator set from the parent (the
+validator contract at genesis), ordered by ascending address. For nonnegative
+safe-integer height h and round r the proposer is member (h + r) mod N,
+computed exactly. This is predictable rotation, not lottery randomness.
+Neither BLS/DKG nor a local random seed supplies contract entropy on PQ.
+
+Validators simulate the ordered transactions, fees, governance changes and
+subsidy in a disposable worker before prevoting. Each phase requires more
+than two thirds of distinct members for its certificate. Persist reservations
+and locks before releasing signatures. Never clear a signing journal to
+recover participation. A conflicting lock requires a verified newer prevote
+quorum, not elapsed time. Local worker loss stops signing; it is not evidence
+of a bad transaction. Restore the last verified canonical checkpoint and
+replay committed blocks before participating again.
+
+Keep the existing genesis and chain ID. Before upgrading validators together,
+replay a copy of the complete history and compare tip, state and implementation
+hashes. The stronger execution budget check can reject a contract that used
+to swallow its exhaustion exception. If history differs, stop and design a
+height-gated activation; never skip a block or reset state. Node's V8 old-space
+limit is not a process memory cap and does not apply to browser workers.
+Execution units count instrumented function entries and loops, not all host
+operations. Independent VM review and sustained multi-host runs remain required.
