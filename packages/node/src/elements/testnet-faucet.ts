@@ -3,6 +3,7 @@ import { encodeWire, BINARY_CONTENT_TYPE } from '@leofcoin/binary'
 import { LitElement, html, css } from 'lit'
 import { customElement, property, state } from 'lit/decorators.js'
 import { PQ_CHAIN_ID } from '@leofcoin/launch-chain/pq-defaults'
+import networks from '@leofcoin/networks'
 
 @customElement('testnet-faucet')
 export class TestnetFaucet extends LitElement {
@@ -14,7 +15,7 @@ export class TestnetFaucet extends LitElement {
   #timer: ReturnType<typeof setInterval>
   #checking = false
   get base() {
-    return 'https://remote.leofcoin.org/faucet'
+    return networks.leofcoin.pq.faucet
   }
   get key() {
     return `${PQ_CHAIN_ID}:faucet:${this.address}`

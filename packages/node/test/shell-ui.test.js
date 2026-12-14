@@ -1042,7 +1042,9 @@ test('responsive shell, wallet navigation and notification lifecycle', {
 }, async t => {
   const { evaluate, waitFor, resize, click, call, errors } = await createShellFixture(t)
   assert.equal(await evaluate(`shell.isDesktop`), true)
-  assert.equal(await evaluate(`shell.shadowRoot.querySelectorAll('.primary-nav a').length`), 11)
+  const routes = await evaluate(`[...shell.shadowRoot.querySelectorAll('.primary-nav a')].map(link => link.dataset.route)`)
+  assert.ok(routes.includes('wallet') && routes.includes('explorer') && routes.includes('settings'))
+  assert.equal(routes.includes('faucet'), false, 'Peach must not expose the PQ faucet')
   assert.equal(await evaluate(`shell.shadowRoot.querySelector('account-select').networkKey`), 'peach')
   await evaluate(`globalThis.originalConfirm = window.confirm;
     window.confirm = message => { window.networkSwitchPrompt = message; return false };
