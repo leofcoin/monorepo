@@ -33,8 +33,8 @@ Options:
   --experimental-pq-network  Enable SPQ/1 for custom genesis with explicit --star
   --star <url>            Discovery star; repeat for multiple stars
   --no-stars              Disable discovery stars
-  --http-port <port>      HTTP API port (default: 8080)
-  --ws-port <port>        WebSocket API port (default: 4040)
+  --http-port <port>      HTTP port (PQ: opt-in, loopback only)
+  --ws-port <port>        WebSocket port (PQ: opt-in, loopback only)
   --no-endpoints          Disable HTTP and WebSocket endpoints
   --no-shell              Disable the interactive wallet shell
   --interval <minutes>    Validator heartbeat interval (default: 5)
@@ -200,6 +200,9 @@ export const runCli = async (args = process.argv.slice(2)) => {
   if (options.command === 'batch' && !process.stdin.isTTY)
     throw new Error('Interactive batch requires a terminal; use the standalone script with explicit confirmation for automation')
 
+  if (network === PQ_NETWORK && (args.includes('--http-port') || args.includes('--ws-port')) &&
+      (options.command !== 'node' || args.includes('--no-endpoints')))
+    throw new Error('PQ API ports require node without --no-endpoints')
   const common = {
     network,
     root,
@@ -208,15 +211,14 @@ export const runCli = async (args = process.argv.slice(2)) => {
     experimentalPqNetwork: options.experimentalPqNetwork,
     password: await (network === 'leofcoin:pq' ? pqPasswordFor(options.passwordFile) : passwordFor(options.passwordFile)),
     stars: options.stars,
-    httpPort: network === 'leofcoin:pq' ? false : options.httpPort,
-    wsPort: network === 'leofcoin:pq' ? false : options.wsPort
+    httpPort: network === PQ_NETWORK && !args.includes('--http-port') ? false : options.httpPort,
+    wsPort: network === PQ_NETWORK && !args.includes('--ws-port') ? false : options.wsPort
   }
   if (network === PQ_NETWORK) {
-    if (args.includes('--http-port') || args.includes('--ws-port')) throw new Error('PQ API endpoints are disabled')
     const { pqDiscovery } = await import('./pq-node.js')
     const { online, stars } = pqDiscovery(common)
     process.stdout.write(online
-      ? 'PQ testnet: experimental SPQ/1 required. API endpoints disabled.\n'
+      ? 'PQ testnet: experimental SPQ/1 required.\n'
       : 'PQ mode: OFFLINE. Peer transport and HTTP/WebSocket endpoints are disabled.\n')
     common.experimentalPqNetwork = online
     common.stars = stars

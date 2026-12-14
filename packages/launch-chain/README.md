@@ -35,8 +35,25 @@ pm2 start node_modules/.bin/leofcoin --name leofcoin-pq -- node
 Discovery defaults to `wss://star.leofcoin.org`. The app/network, protocol
 version and chain ID separate discovery from Peach. The Star sees metadata;
 it is not access control. Online peers require experimental SPQ/1, never
-plaintext fallback. HTTP and WebSocket API listeners, remote clients and
-the faucet are not available on PQ. This is not a production migration.
+plaintext fallback. The PQ faucet uses a separate funded profile. API listeners are
+disabled by default. On an online observer use
+`leofcoin node --http-port 8080 --ws-port 4040` to opt in on IPv4 loopback.
+Validators, offline and custom chains never expose the bundled API.
+Use `launch({ mode: 'remote', http: [{ port: 8080 }], ws: [{ port: 4040 }] })`
+for a local client or trusted SSH tunnel. The API is binary local IPC, not
+an SPQ peer session: do not expose these ports, proxy them publicly or use
+on a shared host without access controls. Clients pin the bundled genesis.
+Only pre-signed transactions can be submitted. Admission is not finality.
+No signing, wallet access, administrative methods or unrestricted VM calls. This is not a production migration.
+
+From the built monorepo, use `npm run pq:compare -- 8080 8081` with two
+independently synced observers (local ports or private SSH forwards). This
+read-only diagnostic requires distinct routing IDs, the pinned chain and the
+same committed height, tip, SHA-256 digest of canonical binary contract state,
+account nonces and VM metadata, and the same active native implementations.
+Retry different heights after sync. Stop on a mismatch. A matching snapshot
+does not verify history, prove honest peers, or approve governance changes.
+The diagnostic fails closed if the snapshot exceeds the binary codec budget.
 
 `node` initializes its own encrypted profile and random password only in a
 new or empty PQ directory. A validator **must already have a PQ profile**.

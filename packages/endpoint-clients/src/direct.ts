@@ -116,7 +116,7 @@ export default class Client {
     return chain.totalBlocks
   }
   poolTransactions() {
-    return transactionPoolStore.get()
+    return transactionPoolStore.values(25)
   }
   async totalSize(): Promise<number> {
     return (await transactionPoolStore.size()) + (await blockStore.size()) + (await accountsStore.size())

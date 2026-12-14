@@ -443,7 +443,7 @@ class AppShell extends LiteElement {
       pages = this.#pages
     }
     if (!pages) throw new Error('application navigation did not render')
-    if (!navigation.some((item) => item.route === selected) || (selected === 'faucet' && getSelectedNetwork().key !== 'peach')) {
+    if (!navigation.some((item) => item.route === selected) || (selected === 'faucet' && getSelectedNetwork().key !== 'pq')) {
       this.notificationController.createNotification({
         title: 'Page unavailable',
         message: selected === 'manager' ? 'Chain manager is now a separate app.' : selected === 'faucet' ? 'The faucet is only available on testnet.' : `Unknown page: ${selected}`,
@@ -1200,7 +1200,7 @@ class AppShell extends LiteElement {
             </button>
           </div>
           <nav class="primary-nav" aria-label="Workspace">
-            ${navigation.filter(item => item.route !== 'faucet' || getSelectedNetwork().key === 'peach').map(
+            ${navigation.filter(item => item.route !== 'faucet' || getSelectedNetwork().key === 'pq').map(
               ({ route, label, icon, group }, index, items) => html`
                 ${index === 0 || items[index - 1].group !== group ? html`<span class="nav-section">${group}</span>` : ''}
                 <a

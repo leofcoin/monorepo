@@ -23,7 +23,7 @@ export function pqDiscovery(options: LocalNodeOptions) {
   return { online, stars: [...stars] }
 }
 
-/** Online mode never enables unauthenticated API listeners. */
+/** The bundled observer may explicitly bind a local, wallet-free binary API. */
 export async function launchPqNode(options: LocalNodeOptions) {
   const checkSignal = () => {
     if (options.signal?.aborted) throw options.signal.reason ?? new Error('PQ node startup aborted')
@@ -32,10 +32,12 @@ export async function launchPqNode(options: LocalNodeOptions) {
   if (options.networkVersion !== undefined && options.networkVersion !== 'pq')
     throw new Error('PQ startup requires networkVersion pq; do not mix classical network labels')
   const { online, stars } = pqDiscovery(options)
-  if ((options.httpPort !== undefined && options.httpPort !== false) ||
-    (options.wsPort !== undefined && options.wsPort !== false))
-    throw new Error('PQ launcher forbids API endpoints')
   const bundled = options.genesisFile === undefined
+  const ports = [options.httpPort, options.wsPort].filter(port => port !== false && port !== undefined)
+  if (ports.length && (!online || !bundled || options.initializeObserver === false))
+    throw new Error('PQ API endpoints require the bundled online observer')
+  if (ports.some(port => typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535))
+    throw new Error('Invalid PQ API port')
   const data = await readBoundedFile(options.genesisFile ?? bundledFile, 2 * 1024 * 1024)
   if (bundled && createHash('sha256').update(data).digest('hex') !== PQ_GENESIS_SHA256)
     throw new Error('Bundled PQ genesis checksum mismatch')
@@ -49,7 +51,9 @@ export async function launchPqNode(options: LocalNodeOptions) {
   const identity = wallet.nodeIdentity(genesis.chainId)
   let pqSession: Awaited<ReturnType<typeof Node.createPqSession>> | undefined
   let chain: Chain | undefined
+  let api: { stop(): void; endpoints: { http: string[]; ws: string[] } } | undefined
   const cleanup = () => {
+    api?.stop()
     const peer = (globalThis as any).peernet
     if (peer?.identity === identity && pqSession) {
       chain?.stopPeerMonitor()
@@ -73,7 +77,13 @@ export async function launchPqNode(options: LocalNodeOptions) {
     chain = new Chain(config)
     await chain.ready
     checkSignal()
-    return { chain, endpoints: { http: [] as string[], ws: [] as string[] }, identity }
+    if (ports.length) {
+      const { pqApi } = await import('@leofcoin/endpoints/pq')
+      checkSignal()
+      api = await pqApi(chain, PQ_CHAIN_ID, options)
+      checkSignal()
+    }
+    return { chain, endpoints: api?.endpoints ?? { http: [] as string[], ws: [] as string[] }, identity }
   } catch (error) {
     options.signal?.removeEventListener('abort', cleanup)
     cleanup()

@@ -78,7 +78,7 @@ export default (chain, port, networkVersion, remote = false) => {
       lastBlock: async ({ send }) => send(await chain.lastBlock),
       lastBlockHeight: async ({ send }) => send(await chain.lastBlockHeight),
       participating: async ({ send }) => send(await chain.participating),
-      poolTransactions: async ({ send }) => send(await globalThis.transactionPoolStore.get()),
+      poolTransactions: async ({ send }) => send(await globalThis.transactionPoolStore.values(25)),
       transactionsInPool: async ({ send }) => send(await globalThis.transactionPoolStore.length()),
       transactionPoolSize: async ({ send }) => send(await globalThis.transactionPoolStore.size()),
       participate: async ({ address }, { send }) => {

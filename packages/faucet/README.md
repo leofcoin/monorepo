@@ -1,7 +1,7 @@
-# Peach testnet faucet
+# PQ testnet faucet
 
 The faucet transfers existing test LFC from a dedicated wallet. It cannot mint,
-does not run a validator, and refuses any network except `leofcoin:peach`.
+does not run a validator, and refuses any network except the pinned `leofcoin:pq`.
 Default limits: 10 LFC per claim, one claim per address and IP per 24 hours,
 and 1000 LFC per rolling day. Multiple IPs cannot exceed the global budget.
 
@@ -41,22 +41,13 @@ npm run build
 FAUCET_DATA_DIR=/absolute/private/faucet-directory npm start -w @leofcoin/faucet
 ```
 
-The service generates a new password file (mode 600) only if none exists and
-keeps its identity/state in this separate directory. Back up the complete
-directory securely. Startup prints the public faucet address and password-file
-path, not its password or private key. Fund the public address from the existing
-Peach genesis owner. Never use the genesis owner's identity as the faucet.
-Wallet v4 changes mnemonic and child-key derivation: before upgrading an
-existing v3 faucet, back up its identity and verify that the restored address
-matches the recorded account. The faucet refuses startup if its account changes.
+Use an empty, private directory (default: ~/.leofcoin/pq-faucet). The launcher
+creates node/pq-wallet.json and node/.pq-wallet-password on first use only.
+Back them up securely and separately; preserve account.json and claims.json.
+Never reuse the Peach directory or a validator profile. The public funding
+address is printed at startup. Never send real funds.
 
-The genesis validator remains on the owner's local node. With the existing
-genesis identity already installed there, start it using:
-
-```sh
-LEOFCOIN_PASSWORD_FILE=/absolute/path/genesis-credentials/leofcoin-peach/genesis-password.txt npm run validator
-```
-
+On a funded PQ wallet host run `npm run validator` if already a validator.
 In its interactive shell, fund the faucet (replace ADDRESS):
 
 ```text
@@ -72,8 +63,11 @@ Do not regenerate genesis to fund the faucet.
 Paths may also be prefixed with `/faucet`. Requests and responses use the
 `@leofcoin/binary` RPC codec and `application/octet-stream`, not JSON.
 
-- `GET /status`: network, readiness, public account and claim amount.
-- `POST /claims` with encoded `{ address, requestId }`: 202 and a claim ID/hash.
+Only checksummed `LFC-PQ1:` payment addresses are accepted. Pin the bundled
+PQ chain ID and cap requests at 8192 bytes including proxy limits.
+
+- `GET /status`: chainId, network, readiness, public account and claim amount.
+- `POST /claims` with encoded `{ chainId, address, requestId }`: 202 and a claim ID/hash.
   Generate and retain the UUID before sending. Repeating the same request ID
   returns its original receipt without another payment. A lost HTTP response
   is not proof of failure: query its receipt or retry with the same UUID.
@@ -118,7 +112,5 @@ not routed to the faucet. `FAUCET_TRUST_PROXY=1` accepts `X-Real-IP` only from a
 the supplied Nginx config overwrites that header. Do not expose port 8088.
 
 The owner funds the address printed by the remote service. Then verify
-`/faucet/status` reports Peach and `ready: true`, request a small claim from a
+`/faucet/status` reports the pinned PQ chain ID and `ready: true`, request a small claim from a
 test wallet, wait for confirmed status and verify the receiving node's balance.
-The scheduled public observer workflow keeps checking two additional temporary
-nodes. GitHub runners are observers, not permanent validator infrastructure.

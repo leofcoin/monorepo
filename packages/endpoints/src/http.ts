@@ -195,7 +195,7 @@ export default (chain, port, networkVersion, remote: boolean = false) => {
 
   router.all('/lastBlockHeight', async (ctx) => (ctx.body = await chain.lastBlockHeight))
 
-  router.all('/poolTransactions', async (ctx) => (ctx.body = await globalThis.transactionPoolStore.get()))
+  router.all('/poolTransactions', async (ctx) => (ctx.body = await globalThis.transactionPoolStore.values(25)))
 
   router.all('/transactionsInPool', async (ctx) => (ctx.body = await globalThis.transactionPoolStore.length()))
 

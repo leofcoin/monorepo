@@ -4,6 +4,10 @@
   "description": "",
   "type": "module",
   "exports": {
+    "./pq": {
+      "import": "./exports/pq.js",
+      "types": "./exports/pq.d.ts"
+    },
     "./api": "./exports/api.md",
     "./http": {
       "import": "./exports/http.js",

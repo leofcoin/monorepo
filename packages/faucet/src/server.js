@@ -1,6 +1,7 @@
 import { encodeWire, decodeWire, BINARY_CONTENT_TYPE } from '@leofcoin/binary'
 import { createServer } from 'node:http'
 import { isIP } from 'node:net'
+import { PQ_CHAIN_ID } from '@leofcoin/launch-chain/pq-defaults'
 import { FaucetError } from './service.js'
 
 export function faucetServer(faucet, { origins = [], trustProxy = false } = {}) {
@@ -58,24 +59,25 @@ export function faucetServer(faucet, { origins = [], trustProxy = false } = {}) 
       let size = 0
       for await (const chunk of request) {
         size += chunk.length
-        if (size > 2048) throw new FaucetError(413, 'Request too large')
+        if (size > 8192) throw new FaucetError(413, 'Request too large')
         chunks.push(chunk)
       }
       let value
       try {
-        value = decodeWire('rpc', Buffer.concat(chunks), { maxBytes: 2048 })
+        value = decodeWire('rpc', Buffer.concat(chunks), { maxBytes: 8192 })
       } catch {
         throw new FaucetError(400, 'Invalid binary request')
       }
-      if (!value || typeof value.address !== 'string' || value.address.length > 100)
+      if (!value || typeof value.address !== 'string' || value.address.length > 4208)
         throw new FaucetError(400, 'Recipient address required')
+      if (value.chainId !== PQ_CHAIN_ID) throw new FaucetError(409, 'PQ chain ID mismatch')
       if (
         value.requestId !== undefined &&
         (typeof value.requestId !== 'string' ||
           !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value.requestId))
       )
         throw new FaucetError(400, 'Invalid request ID')
-      const claim = await faucet.claim(value.address.trim(), ip, value.requestId)
+      const claim = await faucet.claim(value.address, ip, value.requestId)
       send(202, claim)
     } catch (error) {
       if (error.retryAfter) response.setHeader('Retry-After', String(error.retryAfter))
