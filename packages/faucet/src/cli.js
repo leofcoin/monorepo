@@ -47,11 +47,14 @@ const node = await startNode({
 const peer = globalThis.peernet
 const account = formatShareableAddress(node.account)
 if ((await node.chain.getChainIdentity()).chainId !== PQ_CHAIN_ID || !peer.pqSessionEnabled ||
+    peer.ledgerNetwork !== PQ_NETWORK || peer.identity?.chainId !== PQ_CHAIN_ID ||
     !isPqIdentityProvider(peer.identity) || peer.identity.selectedAccount !== node.account ||
     (previous && previous.address !== account))
   throw new Error('Faucet PQ network or identity mismatch')
-const synced = () => node.chain.state.sync === 'synced' && peer.pqSessionEnabled &&
-  Object.values(peer.connections || {}).some(connection => connection.connected)
+const identity = peer.identity
+const synced = () => node.chain.state.chain === 'loaded' && !node.chain.machine?.closed &&
+  node.chain.state.sync === 'synced' && peer.pqSessionEnabled && peer.identity === identity &&
+  Object.entries(peer.connections || {}).some(([id, connection]) => id !== peer.id && connection.connected)
 const amount = parseUnits(process.env.FAUCET_AMOUNT || '10')
 const dailyBudget = parseUnits(process.env.FAUCET_DAILY_BUDGET || '1000')
 const faucet = await new Faucet({
@@ -75,13 +78,17 @@ const faucet = await new Faucet({
         method: 'transfer',
         params: [pqRecipient(to, node.account), amount]
       })
-      const signed = await signTransaction(raw, peer.identity)
+      if (!synced()) throw new Error('Faucet lost sync before signing')
+      const signed = await signTransaction(raw, identity)
       const fee = BigInt(await calculateFee(signed))
       if (BigInt((await node.chain.balanceOf(node.account)) || 0n) < amount + fee)
         throw new Error('Faucet balance cannot cover amount and fee')
       return { signed, fee }
     },
-    submit: async (_to, _amount, quote) => node.chain.sendTransaction(quote.signed),
+    submit: async (_to, _amount, quote) => {
+      if (!synced()) throw new Error('Faucet lost sync before submission')
+      return node.chain.sendTransaction(quote.signed)
+    },
     reconciliationReady: synced,
     canonicalTip: () => node.chain.lastBlock,
     canonicalBlocks: (from, to) => node.chain.getBlocks(from, to),

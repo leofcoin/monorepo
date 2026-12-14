@@ -2,7 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { createChainIdentity } from '@leofcoin/lib/chain-identity'
-import { encodePqPaymentAddress, pqAddress } from '@leofcoin/lib/pq'
+import { encodePqPaymentAddress, pqAddress, PqIdentity, PQ_NETWORK } from '@leofcoin/lib/pq'
+import { createTransactionHash, signTransaction } from '@leofcoin/lib'
+import { verifyIdentityDigest } from '@leofcoin/lib/identity-signature'
 import { pqApi } from '../exports/pq.js'
 import HTTP from '../../endpoint-clients/exports/http.js'
 import WS from '../../endpoint-clients/exports/ws.js'
@@ -46,7 +48,6 @@ test('PQ HTTP and WS pin the chain, only allow public reads and reject unsigned 
     globalThis.peernet.connections.a = { connected: true }
     await assert.rejects(client.sendTransaction({}), /Signed PQ/)
     delete globalThis.peernet.connections.a
-    await assert.rejects(client.accounts())
   }
   assert.equal(calls, 0)
   globalThis.peernet.connections.a = { connected: true }
@@ -61,4 +62,21 @@ test('PQ HTTP and WS pin the chain, only allow public reads and reject unsigned 
   await assert.rejects(compare({ hash: 'fork' }), /mismatch: hash/)
   chain.machine.states = { ...chain.machine.states, accounts: { a: '1' } }
   await assert.rejects(compare({}), /mismatch: digest/)
+
+  const signer = new PqIdentity(crypto.getRandomValues(new Uint8Array(64)))
+  t.after(() => signer.destroy())
+  signer.bindChainId(chainId)
+  chain.sendTransaction = async tx => {
+    if (!await verifyIdentityDigest(tx.from, tx.signature, await createTransactionHash(tx), PQ_NETWORK, chainId))
+      throw Error('Invalid signature')
+    return { hash: 'accepted', fee: 1n, wait: Promise.resolve() }
+  }
+  const signed = await signTransaction({ from: signer.selectedAccount, to: genesis.addresses.nativeToken,
+    method: 'transfer', params: [pqAddress(key), 3n], timestamp: 1000, nonce: 1 }, signer)
+  for (const client of [http, ws]) {
+    assert.deepEqual({ ...await client.sendTransaction(signed) }, { status: 'admitted', hash: 'accepted', fee: 1n, chainId })
+    await assert.rejects(client.sendTransaction({ ...signed, nonce: 2 }), /admission failed/)
+    // Unknown RPC methods deliberately terminate the WebSocket session.
+    await assert.rejects(client.accounts())
+  }
 })

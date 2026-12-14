@@ -26,16 +26,21 @@ export async function pqApi(chain, chainId: string, options: { httpPort?: number
   if (identity.network !== PQ_NETWORK || identity.chainId !== chainId || chain.genesis?.chainId !== chainId)
     throw new Error('Wrong PQ chain for API')
   const explorer = explorerMiddleware(chain)
+  const syncedPeer = () => {
+    const peer = globalThis.peernet as any
+    if (!peer?.id || !peer.pqSessionEnabled || peer.ledgerNetwork !== PQ_NETWORK ||
+        !chain.machine || chain.machine.closed || chain.state?.chain !== 'loaded' || chain.state?.sync !== 'synced')
+      return
+    if (Object.entries(peer.connections ?? {}).some(([id, entry]: [string, any]) => id !== peer.id && entry?.connected))
+      return peer
+  }
   let fingerprint: { snapshot: object; digest: string } | undefined
   const routes = {
     checkpointStatus: () => {
-      const peer = globalThis.peernet as any
-      const machine = chain.machine
-      const snapshot = machine?.states
-      if (!peer?.id || !peer.pqSessionEnabled || peer.ledgerNetwork !== PQ_NETWORK ||
-        !Object.entries(peer.connections ?? {}).some(([id, entry]: [string, any]) => id !== peer.id && entry?.connected) ||
-        machine?.closed || chain.state?.chain !== 'loaded' || chain.state?.sync !== 'synced' ||
-        !snapshot || snapshot.chainId !== chainId || Number(snapshot.lastBlock?.index) < 0)
+      const peer = syncedPeer()
+      const snapshot = chain.machine?.states
+      if (!peer || !snapshot || snapshot.chainId !== chainId || !Number.isSafeInteger(Number(snapshot.lastBlock?.index)) ||
+        Number(snapshot.lastBlock.index) < 0 || !snapshot.lastBlock.hash)
         fail(503, 'No synced PQ checkpoint')
       // Only committed snapshots are replaced by Machine.updateState. No VM
       // calls, secret material, peer lists or local storage paths in the reply.
@@ -78,10 +83,7 @@ export async function pqApi(chain, chainId: string, options: { httpPort?: number
     transactionsInPool: () => globalThis.transactionPoolStore.length(),
     transactionPoolSize: () => globalThis.transactionPoolStore.size(),
     submitTransaction: async p => {
-      const peer = globalThis.peernet as any
-      if (!peer?.pqSessionEnabled || peer.ledgerNetwork !== PQ_NETWORK || chain.state?.sync !== 'synced' ||
-          !Object.values(peer.connections ?? {}).some((item: any) => item?.connected))
-        fail(503, 'PQ node not ready for submission')
+      if (!syncedPeer()) fail(503, 'PQ node not ready for submission')
       const tx = p.transaction
       if (!tx || typeof tx.signature !== 'string' || !tx.signature || account(tx.from) !== tx.from ||
           !Number.isSafeInteger(tx.nonce) || tx.nonce < 1) fail(400, 'Signed PQ transaction required')
