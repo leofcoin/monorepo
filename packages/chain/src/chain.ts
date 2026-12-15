@@ -40,7 +40,7 @@ import VersionControl from './version-control.js'
 import ConnectionMonitor from './connection-monitor.js'
 import { requestRecoveryContent } from './recovery-transport.js'
 import { certificateKey, encodeCertificate, verifyCertificate, SigningJournal, type Phase, type Vote } from './consensus/finality.js'
-import { quorumThreshold } from './consensus/quorum.js'
+import { proposerFor, quorumThreshold } from './consensus/quorum.js'
 import { validateChainLink } from './consensus/chain-link.js'
 import type { CanonicalTransition } from './consensus/canonical-state-queue.js'
 import type { ChainConfig } from './types.js'
@@ -213,12 +213,14 @@ export default class Chain extends VersionControl {
   #chainId!: string
 
   async #canSign(index: number, round: number, from: string) {
-    if (!this.#participating || this.#activeAccount !== from || peernet.selectedAccount !== from ||
-      !this.loaded || this.state.chain !== 'loaded' || this.state.sync === 'syncing' ||
-      this.state.sync === 'errored' || this.#consensusRound !== round ||
-      nextBlockIndex((await this.lastBlock).index) !== index) return false
-    if (this.#peerHandshakes.size) return false
+    const machine = this.machine
+    const active = () => machine && machine === this.machine && !machine.closed && this.#participating &&
+      this.#activeAccount === from && peernet.selectedAccount === from && this.loaded && this.state.chain === 'loaded' &&
+      this.state.sync !== 'syncing' && this.state.sync !== 'errored' && this.#consensusRound === round &&
+      !this.#peerHandshakes.size
+    if (!active() || nextBlockIndex((await this.lastBlock).index) !== index) return false
     const members = await this.#getConsensusValidators(index)
+    if (nextBlockIndex((await this.lastBlock).index) !== index || !active()) return false
     return members.includes(from) && (members.length === 1 ||
       (this.state.sync === 'synced' && peernet.peers.length > 0))
   }
@@ -382,7 +384,7 @@ export default class Chain extends VersionControl {
     validateCanonicalValidatorSet(blockMessage.decoded.index, expectedValidators, validators)
   }
 
-  async #resolveBlockTransactions(blockMessage: BlockMessage): Promise<TransactionMessage[]> {
+  async #resolveBlockTransactions(blockMessage: BlockMessage, voting = false): Promise<TransactionMessage[]> {
     const references: unknown = blockMessage.decoded.transactions
     if (!Array.isArray(references) || !references.every((hash): hash is string => typeof hash === 'string'))
       throw new Error('Block transaction references must be an array of hashes')
@@ -444,8 +446,8 @@ export default class Chain extends VersionControl {
         })
       )
     }
-    if (this.genesis && transactions.some(tx => this.#isDeployment(tx))) {
-      await this.#previewDeployments(transactions, feeEntries, validatorAddresses, policy.burnBasisPoints,
+    if (this.genesis && (voting || transactions.some(tx => this.#isDeployment(tx)))) {
+      await this.#previewTransactions(transactions, feeEntries, validatorAddresses, policy.burnBasisPoints,
         Number(blockMessage.decoded.timestamp), subsidyRewards)
     }
     return transactions
@@ -456,7 +458,7 @@ export default class Chain extends VersionControl {
       Boolean(this.genesis && ['voteUpgrade', 'upgradeContract'].includes(tx.decoded.method)))
   }
 
-  async #previewDeployments(transactions: TransactionMessage[], fees: Array<{ transactionHash: string; fee: bigint }>,
+  async #previewTransactions(transactions: TransactionMessage[], fees: Array<{ transactionHash: string; fee: bigint }>,
     validators: string[], burn: bigint, timestamp: number, rewards: Map<string, bigint>) {
     const byHash = new Map(fees.map(entry => [entry.transactionHash, entry.fee]))
     const execution: TransactionExecution[] = []
@@ -466,7 +468,7 @@ export default class Chain extends VersionControl {
       const { payments, burned } = distributeTransactionFee(byHash.get(hash) ?? 0n, hash, validators, burn)
       execution.push({ hash, from, to, method, params, timestamp, feePayments: { payments, burned } })
     }
-    await this.machine.previewDeployments(execution, [...rewards])
+    await this.machine.previewTransactions(execution, [...rewards])
   }
 
   async #assertFeeBurnSupported(protocolVersion: string): Promise<void> {
@@ -554,8 +556,9 @@ export default class Chain extends VersionControl {
       // Phase 1: Deterministic proposer selection
       // proposer = validators[(nextBlockIndex + round) % validators.length]
       const nextIndex = nextBlockIndex(localBlock?.index)
-      const proposerIdx = (nextIndex + this.#consensusRound) % validators.length
-      const isProposer = validators[proposerIdx] === peernet.selectedAccount
+      const currentMembers = await this.#getConsensusValidators(nextIndex)
+      if (!this.#participating || !currentMembers.includes(peernet.selectedAccount)) return
+      const isProposer = proposerFor(currentMembers, nextIndex, this.#consensusRound) === peernet.selectedAccount
 
       if (!isProposer) {
         // Non-proposer: start round-advance timer in case proposer is unresponsive
@@ -830,8 +833,7 @@ export default class Chain extends VersionControl {
       }
 
       const validators = await this.#getConsensusValidators(Number(index))
-      const expectedProposerIdx = Number((index + round) % BigInt(validators.length))
-      if (!validators[expectedProposerIdx] || validators[expectedProposerIdx] !== from) {
+      if (proposerFor(validators, index, round) !== from) {
         debug(`[consensus] Proposal from wrong proposer at height ${index} round ${round}`)
         return
       }
@@ -876,7 +878,7 @@ export default class Chain extends VersionControl {
             previousHash: String(blockMessage.decoded.previousHash)
           }) !== 'append') throw new Error('Proposal no longer extends the canonical tip')
           await this.#validateBlockValidators(blockMessage)
-          const transactions = await this.#resolveBlockTransactions(blockMessage)
+          const transactions = await this.#resolveBlockTransactions(blockMessage, true)
           // A validator that locks must be able to re-propose even if the
           // producer disconnects. Persist the verified body and dependencies.
           for (const tx of transactions) {
@@ -1511,7 +1513,7 @@ export default class Chain extends VersionControl {
     const index = Number(block.decoded.index), round = this.#consensusRound
     const from = peernet.selectedAccount
     const members = await this.#getConsensusValidators(index)
-    if (members[(index + round) % members.length] !== from || !await this.#canSign(index, round, from)) {
+    if (proposerFor(members, index, round) !== from || !await this.#canSign(index, round, from)) {
       this.#armRoundTimer(index, round)
       return false
     }
@@ -1736,9 +1738,9 @@ export default class Chain extends VersionControl {
     const subsidyRewards = supportsMonetaryPolicy(this.version)
       ? distributeAmount(monetaryPolicy.subsidy, sortedValidators, Number(block.index) % sortedValidators.length)
       : new Map(sortedValidators.map((address) => [address, monetaryPolicy.subsidy / BigInt(sortedValidators.length)]))
-    if (this.genesis && allTransactions.some(({ transaction }) => this.#isDeployment(transaction))) {
+    if (this.genesis) {
       try {
-        await this.#previewDeployments(allTransactions.map(entry => entry.transaction), feeEntries,
+        await this.#previewTransactions(allTransactions.map(entry => entry.transaction), feeEntries,
           sortedValidators, monetaryPolicy.burnBasisPoints, timestamp, subsidyRewards)
       } catch (error) {
         const failed = allTransactions.find(entry => entry.hash === (error as { transactionHash?: string }).transactionHash)

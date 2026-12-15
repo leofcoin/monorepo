@@ -5,7 +5,7 @@ export default class Client {
   networkVersion: string
   client!: BinarySocketClient
 
-  constructor(url = 'ws://localhost:4040', networkVersion = 'leofcoin-peach') {
+  constructor(url = 'ws://localhost:4040', networkVersion = 'leofcoin-peach', private readonly chainId?: string) {
     this.url = url
     this.networkVersion = networkVersion
   }
@@ -21,7 +21,12 @@ export default class Client {
     }
   }
 
-  request(url: string, params?: {}) {
+  request(url: string, params?: { chainId?: string; [key: string]: any }) {
+    if (this.networkVersion === 'pq' && !this.chainId) return Promise.reject(new Error('PQ client requires a pinned chain ID'))
+    if (this.chainId) {
+      if (params?.chainId !== undefined && params.chainId !== this.chainId) return Promise.reject(new Error('PQ chain ID mismatch'))
+      params = { ...params, chainId: this.chainId }
+    }
     return this.client.request({ url, params })
   }
 
@@ -58,6 +63,7 @@ export default class Client {
   }
 
   sendTransaction(transaction) {
+    if (this.networkVersion === 'pq') return this.request('submitTransaction', { transaction })
     return this.request('sendTransaction', transaction)
   }
 
@@ -170,6 +176,13 @@ export default class Client {
 
   deployContract(code: string, params: {}): {} {
     return this.request('deployContract', { code, params })
+  }
+
+  chainIdentity() { return this.request('chainIdentity') }
+  checkpointStatus() { return this.request('checkpointStatus') }
+
+  submitTransaction(transaction, chainId: string) {
+    return this.request('submitTransaction', { transaction, chainId })
   }
 
   network() {

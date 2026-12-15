@@ -17,7 +17,7 @@ const run = (command, args, cwd, timeout = 180_000) => execFileSync(command, arg
 try {
   const dependencies = {}
   const artifacts = new Set()
-  for (const name of ['crypto', 'storage', 'addresses', 'lib', 'workers', 'chain', 'endpoints', 'launch-chain']) {
+  for (const name of ['crypto', 'storage', 'addresses', 'lib', 'workers', 'chain', 'endpoints', 'endpoint-clients', 'launch-chain']) {
     const directory = join(packages, name)
     const entry = name === 'crypto' ? 'crypto.js' : 'exports/'
     assert.ok(existsSync(join(directory, entry)), `missing ${name} entry before test:package`)

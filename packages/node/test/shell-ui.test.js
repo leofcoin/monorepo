@@ -4,7 +4,7 @@ import { createServer } from 'node:http'
 import { readFile, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { resolve, join, extname, sep } from 'node:path'
-import { spawn } from 'node:child_process'
+import { fork, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import { encodeWire, BINARY_CONTENT_TYPE } from '@leofcoin/binary'
@@ -456,8 +456,8 @@ test('chat has compact safe messages, conversation drafts, accessible settings a
   assert.deepEqual(errors, [])
 })
 
-test('default browser wallet starts the pinned PQ ledger and registers its SPQ routing ID', {
-  skip: !runShellUiTests, timeout: 60000
+test('default browser wallet negotiates SPQ and syncs the pinned ledger with a native observer', {
+  skip: !runShellUiTests, timeout: 120000
 }, async t => {
   const { default: Server } = await import('@netpeer/swarm/server')
   const { PQ_CHAIN_ID } = await import('@leofcoin/launch-chain/pq-defaults')
@@ -493,6 +493,28 @@ test('default browser wallet starts the pinned PQ ledger and registers its SPQ r
   assert.match(id, /^pq-peer1:[0-9a-f]{128}$/)
   for (let i = 0; i < 100 && !star.peers.has(id); i++) await new Promise(resolve => setTimeout(resolve, 50))
   assert.ok(star.peers.has(id))
+  const observer = fork(new URL('../../../test/fixtures/pq-browser-peer.js', import.meta.url),
+    [String(star.address().port), id], { execArgv: [], timeout: 75000 })
+  t.after(async () => {
+    if (observer.exitCode !== null || observer.signalCode !== null) return
+    const exited = once(observer, 'exit')
+    if (observer.connected) observer.disconnect()
+    const timer = setTimeout(() => observer.kill('SIGKILL'), 5000)
+    try { await exited } finally { clearTimeout(timer) }
+  })
+  const native = await new Promise((resolve, reject) => {
+    observer.once('error', reject)
+    observer.once('exit', (code, signal) => reject(Error('Observer exited before sync: ' + (signal || code))))
+    observer.once('message', resolve)
+  })
+  assert.match(native.id, /^pq-peer1:[0-9a-f]{128}$/)
+  assert.notEqual(native.id, id)
+  assert.ok(star.peers.has(native.id))
+  await waitFor(`peernet.connections['${native.id}']?.connected &&
+    peernet.connections['${native.id}'].version === chain.version && chain.state.sync === 'synced'`, 500)
+  assert.equal(await evaluate('peernet.security.mode'), 'required-pq')
+  assert.equal(await evaluate('(await chain.lastBlock).hash'), native.hash)
+  assert.equal(await evaluate('Number((await chain.lastBlock).index)'), native.height)
   const balance = "app.shadowRoot.querySelector('account-select')?.shadowRoot?.querySelector('address-amount')?.amount"
   await waitFor(`Number(${balance}) === 0`)
   assert.deepEqual(errors, [])
@@ -1042,7 +1064,9 @@ test('responsive shell, wallet navigation and notification lifecycle', {
 }, async t => {
   const { evaluate, waitFor, resize, click, call, errors } = await createShellFixture(t)
   assert.equal(await evaluate(`shell.isDesktop`), true)
-  assert.equal(await evaluate(`shell.shadowRoot.querySelectorAll('.primary-nav a').length`), 11)
+  const routes = await evaluate(`[...shell.shadowRoot.querySelectorAll('.primary-nav a')].map(link => link.dataset.route)`)
+  assert.ok(routes.includes('wallet') && routes.includes('explorer') && routes.includes('settings'))
+  assert.equal(routes.includes('faucet'), false, 'Peach must not expose the PQ faucet')
   assert.equal(await evaluate(`shell.shadowRoot.querySelector('account-select').networkKey`), 'peach')
   await evaluate(`globalThis.originalConfirm = window.confirm;
     window.confirm = message => { window.networkSwitchPrompt = message; return false };
@@ -1301,7 +1325,7 @@ test('wallet-required views automatically open the unlock dialog and preserve de
   await evaluate(`globalThis.lockedFixtureWallet = shell.wallet; shell.wallet = undefined;
     globalThis.walletStore = { has: async () => true }; location.hash = '#!/stats'`)
   await waitFor(`shell.currentRoute === 'stats'`)
-  for (const route of ['wallet/send', 'dex', 'identity/accounts', 'chat', 'validator', 'faucet']) {
+  for (const route of ['wallet/send', 'dex', 'identity/accounts', 'chat', 'validator']) {
     await evaluate(`location.hash = '#!/${route}'`)
     await waitFor(`shell.currentRoute === '${route.split('/')[0]}' && shell.shadowRoot.querySelector('login-screen')?.shown`)
     assert.equal(await evaluate(`shell.shadowRoot.querySelector('wallet-required') === null`), true)
@@ -1402,21 +1426,34 @@ test('faucet has its own testnet-only route and never mounts on mainnet', {
 }, async t => {
   const { evaluate, waitFor, resize, errors } = await createShellFixture(t)
   assert.equal(await evaluate(`shell.shadowRoot.querySelector('aside testnet-faucet') === null`), true)
+  const { PQ_CHAIN_ID } = await import('@leofcoin/launch-chain/pq-defaults')
+  const { pqAddress, encodePqPaymentAddress } = await import('@leofcoin/lib/pq')
+  const first = new Uint8Array(2592).fill(1)
+  const second = new Uint8Array(2592).fill(2)
+  await evaluate(`localStorage.setItem('leofcoin:selected-network:v1', 'pq');
+    shell.selectedNetworkKey = 'pq';
+    globalThis.unlocked = shell.wallet;
+    shell.wallet = undefined; await shell.rendered;
+    location.hash = '#!/faucet'`)
+  await waitFor(`shell.currentRoute === 'faucet' && shell.shadowRoot.querySelector('login-screen')?.shown`)
+  await evaluate(`shell.shadowRoot.querySelector('login-screen').dispatchEvent(new CustomEvent('login-dismiss', { bubbles: true, composed: true }))`)
+  await waitFor(`!shell.loginOpen`)
   await evaluate(`globalThis.faucetReads = 0; globalThis.originalFaucetFetch = fetch;
     globalThis.fetch = async (url, options) => {
       if (String(url).endsWith('/status')) {
         faucetReads++;
-        return new Response(new Uint8Array(${JSON.stringify([...encodeWire('rpc', { network: 'leofcoin:peach', testnet: true, ready: true, amount: '10' })])}),
+        return new Response(new Uint8Array(${JSON.stringify([...encodeWire('rpc', { network: 'leofcoin:pq', chainId: PQ_CHAIN_ID, testnet: true, ready: true, amount: '10' })])}),
           { headers: { 'Content-Type': ${JSON.stringify(BINARY_CONTENT_TYPE)} } });
       }
       return originalFaucetFetch(url, options);
     };
-    shell.shadowRoot.querySelector('a[data-route="faucet"]').click()`)
+    shell.wallet = { ...unlocked, selectedAccount: '${pqAddress(first)}' };
+    await shell.rendered; shell.shadowRoot.querySelector('a[data-route="faucet"]').click()`)
   await waitFor(`shell.currentRoute === 'faucet' && shell.shadowRoot.querySelector('faucet-view')?.shadowRoot?.querySelector('testnet-faucet')?.info?.ready`)
   assert.equal(await evaluate(`location.hash`), '#!/faucet')
-  assert.equal(await evaluate(`shell.shadowRoot.querySelector('faucet-view').shadowRoot.querySelector('testnet-faucet').address === shell.wallet.selectedAccount`), true)
-  await evaluate(`shell.wallet = { ...shell.wallet, selectedAccount: 'updated-testnet-address' }`)
-  await waitFor(`shell.shadowRoot.querySelector('faucet-view').shadowRoot.querySelector('testnet-faucet').address === 'updated-testnet-address'`)
+  assert.equal(await evaluate(`shell.shadowRoot.querySelector('faucet-view').shadowRoot.querySelector('testnet-faucet').address`), encodePqPaymentAddress(first))
+  await evaluate(`shell.wallet = { ...shell.wallet, selectedAccount: '${pqAddress(second)}' }`)
+  await waitFor(`shell.shadowRoot.querySelector('faucet-view').shadowRoot.querySelector('testnet-faucet').address === '${encodePqPaymentAddress(second)}'`)
   for (const width of [1280, 320]) {
     await resize(width)
     assert.equal(await evaluate(`(() => { const view = shell.shadowRoot.querySelector('faucet-view'); return view.scrollWidth <= view.clientWidth })()`), true)

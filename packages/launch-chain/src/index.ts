@@ -6,6 +6,9 @@ import HttpClient from '@leofcoin/endpoint-clients/http'
 import networks from '@leofcoin/networks'
 import { PQ_NETWORK } from '@leofcoin/lib/pq'
 
+import { verifyChainIdentity } from '@leofcoin/lib/chain-identity'
+import { PQ_CHAIN_ID } from '../pq-defaults.js'
+
 type launchMode = 'direct' | 'remote' | 'server'
 
 type endpointReturns = {
@@ -133,11 +136,41 @@ const hasClient = async (httpURL: string, wsURL: string, networkVersion: string)
  */
 const launch = async (input: launchOptions = {}, password?: string): Promise<launchReturn> => {
   if ((input.network ?? PQ_NETWORK) === PQ_NETWORK) {
-    if (input.mode === 'remote' || input.forceRemote || input.http?.length || input.ws?.length)
-      throw new Error('PQ requires a local node without API endpoints')
+    if (input.networkVersion !== undefined && input.networkVersion !== 'pq')
+      throw new Error('PQ requires networkVersion pq')
+    if (input.mode === 'remote' || input.forceRemote) {
+      if (input.genesisFile || input.stars || input.root || password !== undefined || input.experimentalPqNetwork !== undefined)
+        throw new Error('Remote PQ clients cannot accept local profile or discovery options')
+      const clients: clientReturns = { http: [], ws: [] }
+      const endpoints: endpointReturns = { http: [], ws: [] }
+      const stop = () => clients.ws.forEach(client => client.client?.close())
+      try {
+        for (const kind of ['http', 'ws'] as const) {
+          for (const endpoint of input[kind] ?? []) {
+            const url = new URL(endpoint.url ?? kind + '://127.0.0.1:' + endpoint.port)
+            if (url.protocol !== kind + ':' || url.hostname !== '127.0.0.1' || url.username || url.password ||
+                url.pathname !== '/' || url.search || url.hash)
+              throw new Error('PQ clients require a loopback endpoint; use a trusted tunnel for remote nodes')
+            const client = kind === 'ws' ? new WSClient(url.origin, 'pq', PQ_CHAIN_ID)
+              : new HttpClient(url.origin, 'pq', PQ_CHAIN_ID)
+            if (client instanceof WSClient) {
+              clients.ws.push(client)
+              await client.init()
+            } else clients.http.push(client)
+            const identity = await verifyChainIdentity(await client.chainIdentity())
+            if (identity.chainId !== PQ_CHAIN_ID || identity.network !== PQ_NETWORK) throw new Error('PQ chain ID mismatch')
+            endpoints[kind].push(url.origin)
+          }
+        }
+        if (!clients.http.length && !clients.ws.length) throw new Error('Specify an endpoint for the local node')
+        return { mode: 'remote', endpoints, clients, stop }
+      } catch (error) { stop(); throw error }
+    }
+    if ([input.http, input.ws].some(list => list && (list.length > 1 || list.some(item => item.url !== undefined || !item.port))))
+      throw new Error('PQ API endpoints require one local port per transport')
     const controller = new AbortController()
     const { chain, endpoints } = await (await import('./pq-node.js')).launchPqNode({
-      ...input, password, signal: controller.signal
+      ...input, httpPort: input.http?.[0]?.port, wsPort: input.ws?.[0]?.port, password, signal: controller.signal
     })
     return { chain, mode: input.mode ?? 'direct', endpoints, clients: { http: [], ws: [] },
       stop: () => controller.abort() }

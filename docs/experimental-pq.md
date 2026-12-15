@@ -252,9 +252,11 @@ environment and review local services.
 
 Use the **matching Node.js chain entry points** for providers/builders and
 launchers. Browser entry points can start an offline PQ node and chain in an
-empty isolated realm with the same validated genesis and provider. The wallet
-login does not yet provide that realm or a secure credential handoff, so PQ
-wallet startup remains disabled.
+empty isolated realm with the same validated genesis and provider. The browser
+wallet uses a chain-bound identity and SPQ session for the bundled network.
+The Chrome shell test pairs it with an independent native observer through
+a loopback Star. Agreement at genesis alone does not demonstrate recovery of
+a populated chain or production connectivity.
 
 ```js
 import Node from '@leofcoin/chain/node'

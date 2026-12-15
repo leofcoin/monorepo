@@ -2,6 +2,7 @@ import { readBinaryResponse } from '@leofcoin/endpoint-clients/transport'
 import { encodeWire, BINARY_CONTENT_TYPE } from '@leofcoin/binary'
 import { LitElement, html, css } from 'lit'
 import { customElement, property, state } from 'lit/decorators.js'
+import { PQ_CHAIN_ID } from '@leofcoin/launch-chain/pq-defaults'
 import networks from '@leofcoin/networks'
 
 @customElement('testnet-faucet')
@@ -14,10 +15,10 @@ export class TestnetFaucet extends LitElement {
   #timer: ReturnType<typeof setInterval>
   #checking = false
   get base() {
-    return networks.leofcoin.peach.faucet
+    return networks.leofcoin.pq.faucet
   }
   get key() {
-    return `leofcoin:peach:faucet:${this.address}`
+    return `${PQ_CHAIN_ID}:faucet:${this.address}`
   }
   connectedCallback() {
     super.connectedCallback()
@@ -55,6 +56,8 @@ export class TestnetFaucet extends LitElement {
         status: response.status
       })
     }
+    if (data.chainId !== PQ_CHAIN_ID || (path !== '/status' && data.address !== address))
+      throw new Error('Faucet response does not match the PQ chain or recipient')
     return data
   }
   #save() {
@@ -70,8 +73,8 @@ export class TestnetFaucet extends LitElement {
     try {
       const info = await this.#request('/status')
       if (address !== this.address) return
-      if (info.network !== 'leofcoin:peach' || info.testnet !== true)
-        throw new Error('Faucet is not serving the Peach testnet.')
+      if (info.chainId !== PQ_CHAIN_ID || info.network !== 'leofcoin:pq' || info.testnet !== true)
+        throw new Error('Faucet is not serving the PQ testnet.')
       this.info = info
       if (this.claim?.id && ['requesting', 'reserved', 'pending'].includes(this.claim.state)) {
         let claim
@@ -104,7 +107,7 @@ export class TestnetFaucet extends LitElement {
       const claim = await this.#request('/claims', {
         method: 'POST',
         headers: { 'Content-Type': BINARY_CONTENT_TYPE },
-        body: encodeWire('rpc', { address, requestId })
+        body: encodeWire('rpc', { address, requestId, chainId: PQ_CHAIN_ID })
       })
       if (address !== this.address) return
       this.claim = claim
@@ -149,7 +152,7 @@ export class TestnetFaucet extends LitElement {
     const retrying = this.claim?.state === 'requesting'
     const cooling = this.claim?.nextClaimAt > Date.now()
     return html`<strong>Get test LFC</strong>
-      <p>Free test tokens for Peach. No real monetary value. One claim per day per address and IP.</p>
+      <p>Free test tokens for PQ. No real monetary value. One claim per day per address and IP.</p>
       <button @click=${this.#claim} ?disabled=${!this.address || !this.info?.ready || this.busy || waiting || cooling}>
         ${this.busy
           ? 'Requesting…'

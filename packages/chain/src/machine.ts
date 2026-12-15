@@ -1,6 +1,5 @@
 import addresses, { contractFactory } from '@leofcoin/addresses'
 import { chainNetwork } from './ledger-network.js'
-import { randombytes } from '@leofcoin/crypto'
 import EasyWorker from '@leofcoin/workers/binary-worker'
 import { ContractMessage } from '@leofcoin/messages'
 import { ExecutionError, ContractDeploymentError } from '@leofcoin/errors'
@@ -70,14 +69,21 @@ export default class Machine {
   #workerPath!: string
   #closed = false
 
-  close() {
+  #pending = new Map<string, (reason: Error) => void>()
+
+  get closed() { return this.#closed }
+
+  close(reason = new Error('State machine is closed')) {
+    if (this.#closed) return
     this.#closed = true
+    for (const fail of this.#pending.values()) fail(reason)
+    this.#pending.clear()
     this.#reader?.close()
     this.#contractReader?.close()
     this.worker?.terminate()
   }
 
-  constructor(blocks: BlockInMemory[] = [], checkpoint?: Checkpoint, private genesis?: PqGenesis) {
+  constructor(blocks: BlockInMemory[] = [], checkpoint?: Checkpoint, private genesis?: PqGenesis, private previewOnly = false) {
     if (genesis) assertPqGenesis(genesis)
     this.init(blocks, checkpoint).then(() => this.readyResolve(this), error => {
       this.close()
@@ -159,6 +165,10 @@ export default class Machine {
             const input = await this.#contractReader.read(snapshot, contract, method, params, sender)
             if (!this.#closed) this.worker.postMessage({ id: data.id, input })
           } catch (error) {
+            if (error instanceof Error && 'workerStopped' in error) {
+              this.close(error)
+              return
+            }
             if (!this.#closed) this.worker.postMessage({ id: data.id, error: error instanceof Error ? error.message : String(error) })
           }
           break
@@ -232,6 +242,7 @@ export default class Machine {
   }
 
   async updateState(strict = false) {
+    if (this.previewOnly) throw new Error('Cannot persist a speculative VM')
     try {
       const snapshot = await this.#askWorker('snapshot')
       snapshot.chainId = this.#chainId
@@ -274,13 +285,17 @@ export default class Machine {
     this.#reader = new ReadOnlyMachine(this.#workerPath, readContract, this.genesis)
     this.#contractReader = new ReadOnlyMachine(this.#workerPath, readContract, this.genesis)
     this.worker = await new EasyWorker(this.#workerPath, {
-      serialization: 'advanced', type: 'module'
+      serialization: 'advanced', type: 'module',
+      ...(this.genesis && !globalThis.Worker ? { execArgv: ['--max-old-space-size=512'] } : {})
     })
     if (this.#closed) { this.worker.terminate(); throw new Error('State machine is closed') }
     this.worker.onmessage(this.#onmessage.bind(this))
+    this.worker.onerror(() => this.close(new Error('VM worker communication failed')))
+    this.worker.worker?.once?.('exit', () => this.close(new Error('VM worker exited')))
     const initialized = await this.#askWorker('init', {
       blocks,
       genesis: this.genesis,
+      previewOnly: this.previewOnly,
       fromState: Boolean(checkpoint),
       lastBlock: checkpoint?.snapshot.lastBlock,
       state: checkpoint?.snapshot.states,
@@ -293,27 +308,7 @@ export default class Machine {
 
   async #runContract(contractMessage: ContractMessage) {
     const hash = await contractMessage.hash()
-    return new Promise((resolve, reject) => {
-      // @ts-ignore
-      const id = randombytes(20).toString('hex')
-      const onmessage = (message: unknown) => {
-        pubsub.unsubscribe(id, onmessage)
-
-        const error = responseError(message)
-        if (error) reject(error)
-        else resolve(message)
-      }
-      pubsub.subscribe(id, onmessage)
-      this.worker.postMessage({
-        type: 'run',
-        id,
-        input: {
-          decoded: contractMessage.decoded,
-          encoded: contractMessage.encoded,
-          hash
-        }
-      })
-    })
+    return this.#askWorker('run', { decoded: contractMessage.decoded, encoded: contractMessage.encoded, hash })
   }
 
   /**
@@ -351,37 +346,10 @@ export default class Machine {
     } catch (error) {
       throw new ContractDeploymentError(`contract deployment failed for ${parameters[0]}\n${error instanceof Error ? error.message : String(error)}`)
     }
-    return new Promise((resolve, reject) => {
-      // @ts-ignore
-      const id = randombytes(20).toString('hex')
-      const timeout = setTimeout(() => {
-        pubsub.unsubscribe(id, onmessage)
-        reject(new Error(`Machine.execute timeout for ${contract}.${method}`))
-      }, 30000) // 30 second timeout for machine operations
-
-      const onmessage = (message: unknown) => {
-        clearTimeout(timeout)
-        pubsub.unsubscribe(id, onmessage)
-
-        const error = responseError(message)
-        if (error) reject(new ExecutionError(String(error)))
-        else resolve(message)
-      }
-      pubsub.subscribe(id, onmessage)
-      this.worker.postMessage({
-        type: 'execute',
-        id,
-        input: {
-          to: contract,
-          contract,
-          method,
-          params: parameters,
-          sender,
-          executionSeed: execution?.seed,
-          executionTimestamp: execution?.timestamp,
-          executionRandomness: execution?.randomness
-        }
-      })
+    return this.#askWorker('execute', {
+      to: contract, contract, method, params: parameters, sender,
+      executionSeed: execution?.seed, executionTimestamp: execution?.timestamp,
+      executionRandomness: execution?.randomness
     })
   }
 
@@ -390,25 +358,31 @@ export default class Machine {
   }
 
   async executeTransactions(transactions: TransactionExecution[]): Promise<void> {
-    const result = await this.#askWorker('executeTransactions', transactions, 30_000 * Math.max(1, transactions.length))
+    const result = await this.#askWorker('executeTransactions', transactions, this.genesis ? 60_000 : 30_000 * Math.max(1, transactions.length))
     if (result !== true) throw new Error('Worker did not acknowledge transaction execution batch')
   }
 
-  // Never run speculative constructors in the canonical worker. No checkpoint,
+  // Never run speculative transactions in the canonical worker. No checkpoint,
   // account, contract or transaction writes are performed by executeTransactions.
-  async previewDeployments(transactions: TransactionExecution[], rewards: Array<[string, bigint]>) {
-    if (!this.genesis || !this.#readSnapshot) throw new Error('Missing PQ deployment snapshot')
+  async previewTransactions(transactions: TransactionExecution[], rewards: Array<[string, bigint]>) {
+    if (this.#closed || !this.genesis || !this.#readSnapshot) throw new Error('Missing active PQ snapshot')
     const snapshot = { ...this.#readSnapshot, chainId: this.#chainId, accounts: {} } as CheckpointSnapshot
-    const trial = new Machine(await this.getBlocks(), { generation: 0, snapshot }, this.genesis)
+    // Contract execution needs the pinned state and tip, not a copy of every
+    // historic block. This worker never participates in checkpoint writes.
+    const trial = new Machine([], { generation: 0, snapshot }, this.genesis, true)
     try {
       await trial.ready
       await trial.executeTransactions(transactions)
       const upgrade = [...transactions].reverse().find(tx => tx.to === this.genesis.addresses.contractFactory &&
         tx.method === 'upgradeContract' && tx.params[0] === this.genesis.addresses.nativeToken)
-      if (upgrade && rewards.some(([, amount]) => amount > 0n)) {
+      if (rewards.some(([, amount]) => amount > 0n)) {
         try { await trial.settleRewards(rewards) }
-        catch (error) { throw Object.assign(error, { transactionHash: upgrade.hash }) }
+        catch (error) {
+          if (!upgrade || trial.closed) throw error
+          throw Object.assign(error, { transactionHash: upgrade.hash })
+        }
       }
+      await trial.#askWorker('snapshot')
     } finally { trial.close() }
   }
 
@@ -422,55 +396,32 @@ export default class Machine {
   }
 
   async has(address: string) {
-    return new Promise((resolve, reject) => {
-      // @ts-ignore
-      const id = randombytes(20).toString('hex')
-      const timeout = setTimeout(() => {
-        pubsub.unsubscribe(id, onmessage)
-        reject(new Error(`Machine.has timeout for ${address}`))
-      }, 10000) // 10 second timeout
-
-      const onmessage = (message: unknown) => {
-        clearTimeout(timeout)
-        pubsub.unsubscribe(id, onmessage)
-        const error = responseError(message)
-        if (error) reject(error)
-        else resolve(message)
-      }
-      pubsub.subscribe(id, onmessage)
-      this.worker.postMessage({
-        type: 'has',
-        id,
-        input: {
-          address
-        }
-      })
-    })
+    return this.#askWorker('has', { address }, 10000)
   }
 
   #askWorker(type: string, input?: unknown, timeoutMs = 30_000): Promise<any> {
     if (this.#closed) return Promise.reject(new Error('State machine is closed'))
+    if (this.#pending.size >= 256) return Promise.reject(new Error('VM request queue full'))
     return new Promise((resolve, reject) => {
-      // @ts-ignore
-      const id = randombytes(20).toString('hex')
-      const timeout = setTimeout(() => {
-        pubsub.unsubscribe(id, onmessage)
-        reject(new Error(`Machine.#askWorker timeout for ${type}`))
-      }, timeoutMs)
-
-      const onmessage = (message: unknown) => {
+      const id = globalThis.crypto.randomUUID()
+      const dispose = () => {
         clearTimeout(timeout)
+        this.#pending.delete(id)
         pubsub.unsubscribe(id, onmessage)
+      }
+      const onmessage = (message: unknown) => {
+        dispose()
         const error = responseError(message)
-        if (error) reject(error)
+        if (error) reject(type === 'execute' ? new ExecutionError(String(error)) : error)
         else resolve(message)
       }
+      // A stalled worker may still mutate its state. Retire the entire instance;
+      // local timeouts are never evidence that a transaction is invalid.
+      const timeout = setTimeout(() => this.close(new Error('VM worker timed out: ' + type)), timeoutMs)
+      this.#pending.set(id, reason => { dispose(); reject(reason) })
       pubsub.subscribe(id, onmessage)
-      this.worker.postMessage({
-        type,
-        id,
-        input
-      })
+      try { this.worker.postMessage({ type, id, input }) }
+      catch (error) { dispose(); reject(error) }
     })
   }
 

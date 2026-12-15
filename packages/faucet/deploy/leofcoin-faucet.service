@@ -1,5 +1,5 @@
 [Unit]
-Description=Leofcoin Peach testnet faucet
+Description=Leofcoin PQ testnet faucet
 Wants=network-online.target
 After=network-online.target
 

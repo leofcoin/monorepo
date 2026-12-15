@@ -1,4 +1,5 @@
 import { decodeWire, encodeWire } from '@leofcoin/binary'
+import { quorumThreshold } from '@leofcoin/lib/contract-linker'
 
 export type Phase = 'proposal' | 'prevote' | 'precommit'
 export type Vote = { from: string; signature: string; blockHash: string; index: bigint; round: bigint }
@@ -13,6 +14,10 @@ export function encodeCertificate(round: bigint, signatures: Map<string, string>
 // collect different majorities, but must authenticate the same signed value.
 export async function verifyCertificate(bytes: Uint8Array, blockHash: string, index: bigint,
   validators: string[], threshold: number, verify: Verify) {
+  if (!validators.length || new Set(validators).size !== validators.length ||
+    validators.some(member => typeof member !== 'string' || !member) || threshold !== quorumThreshold(validators.length) ||
+    typeof index !== 'bigint' || index < 0n || index > BigInt(Number.MAX_SAFE_INTEGER) || typeof blockHash !== 'string' || !blockHash)
+    throw Error('Invalid quorum context')
   const proof = decodeWire(domain, bytes, { maxDepth: 5, maxNodes: 10 + validators.length * 3 })
   if (!Array.isArray(proof) || proof.length !== 2) throw Error('Invalid quorum certificate')
   const [round, votes] = proof
@@ -45,6 +50,8 @@ type SignState = {
 }
 const journal = 'lfc:signing-state:v1'
 const safe = (value: number) => Number.isSafeInteger(value) && value >= 0
+const nonempty = (value: unknown) => typeof value === 'string' && value.length > 0
+const phases: Phase[] = ['proposal', 'prevote', 'precommit']
 
 // One signer per private wallet root. Serialize read/compare/persist before
 // releasing any signature, including when async proposal handlers overlap.
@@ -59,17 +66,21 @@ export class SigningJournal {
     if (!await store.has(key)) return
     const state = decodeWire(journal, await store.get(key))
     if (!state || !safe(state.height) || !safe(state.round) ||
-        !['proposal','prevote','precommit'].some(phase => typeof state[phase] === 'string') ||
-        (state.precommit && state.lock?.hash !== state.precommit) ||
-        (state.lock && (!safe(state.lock.round) || state.lock.round > state.round ||
-          typeof state.lock.hash !== 'string' || !(state.lock.proof instanceof Uint8Array))))
+        !phases.some(phase => nonempty(state[phase])) ||
+        phases.some(phase => state[phase] !== undefined && !nonempty(state[phase])) ||
+        (state.precommit && (state.prevote !== state.precommit || state.lock?.hash !== state.precommit ||
+          state.lock.round !== state.round)) ||
+        (state.lock !== undefined && (!state.lock || !safe(state.lock.round) || state.lock.round > state.round ||
+          (state.lock.round === state.round && !state.precommit) || !nonempty(state.lock.hash) ||
+          !(state.lock.proof instanceof Uint8Array) || !state.lock.proof.length)))
       throw Error('Invalid signing journal; refusing to sign')
     return state
   }
   reserve(store: Store, chain: string, account: string, height: number, round: number,
     phase: Phase, hash: string, validRound = -1, proof?: Uint8Array) {
     const task = this.#tail.then(async () => {
-      if (!safe(height) || !safe(round) || !hash || validRound >= round) throw Error('Invalid signing coordinates')
+      if (!safe(height) || !safe(round) || !nonempty(hash) || !phases.includes(phase) ||
+        (validRound !== -1 && !safe(validRound)) || validRound >= round) throw Error('Invalid signing coordinates')
       const last = await this.read(store, chain, account)
       if (last && (height < last.height || (height === last.height && round < last.round)))
         throw Error('Refusing to sign an earlier height or round')
@@ -80,7 +91,8 @@ export class SigningJournal {
       if (state.lock && state.lock.hash !== hash && validRound <= state.lock.round)
         throw Error('Conflicting locked block')
       if (phase === 'precommit') {
-        if (!proof || state.prevote !== hash) throw Error('Precommit requires a matching prevote and proof')
+        if (!(proof instanceof Uint8Array) || !proof.length || state.prevote !== hash)
+          throw Error('Precommit requires a matching prevote and proof')
         state.lock = { hash, round, proof }
       }
       state[phase] = hash
