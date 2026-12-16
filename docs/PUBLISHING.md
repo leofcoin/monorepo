@@ -2,7 +2,9 @@
 
 Package releases use npm's published `gitHead` as their source of truth. This
 lets the repository determine which workspace packages changed since their last
-actual npm publication.
+actual npm publication. For stable releases the baseline is the highest stable
+version in npm's version list, even if `latest` points to an older release.
+Its exact manifest, gitHead and publication time are used together.
 
 When an older `gitHead` is no longer reachable after a squash merge, the tool
 falls back to npm's immutable publication timestamp and compares the
@@ -36,7 +38,10 @@ both **Tests** and **PQ network** passed for the exact commit checked out on
 main, builds and tests the packages, then uses `npm stage publish` with
 provenance and GitHub OIDC. It never directly publishes or approves a version.
 
-Only pending or new public workspaces are staged, dependencies first. Already
+Automatic staging only considers public workspaces newly introduced, made
+public, renamed or versioned in the main commit relative to its first parent.
+This avoids re-uploading earlier versions awaiting approval. Manual staging
+can still target older pending versions. Dependencies go first. Already
 published versions are skipped even if another version is tagged latest.
 Preview the plan with `npm run release:stage -- --dry-run`. The legacy
 `release:publish` and `release` scripts also use staging.

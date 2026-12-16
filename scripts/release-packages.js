@@ -2,8 +2,10 @@ import { execFileSync } from 'node:child_process'
 import { appendFileSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import semver from 'semver'
 import { assertPublishableWorkspaceGraph } from './release-dependencies.js'
-import { planStage, stagePackages, stageSummary } from './release-stage.js'
+import { registryBaseline } from './release-registry.js'
+import { planStage, stagePackages, stageSummary, versionChanges } from './release-stage.js'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const command = process.argv[2] ?? 'status'
@@ -19,26 +21,6 @@ const run = (executable, args, options = {}) => {
     stdio: options.stdio ?? ['ignore', 'pipe', 'pipe'],
   })
   return typeof output === 'string' ? output.trim() : ''
-}
-
-const parseVersion = (version) => {
-  const match = /^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(version)
-  if (!match) throw new Error(`Unsupported semantic version: ${version}`)
-  return match.slice(1).map(Number)
-}
-
-const compareVersions = (left, right) => {
-  const a = parseVersion(left)
-  const b = parseVersion(right)
-  for (let index = 0; index < 3; index += 1) {
-    if (a[index] !== b[index]) return Math.sign(a[index] - b[index])
-  }
-  return 0
-}
-
-const nextPatch = (version) => {
-  const [major, minor, patch] = parseVersion(version)
-  return `${major}.${minor}.${patch + 1}`
 }
 
 const readJson = (path) => JSON.parse(readFileSync(path, 'utf8'))
@@ -81,14 +63,7 @@ const registryMetadata = (name) => {
       'peerDependenciesMeta',
     ]
     const output = run('npm', ['view', name, ...fields, '--json', '--prefer-online'])
-    const metadata = JSON.parse(output)
-    const version = Array.isArray(metadata.version) ? metadata.version.at(-1) : metadata.version
-    return {
-      ...metadata,
-      version,
-      gitHead: Array.isArray(metadata.gitHead) ? metadata.gitHead.at(-1) : metadata.gitHead,
-      publishedAt: metadata.time?.[version],
-    }
+    return JSON.parse(output)
   } catch (error) {
     const stderr = error.stderr?.toString() ?? ''
     if (stderr.includes('E404')) return undefined
@@ -185,12 +160,12 @@ const packageChangedSince = (workspace, registry) => {
   }
 }
 
-const inspect = () =>
-  workspaces.map((workspace) => {
-    const registry = registryMetadata(workspace.manifest.name)
+const inspect = (targets = workspaces) =>
+  targets.map((workspace) => {
+    const registry = registryBaseline(workspace.manifest.name, registryMetadata)
     const change = packageChangedSince(workspace, registry)
     const comparison = registry
-      ? compareVersions(workspace.manifest.version, registry.version)
+      ? semver.compare(workspace.manifest.version, registry.version)
       : 1
     const state = !registry
       ? 'unpublished'
@@ -254,7 +229,7 @@ const prepare = () => {
 
   for (const item of changed) {
     const version = item.registry
-      ? nextPatch(item.registry.version)
+      ? semver.inc(item.registry.version, 'patch')
       : item.workspace.manifest.version
     item.workspace.manifest.version = version
     if (!dryRun) {
@@ -278,7 +253,10 @@ const prepare = () => {
 }
 
 const stage = () => {
-  const plan = planStage(inspect(), process.env.RELEASE_PACKAGES)
+  const targets = process.env.RELEASE_MERGE_ONLY === '1'
+    ? versionChanges(workspaces, root, run)
+    : workspaces
+  const plan = planStage(inspect(targets), process.env.RELEASE_PACKAGES)
   if (plan.ordered.length && !dryRun) {
     const branch = run('git', ['branch', '--show-current'])
     if (branch !== 'main') throw new Error(`Staging is only allowed from main, not ${branch}.`)
@@ -331,5 +309,3 @@ try {
   console.error(`release-packages: ${error.message}`)
   process.exitCode = 1
 }
-
-export { compareVersions, nextPatch }
