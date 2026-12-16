@@ -83,6 +83,7 @@
     "@vandeurenglenn/wrtc": "^0.7.2",
     "listr": "^0.14.3",
     "ora": "^10.0.0",
+    "semver": "^7.8.6",
     "typescript": "npm:@typescript/typescript6@^6.0.2"
   },
   "engines": {

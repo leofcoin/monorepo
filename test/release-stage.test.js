@@ -1,10 +1,37 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { planStage, stagePackages, stageSummary } from '../scripts/release-stage.js'
+import { registryBaseline } from '../scripts/release-registry.js'
+import { planStage, stagePackages, stageSummary, versionChanges } from '../scripts/release-stage.js'
 
 const candidate = (name, fields = {}) => ({
   workspace: { directory: `/packages/${name}`, manifest: { name, version: '1.2.3', ...fields } },
   state: 'pending',
+})
+
+test('a stale latest tag cannot hide changes since the newest stable publication', () => {
+  const versions = ['1.2.9', '2.0.0-beta.1', '1.2.10', '1.2.8']
+  const tagged = { version: '1.2.9', gitHead: 'old', versions, time: { '1.2.10': 'new date' } }
+  const exact = { version: '1.2.10', gitHead: 'new', dependencies: { lib: '^1' } }
+  const read = spec => ({ app: tagged, 'app@1.2.10': exact })[spec]
+  assert.deepEqual(registryBaseline('app', read), { ...exact, versions, publishedAt: 'new date' })
+  assert.throws(() => registryBaseline('app', spec => spec === 'app' ? tagged : undefined), /baseline/)
+  assert.equal(registryBaseline('missing', read), undefined)
+})
+
+test('automatic staging excludes prior pending versions and manifest-only edits', () => {
+  const items = ['waiting', 'edited', 'new', 'bumped'].map(name => ({
+    ...candidate(name).workspace, manifestPath: `/repo/packages/${name}/package.json`,
+  }))
+  const changes = ['M\tpackages/edited/package.json', 'A\tpackages/new/package.json', 'M\tpackages/bumped/package.json']
+  const selected = versionChanges(items, '/repo', (cmd, args) => {
+    assert.equal(cmd, 'git')
+    if (args[0] === 'diff') return changes.join('\n')
+    if (args[1] === 'HEAD^:packages/edited/package.json') return JSON.stringify(items[1].manifest)
+    assert.equal(args[1], 'HEAD^:packages/bumped/package.json')
+    return JSON.stringify({ name: 'bumped', version: '1.2.2' })
+  })
+  assert.deepEqual(selected, items.slice(2))
+  assert.deepEqual(versionChanges(items, '/repo', () => ''), [])
 })
 
 test('stages dependencies first and never stages private or already published versions', () => {

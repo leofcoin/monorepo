@@ -1,3 +1,22 @@
+import { relative, sep } from 'node:path'
+
+// A pending version might already be awaiting approval on npm. Automatic
+// runs only own new versions introduced by this merge; manual retries opt in.
+export const versionChanges = (workspaces, root, run) => {
+  const changes = run('git', ['diff', '--name-status', '--no-renames', 'HEAD^', 'HEAD', '--', 'packages/*/package.json'])
+  const status = new Map(changes.split('\n').filter(Boolean).map(line => {
+    const [kind, path] = line.split('\t')
+    return [path, kind]
+  }))
+  return workspaces.filter(({ manifest, manifestPath }) => {
+    const path = relative(root, manifestPath).split(sep).join('/')
+    if (!status.has(path)) return false
+    if (status.get(path) === 'A') return true
+    const before = JSON.parse(run('git', ['show', `HEAD^:${path}`]))
+    return before.private === true || before.name !== manifest.name || before.version !== manifest.version
+  })
+}
+
 export const planStage = (items, filter = '') => {
   const available = items.filter(({ workspace }) => !workspace.manifest.private)
   const selected = filter ? new Set(filter.split(',').map((name) => name.trim())) : null

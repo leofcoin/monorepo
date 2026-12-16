@@ -124,4 +124,5 @@ jobs:
       - name: Stage pending npm packages for review
         env:
           RELEASE_PACKAGES: ${{ inputs.packages }}
+          RELEASE_MERGE_ONLY: ${{ github.event_name == 'workflow_run' && '1' || '0' }}
         run: npm run release:stage
