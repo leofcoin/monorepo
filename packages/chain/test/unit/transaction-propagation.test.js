@@ -4,10 +4,11 @@ import ts from 'typescript'
 import { TransactionMessage } from '@leofcoin/messages'
 import { enqueueTransaction, PendingTransactionIndex } from '../../src/consensus/transaction-pool.ts'
 import { resolveTransactionReference } from '../../src/consensus/transaction-reference.ts'
+import { appendKnownBlockHints, decodeKnownBlockHints } from '../../src/helpers/known-blocks.ts'
 import { methods } from '../helpers/canonical-state-harness.js'
 
 const production = methods('../../src/chain.ts', 'Chain', [
-  '#sendTransaction', 'getPeerTransactionPool', '#peerConnected', '#connectRecoveredPeer'
+  '#sendTransaction', 'getPeerTransactionPool', '#peerConnected', '#connectRecoveredPeer', '#decodeKnownBlocksResponse'
 ])
 const source = ts.transpile(`
   return class Harness {
@@ -19,6 +20,7 @@ const source = ts.transpile(`
     #peerHandshakes = new Map()
     loaded = true
     wantList = []
+    knownBlocks = []
     machine = { states: {} }
     state = { sync: 'synced' }
     version = '0.4.0'
@@ -29,7 +31,6 @@ const source = ts.transpile(`
     async #runEpoch() { this.epochs++ }
     async #makeRequest(peer, method) { return peer.request(method) }
     async #recordPeerFailure(id, reason) { throw new Error(reason) }
-    async #decodeKnownBlocksResponse(value) { return value }
     async triggerSync() {}
     async syncChain(block) { this.synced.push(block) }
     isVersionCompatible(version) { return version === this.version }
@@ -92,11 +93,11 @@ const createNode = () => {
   const Harness = new Function(
     'globalThis', 'peernet', 'TransactionMessage', 'enqueueTransaction', 'PendingTransactionIndex',
     'resolveTransactionReference', 'debug', 'setTimeout', 'resolveLastBlockMessage', 'console',
-    source
+    'appendKnownBlockHints', 'decodeKnownBlockHints', source
   )(
     globals, peernet, TransactionMessage, enqueueTransaction, PendingTransactionIndex, resolveTransactionReference,
     (...args) => logs.push(args), callback => timers.push(callback),
-    async decoded => ({ decoded }), { log() {}, error() {} }
+    async decoded => ({ decoded }), { log() {}, error() {} }, appendKnownBlockHints, decodeKnownBlockHints
   )
   return { chain: new Harness(), pending, canonical, committed, messages, logs, timers, neighbours, peernet, globals }
 }
@@ -347,4 +348,19 @@ test('pool recovery rejects legacy JSON and malformed lists explicitly', async (
   for (const response of ['not-json', '{}', '[1]']) {
     await assert.rejects(node.chain.getPeerTransactionPool({ async request() { return response } }))
   }
+})
+
+test('peer handshake accepts the actual knownBlocks object and fills distinct missing hints only', async () => {
+  const node = createNode()
+  node.chain.knownBlocks = ['local']
+  node.chain.wantList = ['waiting']
+  node.peernet.getConnection = () => ({ version: '0.4.0', async request(method) {
+    if (method === 'lastBlock') return { index: 922n, hash: 'tip-next' }
+    if (method === 'knownBlocks') return { blocks: ['local', 'waiting', 'next', 'next', 'later'] }
+    if (method === 'stateInfo') return {}
+    throw new Error('unexpected ' + method)
+  } })
+  await node.chain.connect('peer-a')
+  assert.deepEqual(node.chain.wantList, ['waiting', 'next', 'later'])
+  assert.deepEqual(node.chain.synced, [{ index: 922n, hash: 'tip-next' }])
 })

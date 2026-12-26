@@ -271,3 +271,20 @@ test('epoch scheduling cannot deadlock a validator committing its next block', {
   await queue.run(async () => epoch.boundary())
   await committed.promise
 })
+
+test('failed remote tip discovery clears syncing after three attempts and a later healthy peer can recover', async () => {
+  let attempts = 0, healthy = false
+  const fixture = createApplicationHarness({ async discover() {
+    attempts++
+    if (!healthy) throw new Error('tip response missing')
+  } })
+  assert.equal(await fixture.instance.syncDiscovered(), 'errored')
+  assert.equal(attempts, 3)
+  assert.deepEqual(fixture.instance.syncStatus, { syncing: false, state: 'errored' })
+  assert.equal(fixture.counts.executions, 0)
+  healthy = true
+  assert.equal(await fixture.instance.syncDiscovered(), 'synced')
+  assert.equal(attempts, 4)
+  assert.equal(fixture.counts.executions, 1)
+  assert.deepEqual(fixture.instance.syncStatus, { syncing: false, state: 'synced' })
+})

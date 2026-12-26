@@ -5,7 +5,7 @@ import {
   createBeaconEncryptionKey,
   decryptBeaconShare,
   encryptBeaconShare
-} from '../../src/consensus/beacon-envelope.ts'
+} from '../../exports/beacon-envelope.js'
 
 const privateKey = (value) => () => {
   const bytes = new Uint8Array(32)

@@ -13,7 +13,7 @@ import {
   verifyBeaconProof,
   verifyBeaconShare,
   verifyBeaconSignatureShare
-} from '../../src/consensus/beacon.ts'
+} from '../../exports/beacon.js'
 
 const participants = [1n, 2n, 3n, 4n]
 const threshold = 3
@@ -85,7 +85,7 @@ test('binds proofs to network, epoch, round, and previous proof', () => {
   const groupPublicKey = deriveBeaconGroupPublicKey(commitments)
   assert.equal(verifyBeaconProof(proof, message, groupPublicKey), true)
   assert.equal(
-    verifyBeaconProof(proof, beaconMessage('other-network', 2n, 9n, new Uint8Array(96)), groupPublicKey),
+    verifyBeaconProof(proof, beaconMessage('leofcoin:peach', 2n, 9n, new Uint8Array(96)), groupPublicKey),
     false
   )
   assert.equal(verifyBeaconProof(proof, beaconMessage('leofcoin', 2n, 10n, new Uint8Array(96)), groupPublicKey), false)

@@ -1,4 +1,4 @@
-import { formatUnits } from '@leofcoin/utils'
+import { formatUnits, selectOwnedAccount } from '@leofcoin/utils'
 
 declare var chain
 declare var peernet
@@ -29,7 +29,8 @@ export default class Client {
 
   async balanceOf(address: string, format: boolean) {
     const balances = await chain.balances
-    const balance = balances[address]
+    if (typeof address !== 'string' || !address) throw new Error('Account address required')
+    const balance = Object.hasOwn(balances, address) ? balances[address] : 0n
     return format ? formatUnits(balance) : balance
   }
 
@@ -38,11 +39,7 @@ export default class Client {
   }
 
   async selectAccount(address: any) {
-    try {
-      await globalThis.walletStore.put('selected-account', address)
-    } catch (error) {
-      throw new Error(`couldn't set selected account`)
-    }
+    await selectOwnedAccount(peernet, address)
   }
 
   accounts() {

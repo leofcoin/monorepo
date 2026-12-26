@@ -3,16 +3,20 @@ import base58 from '@vandeurenglenn/base58'
 import MultiWallet from '@leofcoin/multi-wallet'
 import * as qrcode from 'qrcode'
 import QrScanner from 'qr-scanner'
+import { getWalletStore, walletStoreForIdentity } from './wallet-profiles.js'
+import type { WalletProfileStore } from './wallet-profiles.js'
 
 export type WalletAccount = [name: string, external: string, internal: string]
 
 export default class IdentityController {
   #walletInput
   #wallet
+  #store: WalletProfileStore | undefined
 
-  constructor(network, walletInput) {
+  constructor(network, walletInput?, store?: WalletProfileStore) {
     this.network = network
     this.#walletInput = walletInput
+    this.#store = store
   }
 
   /**
@@ -84,7 +88,8 @@ export default class IdentityController {
         const internal = await (await derived.internal(offset)).address
         if (!external || !internal) throw new Error('Could not derive the new account addresses.')
         const updated: WalletAccount[] = [...accounts, [label, external, internal]]
-        await globalThis.walletStore.put('accounts', JSON.stringify(updated))
+        const store = await walletStoreForIdentity(this.#walletInput, this.#store ?? getWalletStore())
+        await store.put('accounts', JSON.stringify(updated))
         return updated
       }
       throw new Error('Saved accounts do not match a supported wallet derivation scheme.')
@@ -114,6 +119,7 @@ export default class IdentityController {
   }
 
   async accounts() {
-    return JSON.parse(await new TextDecoder().decode(await globalThis.walletStore.get('accounts')))
+    const store = await walletStoreForIdentity(this.#walletInput, this.#store ?? getWalletStore())
+    return JSON.parse(await new TextDecoder().decode(await store.get('accounts')))
   }
 }

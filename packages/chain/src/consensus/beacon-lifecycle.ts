@@ -1,5 +1,6 @@
 import { hkdf } from '@noble/hashes/hkdf.js'
 import { sha256 } from '@noble/hashes/sha2.js'
+import { assertLegacyBeaconNetwork, assertLegacyBeaconParticipant } from './legacy-beacon-policy.js'
 
 import {
   beaconEpochDigest,
@@ -87,6 +88,7 @@ const validateCertificate = (config: BeaconEpochConfig, certificate: BeaconActiv
 }
 
 export const persistPublicBeaconEpoch = async (store: Store, network: string, active: ActiveBeaconEpoch) => {
+  assertLegacyBeaconNetwork(network)
   const config = canonicalBeaconEpochConfig(active.config)
   validateCertificate(config, active.certificate)
   await store.put(
@@ -100,6 +102,7 @@ export const loadPublicBeaconEpoch = async (
   network: string,
   epoch: bigint
 ): Promise<ActiveBeaconEpoch | undefined> => {
+  assertLegacyBeaconNetwork(network)
   const key = storageKey(PUBLIC_PREFIX, network, epoch)
   if (!(await store.has(key))) return undefined
   const active = revive(parse(await store.get(key))) as ActiveBeaconEpoch
@@ -116,6 +119,8 @@ export const persistPrivateBeaconEpoch = async (
   sign: (bytes: Uint8Array) => Promise<Uint8Array>,
   randomNonce = () => globalThis.crypto.getRandomValues(new Uint8Array(12))
 ) => {
+  assertLegacyBeaconNetwork(network)
+  assertLegacyBeaconParticipant(validator)
   const nonce = randomNonce()
   if (nonce.length !== 12) throw new Error('beacon storage nonce must contain 12 bytes')
   const context = sealingContext(network, validator)
@@ -136,6 +141,8 @@ export const loadPrivateBeaconEpoch = async (
   epoch: bigint,
   sign: (bytes: Uint8Array) => Promise<Uint8Array>
 ): Promise<PrivateBeaconEpoch | undefined> => {
+  assertLegacyBeaconNetwork(network)
+  assertLegacyBeaconParticipant(validator)
   const storage = storageKey(PRIVATE_PREFIX, network, epoch)
   if (!(await store.has(storage))) return undefined
   const sealed = parse(await store.get(storage)) as SealedRecord
@@ -231,6 +238,8 @@ export const restoreBeaconLifecycle = async (
   epochLength: number,
   sign: (bytes: Uint8Array) => Promise<Uint8Array>
 ): Promise<{ lifecycle: BeaconLifecycle; privateEpoch?: PrivateBeaconEpoch }> => {
+  assertLegacyBeaconNetwork(network)
+  assertLegacyBeaconParticipant(validator)
   const lifecycle = new BeaconLifecycle(epochLength)
   const currentEpoch = lifecycle.epochAtHeight(height)
   const epochs = await storedEpochs(publicStore, PUBLIC_PREFIX, network)

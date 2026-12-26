@@ -32,6 +32,21 @@ create/import/unlock dialog when no wallet is loaded, without an intermediate
 card. After unlocking, the original route, including its subview, is restored.
 Public views do not force a login on every app load.
 
+### Multiple wallets
+
+Open the header's wallet menu and select **Switch or import wallet**. In the
+login dialog, enter the password of the encrypted backup and select **Import
+another wallet**, then give it a name and paste the backup exported from
+**Identity**. Import adds a separate wallet; it does not replace existing
+wallets. Select a saved wallet in the login dialog and unlock it using its own
+password or enrolled passkey.
+
+Each wallet retains its own accounts, encrypted backup and passkey record.
+Additional accounts under **Identity → Accounts** still derive from just that
+wallet. Switching wallets changes the local signer without restarting an
+already running browser node or changing its validator identity; after a restart,
+the selected wallet is used for node startup. Back up each wallet separately.
+
 ### Optional passkey unlock
 
 Open **Settings → Passkey unlock**, enter the current wallet password and select

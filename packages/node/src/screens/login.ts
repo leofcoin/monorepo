@@ -9,6 +9,7 @@ import { createBrowserNodeTabs, TAB_STORES } from '../controllers/browser-node-t
 import { createBrowserNodeFollower } from '../controllers/browser-node-follower.js'
 import { discoverLocalNode } from '../controllers/public-explorer.js'
 import { WalletPasskeys, passkeyError, walletIdentityFingerprint } from '../controllers/wallet-passkeys.js'
+import { activeWalletProfile, addWalletProfile, listWalletProfiles, selectWalletProfile, walletProfileStore } from '../controllers/wallet-profiles.js'
 import {
   getExplorerSourcePreference,
   getSelectedNetwork,
@@ -61,6 +62,8 @@ export class LoginScreen extends LiteElement {
   @property() accessor loginError = ''
   @property({ type: Boolean }) accessor busy = false
   @property({ type: Boolean }) accessor passkeyEnabled = false
+  @property({ type: Array }) accessor wallets: Array<{ id: string; name: string }> = []
+  @property({ type: String }) accessor selectedWalletId = 'legacy'
   @property() accessor explorerSourcePreference: 'local-first' | 'browser' = 'local-first'
   @property() accessor localNodeStatus: 'checking' | 'connected' | 'unavailable' | 'error' = 'unavailable'
   @property() accessor localNode: LocalNodeInfo | undefined
@@ -95,7 +98,7 @@ export class LoginScreen extends LiteElement {
     }
   }
   async _hasWallet() {
-    const has = await globalThis.walletStore?.has('identity')
+    const has = await (await this.#selectedStore()).has('identity')
     console.log(has)
 
     return has as boolean
@@ -103,6 +106,25 @@ export class LoginScreen extends LiteElement {
 
   get #pages() {
     return this.shadowRoot.querySelector('custom-pages')
+  }
+  #selectedStore() {
+    return walletProfileStore(this.selectedWalletId)
+  }
+  #changeWallet = async (event: Event) => {
+    if (this.busy) return
+    this.busy = true
+    this.loginError = ''
+    const previous = this.selectedWalletId
+    try {
+      this.selectedWalletId = (event.target as HTMLSelectElement).value
+      const input = this.shadowRoot?.querySelector<HTMLInputElement>('.wallet-password')
+      if (!input) throw new Error('The wallet password field is unavailable. Reopen the login dialog.')
+      input.value = ''
+      this.passkeyEnabled = (await new WalletPasskeys({ store: await this.#selectedStore() }).status()).enabled
+    } catch (error) {
+      this.selectedWalletId = previous
+      this.loginError = error instanceof Error ? error.message : String(error)
+    } finally { this.busy = false }
   }
 
   _keydown(event: KeyboardEvent) {
@@ -117,25 +139,28 @@ export class LoginScreen extends LiteElement {
   }
 
   async requestLogin(hasWallet) {
-    return new Promise(async (resolve, reject) => {
-      this.addEventListener('keydown', this._keydown)
-      this.shown = true
-      this.loginError = ''
-      this.explorerSourcePreference = getExplorerSourcePreference()
-      this.localNodeStatus = 'checking'
-      this.localNode = undefined
-      this.localNodeError = ''
-      this.hasWallet = await this._hasWallet()
-      this.passkeyEnabled = this.hasWallet && (await new WalletPasskeys().status()).enabled
-      if (this.hasWallet) {
-        this.headline = 'Welcome back!'
-        this.subline = this.passkeyEnabled ? 'Use a passkey or your wallet password' : 'Enter password to unlock wallet'
-      } else {
-        this.headline = 'Welcome!'
-        this.subline = 'Create a wallet or import one to continue'
-      }
-      await this.requestRender()
-      void this.#probeLocalNode()
+    this.addEventListener('keydown', this._keydown)
+    this.shown = true
+    this.loginError = ''
+    this.explorerSourcePreference = getExplorerSourcePreference()
+    this.localNodeStatus = 'checking'
+    this.localNode = undefined
+    this.localNodeError = ''
+    const profiles = await listWalletProfiles()
+    this.wallets = profiles.wallets
+    this.selectedWalletId = activeWalletProfile() ?? profiles.selected
+    this.hasWallet = await this._hasWallet()
+    this.passkeyEnabled = this.hasWallet && (await new WalletPasskeys({ store: await this.#selectedStore() }).status()).enabled
+    if (this.hasWallet) {
+      this.headline = 'Welcome back!'
+      this.subline = this.passkeyEnabled ? 'Use a passkey or your wallet password' : 'Enter password to unlock wallet'
+    } else {
+      this.headline = 'Welcome!'
+      this.subline = 'Create a wallet or import one to continue'
+    }
+    await this.requestRender()
+    void this.#probeLocalNode()
+    return new Promise<void>((resolve) => {
       const onClick = async (event) => {
         const nodePreferenceTarget = event.composedPath().find((element: any) => element?.dataset?.nodePreference) as HTMLElement
         if (nodePreferenceTarget) {
@@ -165,7 +190,7 @@ export class LoginScreen extends LiteElement {
               throw new Error('Use a password with at least 8 characters.')
             if (routeAction === 'passkey') {
               this.#passkeyRequest = new AbortController()
-              const unlocked = await new WalletPasskeys().unlock({ signal: this.#passkeyRequest.signal })
+              const unlocked = await new WalletPasskeys({ store: await this.#selectedStore() }).unlock({ signal: this.#passkeyRequest.signal })
               password = unlocked.password
               unlocked.password = undefined
               await this.#handleLogin(password, unlocked.walletHash)
@@ -237,27 +262,27 @@ export class LoginScreen extends LiteElement {
     await acquireBrowserStorageLease()
     this.shadowRoot.querySelector<HTMLInputElement>('.wallet-password').value = null
     let wallet
+    const store = await this.#selectedStore()
     const { network } = getSelectedNetwork()
     this.hasWallet = await this._hasWallet()
 
     if (!this.hasWallet && !this.importing) {
       wallet = await generateAccount(password, network)
-      await globalThis.walletStore.put('identity', JSON.stringify(wallet.identity))
-      await globalThis.walletStore.put('accounts', JSON.stringify(wallet.accounts))
-      await globalThis.walletStore.put('selectedAccount', wallet.accounts[0][1])
-      await globalThis.walletStore.put('selectedAccountIndex', '0')
+      await store.put('identity', JSON.stringify(wallet.identity))
+      await store.put('accounts', JSON.stringify(wallet.accounts))
+      await store.put('selectedAccount', wallet.accounts[0][1])
+      await store.put('selectedAccountIndex', '0')
     } else if (this.hasWallet) {
-      const identity = JSON.parse(await new TextDecoder().decode(await globalThis.walletStore.get('identity')))
-      const accounts = JSON.parse(await new TextDecoder().decode(await globalThis.walletStore.get('accounts')))
-      const selectedAccount = await new TextDecoder().decode(await globalThis.walletStore.get('selectedAccount'))
+      const identity = JSON.parse(await new TextDecoder().decode(await store.get('identity')))
+      const accounts = JSON.parse(await new TextDecoder().decode(await store.get('accounts')))
+      const selectedAccount = await new TextDecoder().decode(await store.get('selectedAccount'))
       const selectedAccountIndex = Number(
-        await new TextDecoder().decode(await globalThis.walletStore.get('selectedAccountIndex'))
+        await new TextDecoder().decode(await store.get('selectedAccountIndex'))
       )
       wallet = { identity, accounts, selectedAccount, selectedAccountIndex }
     }
     wallet.selectedAccountIndex = Number.isInteger(wallet.selectedAccountIndex) ? wallet.selectedAccountIndex : 0
     wallet.selectedAccount = wallet.selectedAccount || wallet.accounts[wallet.selectedAccountIndex][1]
-    globalThis.identityController = new IdentityController(network, wallet)
     return wallet
   }
 
@@ -292,7 +317,9 @@ export class LoginScreen extends LiteElement {
     const wallet = await this.#handleBeforeLogin(password)
 
     try {
-      await globalThis.identityController.unlock(password)
+      const controller = new IdentityController(getSelectedNetwork().network, wallet, await this.#selectedStore())
+      await controller.unlock(password)
+      globalThis.identityController = controller
       this.mnemonic = wallet.identity.mnemonic
       this.decodedMnemonic = await decrypt(password, base58.decode(wallet.identity.mnemonic))
       this.#viewPassword = () => this.#viewPasswordMethod(password)
@@ -309,15 +336,29 @@ export class LoginScreen extends LiteElement {
   }
 
   #waitForKey = () =>
-    new Promise((resolve, reject) => {
-      const importSection = this.shadowRoot.querySelector('[data-route="import"]')
-
-      const _onImport = (result) => {
-        resolve(importSection.querySelector('input').value)
-
-        importSection.querySelector('custom-button').removeEventListener('click', _onImport)
+    new Promise<string>((resolve, reject) => {
+      const importSection = this.shadowRoot?.querySelector('[data-route="import"]')
+      const button = importSection?.querySelector('[data-import-confirm]')
+      const cancel = importSection?.querySelector('[data-import-cancel]')
+      const input = importSection?.querySelector<HTMLInputElement>('.wallet-backup')
+      if (!button || !cancel || !input) throw new Error('The wallet import form is unavailable. Reopen the login dialog.')
+      const cleanup = () => {
+        button.removeEventListener('click', onImport)
+        cancel.removeEventListener('click', onCancel)
       }
-      importSection.querySelector('custom-button').addEventListener('click', _onImport)
+      const onImport = () => {
+        cleanup()
+        const encrypted = input.value.trim()
+        input.value = ''
+        resolve(encrypted)
+      }
+      const onCancel = () => {
+        cleanup()
+        input.value = ''
+        reject(new Error('Wallet import cancelled. Your saved wallets are unchanged.'))
+      }
+      button.addEventListener('click', onImport)
+      cancel.addEventListener('click', onCancel)
     })
 
   async #handleImport(password) {
@@ -326,9 +367,9 @@ export class LoginScreen extends LiteElement {
     this.shadowRoot.querySelector('input:focus')?.blur()
     this.#pages.select('import')
     this.headline = 'Import Wallet!'
-    this.subline = 'Paste your encrypted identity backup to restore the wallet'
-    const encrypted = await this.#waitForKey()
+    this.subline = 'Paste your encrypted backup. Existing wallets stay saved.'
     try {
+      const encrypted = await this.#waitForKey()
       const identityController = new IdentityController(getSelectedNetwork().network)
 
       let wallet = await identityController.import(password, encrypted)
@@ -346,10 +387,10 @@ export class LoginScreen extends LiteElement {
         },
         accounts: [['main account', externalAddress, internalAddress]]
       }
-      await globalThis.walletStore.put('identity', JSON.stringify(wallet.identity))
-      await globalThis.walletStore.put('accounts', JSON.stringify(wallet.accounts))
-      await globalThis.walletStore.put('selectedAccount', wallet.accounts[0][1])
-      await globalThis.walletStore.put('selectedAccountIndex', '0')
+      const name = this.shadowRoot?.querySelector<HTMLInputElement>('.wallet-name')
+      if (!name) throw new Error('The wallet name field is unavailable. Reopen the login dialog.')
+      this.selectedWalletId = await addWalletProfile(wallet, name.value)
+      this.wallets = (await listWalletProfiles()).wallets
       this.importing = false
       await this.#handleLogin(password)
     } catch (error) {
@@ -357,6 +398,7 @@ export class LoginScreen extends LiteElement {
       this.importing = false
       this.shadowRoot.querySelector('input:focus')?.blur()
       this.#pages.select('login')
+      this.headline = this.hasWallet ? 'Welcome back!' : 'Welcome!'
       throw error
     }
   }
@@ -387,6 +429,7 @@ export class LoginScreen extends LiteElement {
       },
       password
     )
+    await selectWalletProfile(this.selectedWalletId)
 
     importee = await import('@leofcoin/lib/node-config')
     const config = await importee.default()
@@ -481,7 +524,10 @@ export class LoginScreen extends LiteElement {
     try {
       if (expectedWalletHash && expectedWalletHash !== await walletIdentityFingerprint(wallet.identity))
         throw new Error('Wallet changed during passkey unlock. Use your wallet password.')
-      await globalThis.identityController.unlock(password)
+      const controller = new IdentityController(getSelectedNetwork().network, wallet, await this.#selectedStore())
+      await controller.unlock(password)
+      await selectWalletProfile(this.selectedWalletId)
+      globalThis.identityController = controller
 
       await this.#handleAfterLogin(wallet)
       this.#dismiss()
@@ -529,6 +575,11 @@ export class LoginScreen extends LiteElement {
   get #hasWalletTemplate() {
     return html`
       <form class="entry-form" method="post" action="#" @submit=${this.#preventSubmit}>
+        ${this.wallets.length > 1 ? html`<label>Wallet
+          <select aria-label="Wallet" .value=${this.selectedWalletId} @change=${this.#changeWallet} ?disabled=${this.busy}>
+            ${this.wallets.map(wallet => html`<option value=${wallet.id} ?selected=${wallet.id === this.selectedWalletId}>${wallet.name}</option>`)}
+          </select>
+        </label>` : ''}
         ${this.passkeyEnabled ? html`<button class="primary-button" type="button" data-route-action="passkey" ?disabled=${this.busy}>
           ${this.busy ? 'Unlocking…' : 'Unlock with passkey'}
         </button><p class="passkey-hint">Use Face ID, Touch ID, a fingerprint or your device PIN.</p>` : ''}
@@ -543,6 +594,8 @@ export class LoginScreen extends LiteElement {
           tabindex="0"
           autocomplete="current-password" />
         <button class=${this.passkeyEnabled ? 'secondary-button' : 'primary-button'} type="submit" data-route-action="login" ?disabled=${this.busy}>Unlock with password</button>
+        <button class="secondary-button" type="button" data-route-action="import" ?disabled=${this.busy}>Import another wallet</button>
+        <p class="passkey-hint">For import, enter the password of the encrypted backup. Your existing wallets stay saved.</p>
       </form>
     `
   }
@@ -597,6 +650,8 @@ export class LoginScreen extends LiteElement {
       }
 
       .passkey-hint { margin: 0 0 8px; font-size: 13px; text-align: center; line-height: 1.5; }
+      .entry-form label { display:grid; gap:6px; text-align:left; font-size:13px; }
+      select { width:100%; min-height:48px; padding:10px; border-radius:14px; color:var(--md-sys-color-on-surface); background:var(--md-sys-color-surface-container); }
       .node-source { display:grid; gap:8px; width:100%; margin:12px 0; text-align:left; }
       .node-source-heading { margin:0; font-size:12px; font-weight:700; }
       .source-option { display:grid; gap:4px; min-width:0; padding:10px 12px; border-color:var(--md-sys-color-outline-variant);
@@ -1068,9 +1123,10 @@ export class LoginScreen extends LiteElement {
           <flex-column data-route="import">
             <flex-column data-route="qr"> </flex-column>
 
-            <input type="password" placeholder="multiwif" tabindex="0" autocomplete="off" />
-
-            <custom-button type="outlined" label="import"></custom-button>
+            <label>Wallet name<input class="wallet-name" type="text" maxlength="64" .value=${`Wallet ${this.wallets.length + 1}`} autocomplete="off" /></label>
+            <label>Encrypted backup<input class="wallet-backup" type="password" placeholder="Encrypted wallet backup" tabindex="0" autocomplete="off" /></label>
+            <button class="primary-button" type="button" data-import-confirm>Import wallet</button>
+            <button class="secondary-button" type="button" data-import-cancel>Cancel</button>
           </flex-column>
           <flex-column data-route="backup">
             <label>Backup password<input type="password" autocomplete="new-password" /></label>

@@ -19,7 +19,7 @@ class MemoryStorage {
 async function participant() {
   const password = 'spaces-isolated-test-only'
   const wallet = await generateAccount(password, network)
-  globalThis.walletStore = { get: async () => new TextEncoder().encode(JSON.stringify(wallet.accounts)) }
+  globalThis.walletStore = { has: async () => false, get: async () => new TextEncoder().encode(JSON.stringify(wallet.accounts)) }
   const identity = new IdentityController(network, wallet)
   await identity.unlock(password)
   const account = wallet.accounts[0][1], keys = await createDeviceKeys(), deviceId = crypto.randomUUID()

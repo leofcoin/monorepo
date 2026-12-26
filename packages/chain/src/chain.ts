@@ -54,6 +54,7 @@ import {
 } from './consensus/transaction-pool.js'
 import { isBlockProtocolCompatible } from './consensus/protocol-version.js'
 import { resolveLastBlockMessage } from './helpers/last-block.js'
+import { appendKnownBlockHints, decodeKnownBlockHints } from './helpers/known-blocks.js'
 import { assertHashFormatState } from './helpers/hash-format-state.js'
 import { publishObserverEvent } from './observer-events.js'
 import { createChainIdentity, findChainPresence, assertChainId } from '@leofcoin/lib/chain-identity'
@@ -134,7 +135,7 @@ export default class Chain extends VersionControl {
   })
 
   constructor(config?: ChainConfig) {
-    reserveChain(config?.network, config?.genesis)
+    reserveChain(config?.network, config?.genesis, config?.networkVersion)
     super(config)
     this.#init().catch((error) => this.readyReject(error))
   }
@@ -906,7 +907,6 @@ export default class Chain extends VersionControl {
     const node = await this.#prepareRequest(request)
     try {
       let response = await peer.request(node.encoded)
-      console.log(`raw response for request ${request}:`, response)
       if (response === undefined || response === null) return response
 
       return decodeResponsePayload(response)
@@ -918,8 +918,7 @@ export default class Chain extends VersionControl {
   }
 
   async #decodeKnownBlocksResponse(response: any): Promise<{ blocks: string[] } | null> {
-    if (!Array.isArray(response) || response.length > 100000 || response.some(hash => typeof hash !== 'string')) return null
-    return { blocks: response }
+    return decodeKnownBlockHints(response)
   }
 
   async getPeerTransactionPool(peer: ChainPeer) {
@@ -1012,15 +1011,11 @@ export default class Chain extends VersionControl {
 
     let lastBlock
     try {
-      console.log('requesting last block from peer...')
-      console.log(await this.lastBlock)
       const lastBlockRaw = await this.#makeRequest(peer, 'lastBlock')
-      console.log('raw last block response:', lastBlockRaw)
       if (lastBlockRaw === undefined || lastBlockRaw === null) {
         throw new Error(`invalid lastBlock payload: ${typeof lastBlockRaw}`)
       }
       const lastBlockMessage = await resolveLastBlockMessage(lastBlockRaw)
-      console.log(lastBlockMessage)
       lastBlock = lastBlockMessage.decoded
     } catch (error) {
       const peerName = (peer as any)?.peerId || (peer as any)?.id || (peer as any)?.address || peerId || 'unknown'
@@ -1066,13 +1061,7 @@ export default class Chain extends VersionControl {
               `knownBlocks decode failed for peer ${peerId} (non-fatal), continuing sync without prefilled wantList`
             )
           } else {
-            const MAX_WANTLIST_SIZE = 1000
-            const remaining = MAX_WANTLIST_SIZE - this.wantList.length
-            if (remaining > 0) {
-              for (const hash of knownBlocksResponse.blocks.slice(0, remaining)) {
-                this.wantList.push(hash)
-              }
-            }
+            appendKnownBlockHints(this.wantList, this.knownBlocks, knownBlocksResponse.blocks)
           }
         } catch (error) {
           const peerName = (peer as any)?.peerId || (peer as any)?.id || (peer as any)?.address || peerId || 'unknown'

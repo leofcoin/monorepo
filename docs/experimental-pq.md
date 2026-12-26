@@ -35,10 +35,14 @@ launchers.
 - Transactions, proposal/prevote/precommit authentication, and producer proofs
   enforce PQ-only verification. Classical networks reject PQ addresses. There
   is no algorithm fallback or signature-suffix truncation in the PQ path.
-  Beacon identity-message verification accepts the same explicit PQ chain
-  context, but **BLS threshold proofs/DKG and ECDH share envelopes remain
-  classical**; no PQ beacon activation is added. Peer transport encryption and
-  authentication are not upgraded.
+  The old BLS threshold beacon, DKG, ECDH envelopes, storage and message
+  authentication are now explicitly restricted to legacy classical test
+  networks. A valid ML-DSA signature does **not** make a BLS beacon safe, so PQ
+  identities cannot sign or activate one. Contract execution has no finalized
+  randomness source; do not substitute the last block hash or local entropy.
+  Peer transport encryption and authentication are not upgraded by this ledger
+  signature scheme. See [transport prelaunch policy](pq-transport-prelaunch.md)
+  and [mainnet readiness](pq-mainnet-readiness.md).
 
 ## Genesis and startup (Node API)
 
@@ -116,7 +120,7 @@ npm test -w @leofcoin/lib -w @leofcoin/workers -w @leofcoin/chain
 ```
 
 Tests cover deterministic recovery, malformed/exact lengths, tampering,
-cross-chain replay, no downgrade, all vote types, beacon identity signatures,
+cross-chain replay, no downgrade, all vote types, classical beacon rejection,
 browser provider wiring, realm reservations, immutable genesis, and a real
 single-validator process committing block zero, restarting from checkpoint,
 fully replaying from genesis, and refusing a conflicting genesis root.

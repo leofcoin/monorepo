@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { PqIdentity, PQ_NETWORK } from '@leofcoin/lib/pq'
 import { createPqGenesis } from '@leofcoin/lib/pq-genesis'
 import { signConsensusMessage, verifyConsensusMessage } from '../../src/consensus/signature.ts'
-import { signBeaconActivationMessage, verifyBeaconActivationMessage } from '../../src/consensus/beacon-wire.ts'
+import { signBeaconActivationMessage, verifyBeaconActivationMessage } from '../../exports/beacon-wire.js'
 import { chainDiscoveryOptions } from '../../exports/star-namespace.js'
 import { toBase58 } from '@vandeurenglenn/typed-array-utils'
 
@@ -17,7 +17,7 @@ const run = promisify(execFile)
 const chainId = 'lfc:' + '12'.repeat(32)
 const otherId = 'lfc:' + '34'.repeat(32)
 
-test('all consensus vote kinds and beacon identity messages enforce PQ context and type separation', async () => {
+test('all consensus vote kinds enforce PQ context and type separation; legacy beacon signing is blocked', async () => {
   const identity = new PqIdentity(randomBytes(64))
   identity.bindChainId(chainId)
   try {
@@ -34,9 +34,8 @@ test('all consensus vote kinds and beacon identity messages enforce PQ context a
         signed, PQ_NETWORK, chainId), false)
     }
     const activation = { epoch: 1n, configDigest: toBase58(new Uint8Array(32)), from: identity.selectedAccount }
-    const signature = await signBeaconActivationMessage('validators', activation, identity)
-    assert.equal(await verifyBeaconActivationMessage('validators', { ...activation, signature }, PQ_NETWORK, chainId), true)
-    assert.equal(await verifyBeaconActivationMessage('validators', { ...activation, signature }, PQ_NETWORK, otherId), false)
+    await assert.rejects(() => signBeaconActivationMessage('validators', activation, identity), /Legacy BLS beacon/)
+    assert.equal(await verifyBeaconActivationMessage('validators', activation, PQ_NETWORK, chainId), false)
   } finally { identity.destroy() }
 })
 

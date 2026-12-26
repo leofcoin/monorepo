@@ -132,6 +132,105 @@ test('passkey settings and unlock use real WebAuthn PRF, retain accounts and pre
   assert.deepEqual(errors, [])
 })
 
+test('login imports a second encrypted wallet without replacing the first and unlocks each independently', {
+  skip: !runShellUiTests, timeout: 30000
+}, async t => {
+  const { default: generateAccount } = await import('@leofcoin/generate-account')
+  const { default: IdentityController } = await import('../src/controllers/identity.ts')
+  const network = 'leofcoin:peach'
+  const password = 'first-browser-wallet-password'
+  const secondPassword = 'second-browser-wallet-password'
+  const first = await generateAccount(password, network)
+  const second = await generateAccount(secondPassword, network)
+  const exporter = new IdentityController(network, second)
+  await exporter.unlock(secondPassword)
+  const backup = await exporter.export(secondPassword)
+  const { evaluate, waitFor, errors } = await createShellFixture(t)
+  await evaluate(`globalThis.firstWallet = ${JSON.stringify(first)};
+    globalThis.profileData = new Map(Object.entries({
+      identity: JSON.stringify(firstWallet.identity), accounts: JSON.stringify(firstWallet.accounts),
+      selectedAccount: firstWallet.accounts[0][1], selectedAccountIndex: '0',
+      'passkey-unlock-v1': 'original-passkey-envelope'
+    }));
+    globalThis.walletStore = { has: async key => profileData.has(key),
+      get: async key => new TextEncoder().encode(profileData.get(key)),
+      put: async (key,value) => { profileData.set(key,value) }, delete: async key => { profileData.delete(key) } };
+    globalThis.originalChain = chain; globalThis.starts = 0;
+    globalThis.profileLogin = document.createElement('login-screen'); document.body.append(profileLogin);
+    profileLogin.loadChain = async () => { starts++ };
+    void profileLogin.requestLogin(true); true`)
+  await waitFor(`profileLogin.shadowRoot.querySelector('[data-route-action="import"]')`)
+  await evaluate(`profileLogin.shadowRoot.querySelector('.wallet-password').value = ${JSON.stringify(secondPassword)};
+    profileLogin.shadowRoot.querySelector('[data-route-action="import"]').click(); true`)
+  await waitFor('profileLogin.importing')
+  await evaluate(`profileLogin.shadowRoot.querySelector('.wallet-backup').value = 'invalid-backup';
+    profileLogin.shadowRoot.querySelector('[data-import-confirm]').click(); true`)
+  await waitFor('!profileLogin.busy && profileLogin.loginError')
+  assert.equal(await evaluate(`profileData.has('wallet-profiles-v1')`), false)
+  assert.equal(await evaluate(`profileData.get('identity') === JSON.stringify(firstWallet.identity)`), true)
+  await evaluate(`profileLogin.shadowRoot.querySelector('[data-route-action="import"]').click(); true`)
+  await waitFor('profileLogin.importing')
+  await evaluate(`profileLogin.shadowRoot.querySelector('.wallet-name').value = 'Imported wallet';
+    profileLogin.shadowRoot.querySelector('.wallet-backup').value = ${JSON.stringify(backup)};
+    profileLogin.shadowRoot.querySelector('[data-import-confirm]').click(); true`)
+  await waitFor('!profileLogin.shown && !profileLogin.busy')
+  assert.equal(await evaluate('shell.wallet.selectedAccount'), second.accounts[0][1])
+  assert.equal(await evaluate('chain === originalChain'), true)
+  assert.equal(await evaluate(`profileData.get('passkey-unlock-v1')`), 'original-passkey-envelope')
+  assert.equal(await evaluate(`(await (await identityController.signer(shell.wallet.selectedAccount)).sign(new Uint8Array(32))).length >= 64`), true)
+  await evaluate('void profileLogin.requestLogin(true); true')
+  await waitFor(`profileLogin.shadowRoot.querySelector('select')?.options.length === 2`)
+  const importedId = await evaluate('profileLogin.selectedWalletId')
+  await evaluate(`const select=profileLogin.shadowRoot.querySelector('select');select.value='legacy';select.dispatchEvent(new Event('change')); true`)
+  await waitFor(`!profileLogin.busy && profileLogin.selectedWalletId === 'legacy'`)
+  await evaluate(`profileLogin.shadowRoot.querySelector('.wallet-password').value = ${JSON.stringify(secondPassword)};
+    profileLogin.shadowRoot.querySelector('[data-route-action="login"]').click(); true`)
+  await waitFor('!profileLogin.busy && profileLogin.loginError')
+  assert.equal(await evaluate('shell.wallet.selectedAccount'), second.accounts[0][1])
+  await evaluate(`profileLogin.shadowRoot.querySelector('.wallet-password').value = ${JSON.stringify(password)};
+    profileLogin.shadowRoot.querySelector('[data-route-action="login"]').click(); true`)
+  await waitFor('!profileLogin.shown && !profileLogin.busy')
+  assert.equal(await evaluate('shell.wallet.selectedAccount'), first.accounts[0][1])
+  await evaluate(`await shell.addWalletAccount('Extra account in first wallet'); true`)
+  assert.equal(await evaluate('shell.wallet.accounts.length'), 2)
+  await evaluate('void profileLogin.requestLogin(true); true')
+  await waitFor(`profileLogin.shadowRoot.querySelector('select')`)
+  await evaluate(`profileLogin.shadowRoot.querySelector('select').value=${JSON.stringify(importedId)};
+    profileLogin.shadowRoot.querySelector('select').dispatchEvent(new Event('change')); true`)
+  await waitFor('!profileLogin.busy')
+  await evaluate(`profileLogin.shadowRoot.querySelector('.wallet-password').value = ${JSON.stringify(secondPassword)};
+    profileLogin.shadowRoot.querySelector('[data-route-action="login"]').click(); true`)
+  await waitFor('!profileLogin.shown && !profileLogin.busy')
+  assert.equal(await evaluate('shell.wallet.accounts.length'), 1)
+  assert.equal(await evaluate('shell.wallet.selectedAccount'), second.accounts[0][1])
+  assert.equal(await evaluate('chain === originalChain'), true)
+  await evaluate(`const menu=shell.shadowRoot.querySelector('account-select');
+    menu.shadowRoot.querySelector('.trigger').click(); await menu.rendered;
+    [...menu.shadowRoot.querySelectorAll('.menu button')].find(button=>button.textContent.includes('Switch or import wallet')).click(); true`)
+  await waitFor(`shell.shadowRoot.querySelector('login-screen')?.wallets.length === 2`)
+  await evaluate(`globalThis.headerLogin=shell.shadowRoot.querySelector('login-screen');
+    const select=headerLogin.shadowRoot.querySelector('select');select.value='legacy';select.dispatchEvent(new Event('change')); true`)
+  await waitFor('!headerLogin.busy')
+  await evaluate(`headerLogin.shadowRoot.querySelector('.wallet-password').value=${JSON.stringify(password)};
+    headerLogin.shadowRoot.querySelector('[data-route-action="login"]').click(); true`)
+  await waitFor('!shell.loginOpen && !headerLogin.busy')
+  assert.equal(await evaluate('shell.wallet.selectedAccount'), first.accounts[0][1])
+  assert.equal(await evaluate('shell.wallet.accounts.length'), 2)
+  assert.equal(await evaluate('chain === originalChain'), true)
+  await evaluate(`const menu=shell.shadowRoot.querySelector('account-select');
+    menu.shadowRoot.querySelector('.trigger').click(); await menu.rendered;
+    [...menu.shadowRoot.querySelectorAll('.menu button')].find(button=>button.textContent.includes('Switch or import wallet')).click(); true`)
+  await waitFor(`shell.shadowRoot.querySelector('login-screen')?.shown`)
+  await evaluate(`headerLogin.shadowRoot.querySelector('.wallet-password').value=${JSON.stringify(password)};
+    headerLogin.shadowRoot.querySelector('[data-route-action="import"]').click(); true`)
+  await waitFor('headerLogin.importing')
+  await evaluate(`headerLogin.shadowRoot.querySelector('[data-import-cancel]').click(); true`)
+  await waitFor('!headerLogin.busy && headerLogin.loginError')
+  assert.equal(await evaluate('shell.wallet.selectedAccount'), first.accounts[0][1])
+  assert.equal(await evaluate(`JSON.parse(profileData.get('wallet-profiles-v1')).wallets.length`), 2)
+  assert.deepEqual(errors, [])
+})
+
 test('Spaces UI joins, manages moderator channels, keeps histories separate and revokes future access', {
   skip: !runShellUiTests, timeout: 30000
 }, async t => {
@@ -142,7 +241,7 @@ test('Spaces UI joins, manages moderator channels, keeps histories separate and 
   async function testDevice() {
     const password = 'isolated-spaces-browser-test'
     const wallet = await generateAccount(password, network)
-    globalThis.walletStore = { get: async () => new TextEncoder().encode(JSON.stringify(wallet.accounts)) }
+    globalThis.walletStore = { has: async () => false, get: async () => new TextEncoder().encode(JSON.stringify(wallet.accounts)) }
     const identity = new IdentityController(network, wallet); await identity.unlock(password)
     const account = wallet.accounts[0][1], deviceId = crypto.randomUUID(), peerId = `test-${deviceId}`
     // Extractable keys exist only in this synthetic fixture, never a real wallet or saved device.
@@ -442,6 +541,8 @@ async function createShellFixture(t) {
   const chrome = spawn(process.env.CHROME_BIN, [
     '--headless=new', '--no-first-run', '--no-default-browser-check',
     '--disable-background-networking', '--remote-debugging-port=0',
+    // Disposable macOS profiles must never prompt for the user's Keychain.
+    ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
     // Both tabs in the Spaces fixture exchange and poll messages. Keep hidden
     // test tabs scheduled on CI, just like the foreground tab.
     '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
@@ -1165,7 +1266,7 @@ test('wallet-required views automatically open the unlock dialog and preserve de
 }, async t => {
   const { evaluate, waitFor, errors } = await createShellFixture(t)
   await evaluate(`globalThis.lockedFixtureWallet = shell.wallet; shell.wallet = undefined;
-    globalThis.walletStore = { has: async () => true }; location.hash = '#!/stats'`)
+    globalThis.walletStore = { has: async key => key === 'identity' }; location.hash = '#!/stats'`)
   await waitFor(`shell.currentRoute === 'stats'`)
   for (const route of ['wallet/send', 'dex', 'identity/accounts', 'chat', 'validator', 'faucet']) {
     await evaluate(`location.hash = '#!/${route}'`)

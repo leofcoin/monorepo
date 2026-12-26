@@ -11,10 +11,10 @@ import { encodeWire, decodeWire } from '@leofcoin/binary'
 const runtime = fileURLToPath(new URL('../../', import.meta.url))
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 export class RuntimeNode {
-  constructor(data, star, timeout = 45000) {
+  constructor(data, star, timeout = 45000, options = {}) {
     this.data = data; this.timeout = timeout; this.events = []; this.pending = new Map(); this.sequence = 0; this.logs = ''
-    this.child = fork(join(runtime, 'test/bench/chain-node.js'), [], { cwd: runtime, execArgv: [], serialization: 'advanced',
-      env: { ...process.env, LEOFCOIN_BENCH_RUNTIME: runtime, LEOFCOIN_BENCH_DATA: data, LEOFCOIN_BENCH_STAR: star,
+    this.child = fork(join(runtime, options.workerEntry ?? 'test/bench/chain-node.js'), [], { cwd: runtime, execArgv: [], serialization: 'advanced',
+      env: { ...process.env, ...options.env, LEOFCOIN_BENCH_RUNTIME: runtime, LEOFCOIN_BENCH_DATA: data, LEOFCOIN_BENCH_STAR: star,
         LEOFCOIN_BENCH_OBSERVER_FAULTS: '0' },
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'] })
     const capture = bytes => { this.logs = (this.logs + bytes.toString()).slice(-12000) }
@@ -74,7 +74,7 @@ export class RuntimeNode {
   }
 }
 
-export async function createRuntimeNetwork() {
+export async function createRuntimeNetwork(options = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'leofcoin-consensus-runtime-'))
   const nodes = []
   let star
@@ -83,7 +83,7 @@ export async function createRuntimeNetwork() {
       const server = createServer().once('error', reject)
       server.listen(0, '127.0.0.1', () => { const port = server.address().port; server.close(error => error ? reject(error) : resolve(port)) })
     })
-    star = spawn(process.execPath, [join(runtime, 'test/e2e/star-process.js')], {
+    star = spawn(process.execPath, [join(runtime, options.starEntry ?? 'test/e2e/star-process.js')], {
       env: { ...process.env, LEOFCOIN_E2E_STAR_PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'] })
     star.stderr.resume()
     await new Promise((resolve, reject) => {
@@ -94,10 +94,10 @@ export async function createRuntimeNetwork() {
       star.stdout.on('data', bytes => { output += bytes.toString(); if (output.includes('E2E_STAR_READY')) { clearTimeout(timer); resolve() } })
     })
     return {
-      nodes,
-      add(name) {
+      nodes, directory,
+      add(name, env = {}) {
         if (!/^[a-z0-9-]+$/.test(name)) throw new Error('Invalid isolated node name')
-        const node = new RuntimeNode(join(directory, name), `ws://127.0.0.1:${port}`, 45000)
+        const node = new RuntimeNode(join(directory, name), `ws://127.0.0.1:${port}`, options.timeout ?? 45000, { workerEntry: options.workerEntry, env: { ...options.env, ...env } })
         nodes.push(node); return node
       },
       async close() {

@@ -1,4 +1,5 @@
 import { fromBase58, toBase58 } from '@vandeurenglenn/typed-array-utils'
+import { assertLegacyBeaconNetwork } from './legacy-beacon-policy.js'
 
 import {
   beaconMessage,
@@ -41,6 +42,7 @@ export class BeaconRound {
   readonly #equivocations = new Map<string, AcceptedBeaconShare[]>()
 
   constructor(network: string, configInput: BeaconEpochConfig, round: bigint, previousProof: Uint8Array) {
+    assertLegacyBeaconNetwork(network)
     if (round < 0n || previousProof.length !== 96) throw new Error('invalid beacon round input')
     this.#config = canonicalBeaconEpochConfig(configInput)
     this.epoch = this.#config.epoch

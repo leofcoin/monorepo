@@ -8,7 +8,7 @@ import {
   combineBeaconShares,
   beaconMessage,
   signBeaconRound
-} from '../../src/consensus/beacon.ts'
+} from '../../exports/beacon.js'
 import { BeaconRound } from '../../exports/beacon-round.js'
 
 const validators = ['validator-a', 'validator-b', 'validator-c', 'validator-d']

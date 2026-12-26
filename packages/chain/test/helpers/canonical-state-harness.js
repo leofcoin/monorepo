@@ -160,13 +160,15 @@ export const createApplicationHarness = (options = {}) => {
     async call() {}
     async updateState() { boundary.snapshot() }
     add(block) { return this.#addBlock(block) }
-    async #getLatestBlock() { return boundary.loadedBlock() }
+    async #getLatestBlock() { return boundary.discover() }
     async #resolveTransactions() {}
     async resolveBlock() {
       const block = boundary.loadedBlock()
       this.#blocks[block.index] = block
     }
     sync(block = boundary.loadedBlock()) { return this.syncChain(block) }
+    syncDiscovered() { return this.syncChain() }
+    get syncStatus() { return { syncing: this.#chainSyncing, state: this.#syncState } }
     ${applicationMethods}
     ${stateMethods}
   }`
@@ -174,6 +176,7 @@ export const createApplicationHarness = (options = {}) => {
     boundary: {
       machine, transaction, policy, proposal: options.proposal,
       loadedBlock: () => ({ ...block.decoded, hash: block.identity, loaded: false }),
+      async discover() { await options.discover?.(); return { ...block.decoded, hash: block.identity, loaded: false } },
       async validate() { if (options.invalid) throw new Error('invalid block') },
       snapshot() {
         if (options.snapshotFailure) throw new Error('snapshot write failed')

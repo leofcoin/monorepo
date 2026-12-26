@@ -85,6 +85,7 @@ const waitForNetwork = () => new Promise((resolve) => setTimeout(resolve, 50))
 
 async function setupDevice(wallet, deviceId, peerId) {
   globalThis.walletStore = {
+    has: async () => false,
     get: async () => new TextEncoder().encode(JSON.stringify(wallet.accounts))
   }
   const keys = await createDeviceKeys()

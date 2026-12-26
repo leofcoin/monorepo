@@ -3,7 +3,7 @@
   "version": "1.1.45",
   "description": "",
   "type": "module",
-  "browser": "./exports/browser/utils.js",
+  "browser": "./exports/utils.js",
   "private": false,
   "exports": {
     ".": {
@@ -11,7 +11,7 @@
       "types": "./exports/utils.d.ts"
     },
     "./browser": {
-      "import": "./exports/browser/utils.js",
+      "import": "./exports/utils.js",
       "types": "./exports/utils.d.ts"
     }
   },

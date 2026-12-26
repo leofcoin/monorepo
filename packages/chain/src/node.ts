@@ -9,7 +9,7 @@ import { guardPeerMessages, guardProviderDiscovery } from './connection-monitor.
 import { nodeRoutingId } from './routing-identity-node.js'
 import { chainDiscoveryOptions, chainPeernetOptions, assertDiscoveryNamespace } from './star-namespace.js'
 import { startRecoveryTransport } from './recovery-transport.js'
-import { reserveNode } from './pq-runtime.js'
+import { reserveNode, CURRENT_PEER_TRANSPORT_SECURITY } from './pq-runtime.js'
 
 declare global {
   var Peernet: typeof import('@leofcoin/peernet').default | undefined
@@ -50,6 +50,7 @@ export default class Node {
       ? await new globalThis.Peernet(peerOptions, password)
       : await new Peernet(peerOptions, password)
     Object.defineProperty(this.#node,'ledgerNetwork',{value:config.network,enumerable:true})
+    Object.defineProperty(this.#node, 'transportSecurity', { value: CURRENT_PEER_TRANSPORT_SECURITY, enumerable: true })
     if (config.genesis) Object.defineProperty(this.#node, 'pqGenesis', { value: config.genesis })
     assertDiscoveryNamespace(this.#node,config)
     installBinaryPeerProtocol(this.#node)

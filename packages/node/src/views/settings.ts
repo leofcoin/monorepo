@@ -7,6 +7,7 @@ import { viewPolish } from './view-polish.js'
 import { browserResources, measureBrowserMemory } from '../controllers/browser-resources.js'
 import { WalletPasskeys, passkeyError } from '../controllers/wallet-passkeys.js'
 import IdentityController from '../controllers/identity.js'
+import { getWalletStore } from '../controllers/wallet-profiles.js'
 
 @customElement('settings-view')
 export class SettingsView extends LitElement {
@@ -66,8 +67,8 @@ export class SettingsView extends LitElement {
     input.value = ''
     this.passkeyBusy = true; this.passkeyMessage = ''; this.passkeyFailure = ''
     this.#passkeyRequest = new AbortController()
-    const store = globalThis.walletStore
     try {
+      const store = getWalletStore()
       await new WalletPasskeys({ store, verifyPassword: async currentPassword => {
         const raw = await store.get('identity')
         const identity = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw))

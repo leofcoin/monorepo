@@ -76,6 +76,10 @@ export class AccountSelect extends LiteElement {
     if (index === this.wallet?.selectedAccountIndex) return
     this.dispatchEvent(new CustomEvent('account-change', { detail: { index }, bubbles: true, composed: true }))
   }
+  #manageWallets = () => {
+    this.#close(true)
+    this.dispatchEvent(new CustomEvent('wallet-manage', { bubbles: true, composed: true }))
+  }
 
   async #copy(event: Event, address: string) {
     event.stopPropagation()
@@ -404,6 +408,7 @@ export class AccountSelect extends LiteElement {
                     })}
                   </div>`
                 : html`<p class="locked-note">Unlock your wallet to see and switch accounts.</p>`}
+              <button class="network option" role="menuitem" @click=${this.#manageWallets}>Switch or import wallet</button>
             </div>
           `
         : ''}

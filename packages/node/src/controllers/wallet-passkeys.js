@@ -1,5 +1,6 @@
 // Local unlock only: PRF encrypts the existing wallet password, never a new account.
 // No PRF output, plaintext password or signing key is persisted or shared with tabs.
+import { getWalletStore } from './wallet-profiles.js'
 export const PASSKEY_STORE_KEY = 'passkey-unlock-v1'
 const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8', { fatal: true })
@@ -45,7 +46,7 @@ export class WalletPasskeys {
     return ''
   }
   #store() {
-    const store = this.store ?? globalThis.walletStore
+    const store = this.store ?? getWalletStore()
     if (!store) fail('Load your wallet before configuring passkeys.')
     return store
   }

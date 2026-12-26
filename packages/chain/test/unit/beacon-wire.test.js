@@ -4,7 +4,7 @@ import test from 'node:test'
 import MultiWallet from '@leofcoin/multi-wallet'
 import { bls12_381 as bls } from '@noble/curves/bls12-381.js'
 import { toBase58 } from '@vandeurenglenn/typed-array-utils'
-import { signBeaconRound } from '../../src/consensus/beacon.ts'
+import { signBeaconRound } from '../../exports/beacon.js'
 
 import {
   signBeaconActivationMessage,
@@ -16,7 +16,7 @@ import {
   verifyBeaconActivationMessage,
   verifyBeaconCommitmentMessage,
   verifyBeaconShareMessage
-} from '../../src/consensus/beacon-wire.ts'
+} from '../../exports/beacon-wire.js'
 
 const identity = async () => {
   const wallet = new MultiWallet('leofcoin')

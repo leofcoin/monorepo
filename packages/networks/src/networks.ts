@@ -15,8 +15,8 @@ export default {
       // todo a versionhash would be nice to have as a double check?
       versionHash: '0',
       // a short description identifying the version
-      description: 'Main net current version',
-      stars: ['wss://star.leofcoin.org'] // todo webrtc and bittorent stars
+      description: 'Mainnet not launched; verified post-quantum transport required before launch',
+      stars: []
     },
 
     peach: {

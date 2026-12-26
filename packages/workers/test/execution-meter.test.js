@@ -9,7 +9,7 @@ import {
   ExecutionMeter,
   instrumentContractSource
 } from '../exports/execution-meter.js'
-import { DeterministicCrypto } from '../exports/deterministic-crypto.js'
+import { createCryptoBridge, DeterministicCrypto } from '../exports/deterministic-crypto.js'
 
 const load = (source, limit = 100) => {
   const meter = new ExecutionMeter(limit)
@@ -51,6 +51,14 @@ test('allows only the deterministic Web Crypto subset', () => {
   assert.doesNotThrow(() => instrumentContractSource('return class { bytes() { return crypto.getRandomValues(new Uint8Array(8)) } }'))
   assert.throws(() => instrumentContractSource('return class { subtle() { return crypto.subtle } }'), ContractDeterminismError)
   assert.throws(() => instrumentContractSource('return class { alias() { const value = crypto; return value } }'), ContractDeterminismError)
+})
+
+test('contract randomness fails closed until an independently finalized beacon is available', () => {
+  const bridge = createCryptoBridge(() => undefined)
+  const unchanged = new Uint8Array(32).fill(17)
+  assert.throws(() => bridge.getRandomValues(unchanged), /requires finalized beacon randomness/)
+  assert.throws(() => bridge.randomUUID(), /requires finalized beacon randomness/)
+  assert.deepEqual(unchanged, new Uint8Array(32).fill(17))
 })
 
 test('produces reproducible random bytes and distinct sequential values', () => {

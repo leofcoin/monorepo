@@ -1,6 +1,7 @@
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { hkdf } from '@noble/hashes/hkdf.js'
 import { sha256 } from '@noble/hashes/sha2.js'
+import { assertLegacyBeaconNetwork, assertLegacyBeaconParticipant } from './legacy-beacon-policy.js'
 
 const encoder = new TextEncoder()
 const SCALAR_BYTES = 32
@@ -12,7 +13,10 @@ export type BeaconShareEnvelope = {
 }
 
 const context = (network: string, epoch: bigint, sender: string, recipient: string) => {
-  if (!network || epoch < 0n || !sender || !recipient || sender === recipient) {
+  assertLegacyBeaconNetwork(network)
+  assertLegacyBeaconParticipant(sender)
+  assertLegacyBeaconParticipant(recipient)
+  if (epoch < 0n || !sender || !recipient || sender === recipient) {
     throw new TypeError('invalid beacon share envelope context')
   }
   return encoder.encode(`leofcoin-beacon-share-v1:${network}:${epoch}:${sender}:${recipient}`)
@@ -83,6 +87,7 @@ export const decryptBeaconShare = async (
   sender: string,
   recipient: string
 ): Promise<bigint> => {
+  assertLegacyBeaconNetwork(network)
   if (envelope.ephemeralPublicKey.length !== 33 || envelope.nonce.length !== 12 || envelope.ciphertext.length !== 48) {
     throw new Error('invalid beacon share envelope')
   }

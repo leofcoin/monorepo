@@ -1,5 +1,6 @@
 import { bls12_381 as bls } from '@noble/curves/bls12-381.js'
 import { sha256 } from '@noble/hashes/sha2.js'
+import { assertLegacyBeaconNetwork } from './legacy-beacon-policy.js'
 
 const encoder = new TextEncoder()
 const Fr = bls.fields.Fr
@@ -129,7 +130,8 @@ export const deriveBeaconGroupPublicKey = (dealerCommitments: Uint8Array[][]): U
 }
 
 export const beaconMessage = (network: string, epoch: bigint, round: bigint, previousProof: Uint8Array) => {
-  if (!network || epoch < 0n || round < 0n) throw new TypeError('invalid beacon round')
+  assertLegacyBeaconNetwork(network)
+  if (epoch < 0n || round < 0n) throw new TypeError('invalid beacon round')
   const prefix = encoder.encode(`leofcoin-beacon-v1:${network}:${epoch}:${round}:`)
   const message = new Uint8Array(prefix.length + previousProof.length)
   message.set(prefix)

@@ -28,7 +28,7 @@ const createLocks = () => {
 test('signs with the selected derived account and restores the encrypted backup', async () => {
   const password = 'local-test-only-password'
   const wallet = await generateAccount(password, 'leofcoin:peach')
-  globalThis.walletStore = { get: async () => new TextEncoder().encode(JSON.stringify(wallet.accounts)) }
+  globalThis.walletStore = createStore({ accounts: JSON.stringify(wallet.accounts) })
   const controller = new IdentityController('leofcoin:peach', wallet)
   await controller.unlock(password)
   const from = wallet.accounts[0][1]
@@ -48,7 +48,7 @@ test('signs with the selected derived account and restores the encrypted backup'
 test('restores the same encrypted wallet address for Mainnet and Peach', async () => {
   const password = 'local-network-switch-test-only'
   const wallet = await generateAccount(password, 'leofcoin:peach')
-  globalThis.walletStore = { get: async () => new TextEncoder().encode(JSON.stringify(wallet.accounts)) }
+  globalThis.walletStore = createStore({ accounts: JSON.stringify(wallet.accounts) })
   const peach = new IdentityController('leofcoin:peach', wallet)
   await peach.unlock(password)
   const backup = await peach.export(password)

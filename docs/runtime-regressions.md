@@ -7,6 +7,16 @@ and `chain.state.chain`, never console formatting. Failed process operations
 settle before temporary stores are removed, so a sibling cannot keep writing
 into a directory being deleted. Regression tests cover that failure ordering.
 
+## Compatible peer discovery and catch-up
+
+Tip requests decode each peer's binary response envelope independently. A malformed
+or stalled peer must not discard a valid reply received within the existing request
+deadline. The fetched block must match both the advertised hash and height.
+Known-block lists are optional, accept the current object shape and the legacy
+array, and add at most 1,000 distinct missing hints. Invalid or late hints do not
+replace canonical ancestry validation. A failed discovery clears the sync flag
+after bounded retries so a later healthy peer can recover.
+
 ## Four-validator consensus
 
 After building core packages, run:
@@ -40,6 +50,16 @@ The JSON report is saved to `node_modules/.cache/consensus-runtime-result.json`.
 This is a bounded regression scenario, not proof of Byzantine safety or sustained
 mainnet capacity. It does not cover arbitrary packet schedules, long-running
 membership churn or disk failure at every instruction boundary.
+
+## Account RPC selection
+
+HTTP, WebSocket and direct clients use the identity provider's account selection
+method rather than assigning its read-only getter or writing wallet metadata
+without switching the signer. Selection is serialized for each provider, refuses
+unknown accounts, and attempts a validated restoration after persistence failure.
+If restoration cannot be confirmed, the caller receives an explicit error. The
+read-only endpoint mode refuses account mutations with a real RPC error status.
+The local binary RPC fixture never opens a real wallet or submits a transaction.
 
 ## Payment preview and confirmation
 

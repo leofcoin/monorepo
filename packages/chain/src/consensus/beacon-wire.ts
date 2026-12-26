@@ -1,6 +1,8 @@
 import { createTransactionHash, signTransaction } from '@leofcoin/lib'
 import { verifyIdentityDigest } from '@leofcoin/lib/identity-signature'
 import { fromBase58 } from '@vandeurenglenn/typed-array-utils'
+import { isPqIdentityProvider } from '@leofcoin/lib/pq'
+import { assertLegacyBeaconParticipant, legacyBeaconAllowed } from './legacy-beacon-policy.js'
 
 export type BeaconCommitmentData = {
   commitments: unknown
@@ -93,6 +95,11 @@ export const validateBeaconActivationData = (message: BeaconActivationData): boo
   }
 }
 
+const assertLegacySigner = (from: unknown, identity: unknown) => {
+  assertLegacyBeaconParticipant(from)
+  if (isPqIdentityProvider(identity)) throw new Error('Legacy BLS beacon is restricted to a classical test network and identities')
+}
+
 const commitmentSignableData = (validatorsAddress: string, message: BeaconCommitmentData) => ({
   from: String(message.from),
   to: validatorsAddress,
@@ -127,6 +134,7 @@ export const signBeaconCommitmentMessage = async (
   message: BeaconCommitmentData,
   identity: { sign: (input: Uint8Array) => Promise<Uint8Array> }
 ): Promise<string> => {
+  assertLegacySigner(message.from, identity)
   if (!validateBeaconCommitmentData(message)) throw new Error('invalid beacon commitment')
   return (await signTransaction(commitmentSignableData(validatorsAddress, message), identity)).signature
 }
@@ -136,6 +144,7 @@ export const signBeaconShareMessage = async (
   message: BeaconShareData,
   identity: { sign: (input: Uint8Array) => Promise<Uint8Array> }
 ): Promise<string> => {
+  assertLegacySigner(message.from, identity)
   if (!validateBeaconShareData(message)) throw new Error('invalid beacon signature share')
   return (await signTransaction(shareSignableData(validatorsAddress, message), identity)).signature
 }
@@ -145,6 +154,7 @@ export const signBeaconActivationMessage = async (
   message: BeaconActivationData,
   identity: { sign: (input: Uint8Array) => Promise<Uint8Array> }
 ): Promise<string> => {
+  assertLegacySigner(message.from, identity)
   if (!validateBeaconActivationData(message)) throw new Error('invalid beacon activation')
   return (await signTransaction(activationSignableData(validatorsAddress, message), identity)).signature
 }
@@ -169,7 +179,7 @@ export const verifyBeaconCommitmentMessage = async (
   network: string,
   chainId?: string
 ): Promise<boolean> =>
-  validateBeaconCommitmentData(message) &&
+  legacyBeaconAllowed(network) && validateBeaconCommitmentData(message) &&
   verifyIdentitySignature(message, commitmentSignableData(validatorsAddress, message), network, chainId)
 
 export const verifyBeaconShareMessage = async (
@@ -178,7 +188,7 @@ export const verifyBeaconShareMessage = async (
   network: string,
   chainId?: string
 ): Promise<boolean> =>
-  validateBeaconShareData(message) &&
+  legacyBeaconAllowed(network) && validateBeaconShareData(message) &&
   verifyIdentitySignature(message, shareSignableData(validatorsAddress, message), network, chainId)
 
 export const verifyBeaconActivationMessage = async (
@@ -187,5 +197,5 @@ export const verifyBeaconActivationMessage = async (
   network: string,
   chainId?: string
 ): Promise<boolean> =>
-  validateBeaconActivationData(message) &&
+  legacyBeaconAllowed(network) && validateBeaconActivationData(message) &&
   verifyIdentitySignature(message, activationSignableData(validatorsAddress, message), network, chainId)

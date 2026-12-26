@@ -3,6 +3,7 @@ import { fromBase58, toBase58 } from '@vandeurenglenn/typed-array-utils'
 
 import { deriveBeaconGroupPublicKey } from './beacon.js'
 import { quorumThreshold } from './quorum.js'
+import { isPqBeaconParticipant } from './legacy-beacon-policy.js'
 
 const encoder = new TextEncoder()
 
@@ -52,7 +53,7 @@ const uint64 = (value: bigint) => {
 
 export const beaconParticipants = (validators: string[]): Map<string, bigint> => {
   const sorted = [...validators].sort()
-  if (sorted.length < 2 || new Set(sorted).size !== sorted.length || sorted.some((validator) => !validator)) {
+  if (sorted.length < 2 || new Set(sorted).size !== sorted.length || sorted.some((validator) => !validator || isPqBeaconParticipant(validator))) {
     throw new Error('beacon requires at least two unique validators')
   }
   return new Map(sorted.map((validator, index) => [validator, BigInt(index + 1)]))

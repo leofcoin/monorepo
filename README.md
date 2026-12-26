@@ -15,6 +15,8 @@ npm run build:workspaces -- --dry-run --jobs 2
 Dependency, lockfile and shared build-config changes invalidate the affected
 cache. Use `--jobs` to bound parallel builds. `npm run build` / `build:core`
 remain available for the existing core-only build used during releases.
+`npm test` rebuilds all of those core dependencies, checks chain declarations,
+and runs the core and local binary RPC tests; no previous build is required.
 Building packages does not start a node or change genesis, identities or chain data.
 
 `@leofcoin/storage` is maintained locally in [packages/storage](./packages/storage).

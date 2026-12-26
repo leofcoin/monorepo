@@ -15,6 +15,7 @@ import './elements/leofcoin-mark.js'
 import { chainNameForIdentity } from './chain-names.js'
 import { getSelectedNetwork, setSelectedNetwork, SUPPORTED_NETWORKS } from './network-selection.js'
 import { nodeActivity } from './controllers/node-activity.js'
+import { getWalletStore } from './controllers/wallet-profiles.js'
 import { blockHeight, nodeStatus } from './controllers/node-status.js'
 import type { NodeStatus } from './views/stats.js'
 import '@vandeurenglenn/lite-elements/icon-set.js'
@@ -302,7 +303,7 @@ class AppShell extends LiteElement {
           message: error instanceof Error ? error.message : String(error),
           type: 'error'
         })
-      })
+      }).finally(() => { this.#loginRequested = false })
     } else {
       const login = this.#screenHistory.get('login-screen') as LoginScreenElement
       login.shown = true
@@ -335,8 +336,9 @@ class AppShell extends LiteElement {
     const previous = this.wallet
     this.wallet = { ...previous, selectedAccountIndex: index, selectedAccount: account[1] }
     try {
-      await globalThis.walletStore.put('selectedAccount', account[1])
-      await globalThis.walletStore.put('selectedAccountIndex', String(index))
+      const store = getWalletStore()
+      await store.put('selectedAccount', account[1])
+      await store.put('selectedAccountIndex', String(index))
       globalThis.pubsub?.publish('identity-change', {
         accounts: this.wallet.accounts,
         selectedAccount: this.wallet.selectedAccount,
@@ -637,7 +639,7 @@ class AppShell extends LiteElement {
     const pending = login.requestLogin(hasWallet)
     // Navigation may have changed while the wallet store was opening.
     const route = Router.debang(location.hash).split('/')[0]
-    login.shown = this.loginOpen && walletRoutes.includes(route)
+    login.shown = this.loginOpen && (Boolean(this.wallet) || walletRoutes.includes(route))
     await pending
   }
 
@@ -1265,6 +1267,7 @@ class AppShell extends LiteElement {
               <account-select
                 .networkKey=${this.selectedNetworkKey}
                 @network-change=${this.#changeNetwork}
+                @wallet-manage=${this.#openWallet}
                 @account-change=${this.#changeAccount}></account-select>
             </div>
           </header>

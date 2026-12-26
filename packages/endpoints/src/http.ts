@@ -2,7 +2,7 @@ import { binaryHttp } from './binary-http.js'
 import koa from 'koa'
 import cors from '@koa/cors'
 import Router from '@koa/router'
-import { formatUnits } from '@leofcoin/utils'
+import { formatUnits, selectOwnedAccount } from '@leofcoin/utils'
 import { readFile } from 'fs/promises'
 import Showdown from 'showdown'
 import shared from './shared.js'
@@ -48,10 +48,11 @@ export default (chain, port, networkVersion, remote: boolean = false) => {
   })
 
   router.all('/balanceOf', async (ctx) => {
-    // @ts-ignore
-    const balance = (await chain.balances)[ctx.state.rpcParams.address]
-    if (balance) ctx.body = ctx.state.rpcParams.format ? formatUnits(balance).toString() : balance.toString()
-    else ctx.body = '0n'
+    const balances = await chain.balances
+    const address = ctx.state.rpcParams.address
+    if (typeof address !== 'string' || !address) { ctx.status = 400; ctx.body = { error: 'Account address required' }; return }
+    const balance = Object.hasOwn(balances, address) ? balances[address] : 0n
+    ctx.body = ctx.state.rpcParams.format ? formatUnits(balance) : balance.toString()
   })
 
   router.all('/selectedAccount', (ctx) => {
@@ -61,11 +62,12 @@ export default (chain, port, networkVersion, remote: boolean = false) => {
 
   router.all('/selectAccount', async (ctx) => {
     if (remote) {
-      globalThis.peernet.selectedAccount = ctx.state.rpcParams.address
       try {
-        await globalThis.walletStore.put('selected-account', ctx.state.rpcParams.address)
+        await selectOwnedAccount(globalThis.peernet, ctx.state.rpcParams.address)
+        ctx.body = 200
       } catch (error) {
-        ctx.body = error.message
+        ctx.status = 422
+        ctx.body = { error: error instanceof Error ? error.message : 'Account selection failed' }
       }
     } else {
       ctx.status = 405
@@ -224,7 +226,10 @@ export default (chain, port, networkVersion, remote: boolean = false) => {
     try {
       const address = await chain.createContractAddress(ctx.state.rpcParams.owner, ctx.state.rpcParams.code, ctx.state.rpcParams.params)
       ctx.body = address
-    } catch (error) {}
+    } catch (error) {
+      ctx.status = 422
+      ctx.body = { error: error instanceof Error ? error.message : 'Contract address failed' }
+    }
   })
 
   router.all('/blockHashMap', async (ctx) => (ctx.body = chain.blockHashMap))

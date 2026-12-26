@@ -25,21 +25,29 @@ test('browser-bundled provider/builders share the launcher contract and reject r
   t.after(() => identity.destroy())
   const genesis = await createPqGenesis({ creator: identity.selectedAccount, target: '100', initial: '100',
     allocations: [{ address: identity.selectedAccount, amount: '100' }] })
-  let reached = false
+  let reached
   globalThis.Peernet = class {
     static discoveryProtocolVersion = 3
     constructor(options) {
-      reached = true
+      reached = this
       assert.equal(options.identity, identity)
       assert.equal(Object.hasOwn(options, 'genesis'), false)
       assert.deepEqual(options.stars, [])
       assert.equal(options.chainId, genesis.chainId)
-      throw new Error('provider seam reached; no browser transport opened')
+      this.namespace = { network: options.network, protocolVersion: options.protocolVersion, chainId: options.chainId }
     }
+    get protos() { throw new Error('provider seam reached; no browser transport opened') }
   }
   const config = { network: PQ_NETWORK, identity, genesis, autoStart: false }
+  for (const transport of [
+    {kind:'webtransport'}, {kinds:['webrtc','webtransport']}, {preferredKind:'webtransport'},
+    {fallback:{order:['webtransport']}}, {webtransport:{urlTemplate:'https://must-not-connect.invalid'}}
+  ]) await assert.rejects(new BrowserNode({...config, transport}), /does not permit WebTransport relays/)
   await assert.rejects(new BrowserNode(config), /provider seam reached/)
-  assert.equal(reached, true)
+  assert.ok(reached)
+  assert.deepEqual(reached.transportSecurity, { postQuantum: false, profile: 'classical-transport' })
+  assert.throws(() => { reached.transportSecurity.postQuantum = true }, TypeError)
+  assert.throws(() => { reached.transportSecurity = { postQuantum: true } }, TypeError)
   const digest = randomBytes(32)
   assert.equal(verifyPqDigest(identity.selectedAccount, await identity.sign(digest), digest, genesis.chainId), true)
   await assert.rejects(new BrowserNode(config), /realm already reserved/)

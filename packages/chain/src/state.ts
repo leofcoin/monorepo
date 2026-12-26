@@ -18,6 +18,7 @@ import type { BlockHash, BlockInMemory, ChainConfig, ChainPeer, ChainTip, PeerPr
 import { ResolveError } from '@leofcoin/errors'
 import { resolveLastBlockMessage } from './helpers/last-block.js'
 import { decodeResponsePayload } from './helpers/response.js'
+import { appendKnownBlockHints, decodeKnownBlockHints } from './helpers/known-blocks.js'
 import { CanonicalStateQueue, type CanonicalTransition } from './consensus/canonical-state-queue.js'
 import { validateChainLink } from './consensus/chain-link.js'
 import { loadTransactionReference } from './consensus/transaction-reference.js'
@@ -522,19 +523,21 @@ export default abstract class State extends Contract {
       console.error(error)
     }
 
-    if (!lastBlock) lastBlock = await this.#getLatestBlock()
-
-    if (globalThis.peernet.peers.length === 0) {
-      this.#chainSyncing = false
-      this.#syncState = 'connectionless'
-      return this.#syncState
-    }
-
     try {
-      await this.withCanonicalState((transition) => this.#syncChain(lastBlock, transition))
+      // Discovery failure must use the same bounded retry and flag cleanup as
+      // block loading; otherwise #chainSyncing stays true forever.
+      if (!lastBlock) lastBlock = await this.#getLatestBlock()
+      if (globalThis.peernet.peers.length === 0) {
+        this.#chainSyncing = false
+        this.#syncState = 'connectionless'
+        return this.#syncState
+      }
+      const target = lastBlock
+      await this.withCanonicalState((transition) => this.#syncChain(target, transition))
     } catch (error) {
       this.#syncErrorCount += 1
       this.#chainSyncing = false
+      this.#syncState = 'errored'
       if (this.#syncErrorCount < 3) return this.syncChain(lastBlock)
       this.#syncErrorCount = 0
       this.#chainSyncing = false
@@ -656,91 +659,62 @@ export default abstract class State extends Contract {
   }
 
   async #getLatestBlock() {
-    let promises = []
-    const connectedPeers = Object.values(globalThis.peernet.connections || {}).filter((peer) => peer.connected)
-    let compatiblePeerCount = 0
-
-    let data = await new (globalThis.peernet.protos as PeerProtocols)['peernet-request']({
-      request: 'lastBlock'
-    })
-    let node = await globalThis.peernet.prepareMessage(data)
-
-    for (const id in globalThis.peernet.connections) {
-      // @ts-ignore
-      const peer: ChainPeer = globalThis.peernet.connections[id]
-      if (peer.connected && this.isVersionCompatible(peer.version)) {
-        compatiblePeerCount += 1
-        const task = async () => {
-          try {
-            const result = await peer.request(node.encoded)
-            const resultType = result instanceof Uint8Array ? `bytes:${result.length}` : typeof result
-            debug(`lastBlock result type: ${resultType}`)
-            return { result, peer }
-          } catch (error) {
-            const peerId = (peer as any)?.peerId || (peer as any)?.id || (peer as any)?.address || 'unknown'
-            debug(`lastBlock request failed: ${peerId}: ${String((error as Error)?.message ?? error)}`)
-            throw error
-          }
-        }
-        promises.push(task())
-      }
-    }
-
-    if (connectedPeers.length > 0 && compatiblePeerCount === 0) {
+    const connectedPeers = (Object.values(globalThis.peernet.connections || {}) as ChainPeer[]).filter(peer => peer?.connected)
+    const compatible = connectedPeers.filter(peer => this.isVersionCompatible(peer.version))
+    if (connectedPeers.length > 0 && compatible.length === 0) {
       throw new ResolveError(
         `latestBlock: no compatible peers found for local version ${this.version} among ${connectedPeers.length} connected peers`
       )
     }
-
-    // @ts-ignore
-    console.log({ promises })
-    promises = (await this.promiseRequests(promises)) as any[]
-
-    if (compatiblePeerCount > 0 && promises.length === 0) {
-      throw new ResolveError('latestBlock: no responses from compatible peers')
-    }
-
-    console.log({ promises })
-    promises = await Promise.all(
-      promises.map(async (item) => ({
-        value: (await resolveLastBlockMessage(item.value)).decoded,
-        peer: item.peer
-      }))
-    )
-
-    let latest: ChainTip = { index: 0, hash: '0x0', previousHash: '0x0' }
-
-    promises = promises.sort((a, b) => Number(b.value.index) - Number(a.value.index))
-
-    if (promises.length > 0) latest = promises[0].value
+    const Request = (globalThis.peernet.protos as PeerProtocols)['peernet-request']
+    const node = await globalThis.peernet.prepareMessage(new Request({ request: 'lastBlock' }))
+    const requests = compatible.map(async peer => {
+      try {
+        // Both direct binary tips and the handler's canonical response envelope
+        // travel through this boundary. Decode one peer independently.
+        const raw = await peer.request(node.encoded)
+        const result = (await resolveLastBlockMessage(await decodeResponsePayload(raw))).decoded
+        if (!result.hash || (result.hash !== '0x0' && (result.index < 0n || result.index > BigInt(Number.MAX_SAFE_INTEGER))))
+          throw new Error('Invalid lastBlock hash or height')
+        return { result, peer }
+      } catch (error) {
+        const peerId = (peer as any)?.peerId || (peer as any)?.id || (peer as any)?.address || 'unknown'
+        debug(`lastBlock request failed: ${peerId}: ${String((error as Error)?.message ?? error)}`)
+        throw error
+      }
+    })
+    const responses = await this.promiseRequests(requests)
+    if (compatible.length > 0 && responses.length === 0)
+      throw new ResolveError('latestBlock: no valid responses from compatible peers')
+    responses.sort((a, b) => a.value.index > b.value.index ? -1 : a.value.index < b.value.index ? 1 : 0)
+    const selected = responses[0]
+    let latest: ChainTip = selected?.value ?? { index: 0, hash: '0x0', previousHash: '0x0' }
     debug(`Latest block from peers: ${latest.hash} @${latest.index}`)
     if (latest.hash && latest.hash !== '0x0') {
-      let message = await globalThis.peernet.get(latest.hash, 'block')
-      message = await new BlockMessage(message)
+      const bytes = await globalThis.peernet.get(latest.hash, 'block')
+      if (bytes === undefined || bytes === null) throw new ResolveError(`Block unavailable for advertised tip ${latest.hash}`)
+      const message = new BlockMessage(bytes)
       const hash = await message.hash()
       if (hash !== latest.hash) throw new Error('invalid block @getLatestBlock')
-
+      if (BigInt(message.decoded.index) !== BigInt(latest.index))
+        throw new Error('Advertised lastBlock height does not match the fetched block index')
       latest = { ...message.decoded, hash }
-
-      const peer = promises[0].peer
-
+      const peer = selected.peer
       if (peer.connected && this.isVersionCompatible(peer.version)) {
-        let data = await new (globalThis.peernet.protos as PeerProtocols)['peernet-request']({
-          request: 'knownBlocks'
-        })
-        let node = await globalThis.peernet.prepareMessage(data)
+        // The list is only a prefetch hint. Canonical ancestry resolution does
+        // not require it; malformed, failed or slow hints may not discard an
+        // independently verified tip.
         try {
-          const message = await decodeResponsePayload(await peer.request(node.encoded))
-          const blocks = (message as any)?.blocks
-          if (!Array.isArray(blocks)) throw new Error('knownBlocks response does not contain a blocks array')
-          const MAX_WANTLIST_SIZE = 1000
-          const incoming = blocks.filter((block) => !this.knownBlocks.includes(block))
-          const remaining = MAX_WANTLIST_SIZE - this.wantList.length
-          if (remaining > 0) this.wantList.push(...incoming.slice(0, remaining))
+          const request = await globalThis.peernet.prepareMessage(new Request({ request: 'knownBlocks' }))
+          const [response] = await this.promiseRequests([(async () => {
+            const result = decodeKnownBlockHints(await decodeResponsePayload(await peer.request(request.encoded)))
+            if (!result) throw new Error('Invalid knownBlocks response')
+            return { result, peer }
+          })()])
+          if (response) appendKnownBlockHints(this.wantList, this.knownBlocks, response.value.blocks)
+          else debug('knownBlocks unavailable; continuing without prefilled hints')
         } catch (error) {
-          const peerId = (peer as any)?.peerId || (peer as any)?.id || (peer as any)?.address || 'unknown'
-          debug(`knownBlocks request failed: ${peerId}: ${String((error as Error)?.message ?? error)}`)
-          throw error
+          debug(`knownBlocks request failed (non-fatal): ${String((error as Error)?.message ?? error)}`)
         }
       }
     }
@@ -776,22 +750,24 @@ export default abstract class State extends Contract {
 
   async promiseRequests<T, P>(promises: Promise<{ result: T; peer: P }>[]): Promise<Array<{ value: T; peer: P }>> {
     let timeout: ReturnType<typeof setTimeout> | undefined
-    const settled = await Promise.race([
-      Promise.allSettled(promises),
-      new Promise<null>((resolve) => {
-        timeout = setTimeout(() => resolve(null), this.requestTimeout)
-      })
-    ])
-    clearTimeout(timeout)
-
-    if (settled === null) {
-      debug('sync timed out')
-      return []
+    let closed = false
+    const values = new Map<number, { value: T; peer: P }>()
+    const pending = promises.map((promise, index) => promise.then(({ result, peer }) => {
+      if (!closed) values.set(index, { value: result, peer })
+    }, () => {}))
+    try {
+      await Promise.race([
+        Promise.all(pending),
+        new Promise<void>(resolve => {
+          timeout = setTimeout(() => { debug('peer response deadline reached'); resolve() }, this.requestTimeout)
+        })
+      ])
+    } finally {
+      closed = true
+      clearTimeout(timeout)
     }
-
-    return settled
-      .filter((result): result is PromiseFulfilledResult<{ result: T; peer: P }> => result.status === 'fulfilled')
-      .map(({ value }) => ({ value: value.result, peer: value.peer }))
+    // Return the successes already available at the deadline in input order.
+    return [...values.entries()].sort((a, b) => a[0] - b[0]).map(([, value]) => value)
   }
 
   get canSync() {
@@ -851,8 +827,7 @@ export default abstract class State extends Contract {
   }
 
   async triggerSync() {
-    const latest = await this.#getLatestBlock()
-    return this.syncChain(latest)
+    return this.syncChain()
   }
 
   async triggerLoad() {

@@ -8,7 +8,7 @@ test('chain discovery binds the immutable bundled genesis before transport start
   const result=await chainDiscoveryOptions({network:'leofcoin:peach'})
   assert.equal(typeof result.protocolVersion,'string')
   assert.equal(result.chainId,(await createChainIdentity(result.network,addresses)).chainId)
-  assert.match(chainPeernetOptions(await chainDiscoveryOptions({network:'leofcoin:mainnet'})).network,/:mainnet$/)
+  await assert.rejects(chainDiscoveryOptions({network:'leofcoin:mainnet'}), /mainnet is not launched/)
   const legacy=await chainDiscoveryOptions({network:'leofcoin:peach',networkVersion:'peach',version:result.protocolVersion})
   assert.deepEqual(legacy,result)
   const routing=chainPeernetOptions(result)
@@ -31,4 +31,19 @@ test('chain discovery binds the immutable bundled genesis before transport start
   await assert.rejects(chainDiscoveryOptions({protocolVersion:'wrong'}),/version mismatch/)
   await assert.rejects(chainDiscoveryOptions({network:'leofcoin:peach',networkVersion:'mainnet'}),/conflicts/)
   await assert.rejects(chainDiscoveryOptions({network:undefined}),/requires a network/)
+})
+
+// Startup policy is local, immutable code policy rather than an option that a
+// caller or peer announcement could use to assert a nonexistent PQ channel.
+test('prelaunch transport rejects every mainnet alias and a forged transport capability', async () => {
+  const invalid = ['leofcoin:mainnet', 'leofcoin:MAINNET', 'leofcoin', 'mainnet',
+    'other:mainnet', 'other:mainnet:peach']
+  const config = await chainDiscoveryOptions({network:'leofcoin:peach', stars: []})
+  for (const network of invalid) {
+    await assert.rejects(chainDiscoveryOptions({...config, network, autoStart:false,
+      transport:{ postQuantum:true, security:'pq', kind:'webtransport' }}), /mainnet is not launched/)
+    assert.throws(() => chainPeernetOptions({...config, network}), /mainnet is not launched/)
+  }
+  await assert.rejects(chainDiscoveryOptions({network:'leofcoin:peach', networkVersion:'mainnet'}), /conflicts/)
+  assert.equal((await chainDiscoveryOptions({network:'leofcoin:e2e', stars:['ws://127.0.0.1:1234']})).network, 'leofcoin:e2e')
 })

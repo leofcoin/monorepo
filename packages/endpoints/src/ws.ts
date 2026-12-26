@@ -1,5 +1,5 @@
 import Server from './binary-socket.js'
-import { formatUnits } from '@leofcoin/utils'
+import { formatUnits, selectOwnedAccount } from '@leofcoin/utils'
 import shared from './shared.js'
 import { guardRpcHandler } from './rpc-handler.js'
 
@@ -13,28 +13,24 @@ export default (chain, port, networkVersion, remote = false) => {
       },
       balances: async ({ send }) => send(await chain.balances),
       balanceOf: async ({ address, format = false }, { send }) => {
-        const balance = (await chain.balances)[address]
-        if (balance) send(format ? formatUnits(balance).toString() : balance.toString())
-        else send('0n')
+        if (typeof address !== 'string' || !address) return send({ error: 'Account address required' }, 400)
+        const balances = await chain.balances
+        const balance = Object.hasOwn(balances, address) ? balances[address] : 0n
+        send(format ? formatUnits(balance) : balance.toString())
       },
       getNonce: async ({ address }, { send }) => send(await chain.getNonce(address)),
       selectedAccount: ({ send }) => {
         if (remote) send(globalThis.peernet.selectedAccount)
-        else send(405)
+        else send({ error: 'Operation not available on observer endpoints' }, 405)
       },
       selectAccount: async ({ address }, { send }) => {
-        if (remote)
-          try {
-            await globalThis.walletStore.put('selected-account', address)
-            send(200)
-          } catch (error) {
-            send(404)
-          }
-        else send(405)
+        if (!remote) return send({ error: 'Operation not available on observer endpoints' }, 405)
+        await selectOwnedAccount(globalThis.peernet, address)
+        send(200)
       },
       accounts: async ({ send }) => {
         if (remote) send(JSON.parse(new TextDecoder().decode(await globalThis.walletStore.get('accounts'))))
-        else send(405)
+        else send({ error: 'Operation not available on observer endpoints' }, 405)
       },
       hasTransactionToHandle: async ({ send }) => send(await chain.hasTransactionToHandle()),
       getBlock: async ({ index }, { send }) => send(await chain.getBlock(index)),
@@ -83,7 +79,7 @@ export default (chain, port, networkVersion, remote = false) => {
       transactionPoolSize: async ({ send }) => send(await globalThis.transactionPoolStore.size()),
       participate: async ({ address }, { send }) => {
         if (remote) send(await chain.participate(address))
-        else send(405)
+        else send({ error: 'Operation not available on observer endpoints' }, 405)
       },
       deployContract: async ({ transaction, contract }, { send }) => {
         try {
