@@ -1,10 +1,7 @@
 import { binaryHttp } from './binary-http.js'
-import koa from 'koa'
-import cors from '@koa/cors'
-import Router from '@koa/router'
+import {createRpcServer,RpcRouter} from './http-rpc-adapter.js'
 import { formatUnits, selectOwnedAccount } from '@leofcoin/utils'
 import { readFile } from 'fs/promises'
-import Showdown from 'showdown'
 import shared from './shared.js'
 import { dirname, join } from 'path'
 import { fileURLToPath } from 'url'
@@ -14,7 +11,6 @@ import { explorerMiddleware } from './explorer.js'
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = dirname(__filename)
 
-const converter = new Showdown.Converter()
 const apiFile = await readFile(join(__dirname, './api.md'))
 
 /**
@@ -22,11 +18,11 @@ const apiFile = await readFile(join(__dirname, './api.md'))
  * ensure remote is set to false when serving on a server
  */
 export default (chain, port, networkVersion, remote: boolean = false) => {
-  const api = new koa()
-  const router = new Router()
+  const router = new RpcRouter()
   // api routes
   router.get('/', (ctx) => {
-    ctx.body = converter.makeHtml(apiFile.toString())
+    ctx.type = 'text/plain; charset=utf-8'
+    ctx.body = apiFile.toString('utf8')
   })
 
   router.all('/network', (ctx) => {
@@ -239,10 +235,5 @@ export default (chain, port, networkVersion, remote: boolean = false) => {
   })
 
   // todo finish ...
-  api.use(cors({ origin: '*' }))
-  api.use(binaryHttp)
-  api.use(explorerMiddleware(chain))
-  api.use(managerMiddleware(chain))
-  api.use(router.routes())
-  return api.listen(port)
+  return createRpcServer(port,[binaryHttp,explorerMiddleware(chain),managerMiddleware(chain),router.routes()])
 }

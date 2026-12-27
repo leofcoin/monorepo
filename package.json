@@ -93,7 +93,7 @@
   },
   "overrides": {
     "monaco-editor": {
-      "dompurify": "3.4.17"
+      "dompurify": "3.5.2"
     },
     "@rollup/plugin-terser": {
       "serialize-javascript": "^7.1.4"
