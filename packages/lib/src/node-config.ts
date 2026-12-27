@@ -1,3 +1,4 @@
+import { assertResearchH2Inactive } from '@leofcoin/networks'
 import {
   ContractMessage,
   TransactionMessage,
@@ -20,11 +21,13 @@ declare global {
 }
 
 export default async (
-  config: { network: string; networkVersion?: string; root?: string; storeNamespace?: string } = {
+  config: { network: string; networkVersion?: string; root?: string; storeNamespace?: string; genesis?: {network?:string} } = {
     network: 'leofcoin:peach',
     networkVersion: 'v1.0.0'
   }
 ) => {
+  assertResearchH2Inactive(config.network,config.networkVersion)
+  assertResearchH2Inactive(config.genesis?.network)
   const protos = [
     { name: 'transaction-message', handler: TransactionMessage },
     { name: 'contract-message', handler: ContractMessage },

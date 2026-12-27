@@ -10,7 +10,9 @@ import materialSymbols from 'rollup-plugin-material-symbols'
 import polyfill from 'rollup-plugin-polyfill-node'
 import { readFile, writeFile } from 'fs/promises'
 import { env } from 'process'
+import { resolvePqWalletEntry, injectPqWorkspace, integratedPqBundle } from './scripts/pq-wallet-bundle.js'
 import esbuild from 'rollup-plugin-esbuild'
+const pqWalletEntry = await resolvePqWalletEntry()
 const date = new Date()
 const rootNodeModules = join(process.cwd(), '..', '..', 'node_modules')
 const chainBrowserExports = join(process.cwd(), '..', 'chain', 'exports', 'browser')
@@ -29,13 +31,15 @@ const views = [
 ]
 console.log(views)
 
-let index = await readFile('./src/index.html', 'utf-8')
+let index = await injectPqWorkspace(await readFile('./src/index.html', 'utf-8'))
 if (env.NODE_ENV === 'development') {
   index = index.replace(
     '<body>',
     `
   <body>
   <script>
+    // Do not open a dev hot-reload socket in the private PQ or blocked prelaunch mode.
+    if ((localStorage.getItem('leofcoin:selected-network:v1') ?? 'peach') === 'peach') {
     let ws = new WebSocket(location.protocol === 'https:' ? 'wss://' + location.host : 'ws://' + location.host, 'reload-app')
 
 
@@ -54,6 +58,7 @@ if (env.NODE_ENV === 'development') {
     handler()
 
 
+    }
   </script>
   `
   )
@@ -82,7 +87,8 @@ if (env.NODE_ENV === 'development') {
   )
 }
 
-writeFile('./www/index.html', index)
+await writeFile('./www/index.html', index)
+await cp('./src/pq-wallet/wallet.css', './www/pq-wallet.css')
 
 // const templates = (await readdir('./src/templates')).map(path => join('./src/templates', path))
 // const cleanWWW = async (dir) => {
@@ -118,8 +124,9 @@ await cp(chainBrowserExports, 'www/chain', { recursive: true })
 await cp(storageExports, 'www', { recursive: true })
 
 export default [
+  integratedPqBundle(pqWalletEntry),
   {
-    input: ['./src/shell.ts', ...views, join(storageExports, 'browser-store.js')],
+    input: ['./src/browser-bootstrap.js', './src/shell.ts', ...views, join(storageExports, 'browser-store.js')],
     output: {
       dir: './www',
       format: 'es'

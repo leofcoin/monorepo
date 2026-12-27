@@ -9,6 +9,8 @@ import { signTransaction } from '@leofcoin/lib'
 import { BlockMessage } from '@leofcoin/messages'
 import Node from '../exports/node.js'
 import Chain from '../exports/chain.js'
+import { signConsensusMessage } from '../src/consensus/signature.ts'
+import { PQ_FINALITY_SCHEMA, finalityKey, encodePqFinalityCertificate } from '../src/consensus/pq-finality-certificate.ts'
 
 const timeout = setTimeout(() => { console.error('PQ_RUNTIME_TIMEOUT'); process.exit(2) }, 25000)
 try {
@@ -33,14 +35,29 @@ try {
   assert.equal(globalThis.peernet.identity, identity)
   assert.equal(globalThis.peernet.ledgerNetwork, PQ_NETWORK)
   assert.equal(globalThis.peernet.namespace.chainId, genesis.chainId)
+  assert.notEqual(globalThis.peernet.pqVoteJournal,globalThis.chainStore)
+  assert.equal(globalThis.peernet.pqVoteJournal.supportsDurableReservations,true)
   if (process.argv.includes('replay')) await globalThis.stateStore.clear()
   const badProof = process.argv.includes('bad-proof')
+  const missingFinality = process.argv.includes('missing-finality')
+  let originalProof,originalProofKey
+  if (missingFinality) {
+    const tip = new TextDecoder().decode(await globalThis.chainStore.get('lastBlock'))
+    originalProofKey=finalityKey(tip);originalProof=await globalThis.chainStore.get(originalProofKey)
+    await globalThis.chainStore.delete(originalProofKey)
+  }
   if (badProof) {
     await globalThis.stateStore.clear()
     const tip = new TextDecoder().decode(await globalThis.chainStore.get('lastBlock'))
     const block = new BlockMessage(await globalThis.blockStore.get(tip))
     const corrupted = new BlockMessage({ ...block.decoded, producerProof: '1' })
     const hash = await corrupted.hash()
+    // In this disposable single-validator fixture, valid quorum evidence does
+    // not waive independent validation of a block's producer proof.
+    const index=String(corrupted.decoded.index),round='0',validator=identity.selectedAccount
+    const signature=await signConsensusMessage(genesis.addresses.validators,'precommit',{from:validator,blockHash:hash,index:BigInt(index),round:0n},identity)
+    const cert={schema:PQ_FINALITY_SCHEMA,network:PQ_NETWORK,chainId:genesis.chainId,index,blockHash:hash,round,precommits:[{validator,signature}]}
+    await globalThis.chainStore.put(finalityKey(hash),encodePqFinalityCertificate(cert))
     await globalThis.blockStore.put(hash, corrupted.encoded)
     await globalThis.chainStore.put('lastBlock', hash)
   }
@@ -48,6 +65,12 @@ try {
   if (conflict) {
     await assert.rejects(chain.ready, /belongs to another genesis/)
     console.log('PQ_CONFLICT_REJECTED')
+    process.exit(0)
+  }
+  if (missingFinality) {
+    await assert.rejects(chain.ready,/PQ finality certificate unavailable/)
+    await globalThis.chainStore.put(originalProofKey,originalProof)
+    console.log('PQ_MISSING_FINALITY_REJECTED')
     process.exit(0)
   }
   if (badProof) {
@@ -62,7 +85,35 @@ try {
   assert.equal((await chain.getChainIdentity()).genesisContracts.dexFactory, genesis.addresses.dexFactory)
   assert.deepEqual(await chain.staticCall(genesis.addresses.dexFactory, 'pools'), [])
   assert.equal(await chain.staticCall(genesis.addresses.dexFactory, 'creator'), identity.selectedAccount)
-  if (process.argv.includes('create')) {
+  const interruption=/^interrupt-(proposal|prevote|precommit)$/.exec(process.argv[2]??'')
+  const resuming=/^resume-(proposal|prevote|precommit)$/.exec(process.argv[2]??'')
+  if(interruption){
+    const journal=globalThis.peernet.pqVoteJournal,reserve=journal.reserveUnique.bind(journal)
+    journal.reserveUnique=async(key,bytes)=>{
+      const result=await reserve(key,bytes)
+      if(key.startsWith('pq-vote:')&&!key.endsWith(':wire')){
+        const record=JSON.parse(new TextDecoder().decode(bytes))
+        if(record[0]==='leofcoin:pq-vote-reservation:v1'&&record[3]===interruption[1]){
+          console.log('PQ_RESERVATION_INTERRUPTED',interruption[1])
+          process.exit(0)
+        }
+      }
+      return result
+    }
+  }
+  if(resuming){
+    const {readPqOutgoing}=await import('../src/consensus/pq-vote-journal.ts')
+    const journal=globalThis.peernet.pqVoteJournal,slot={chainId:genesis.chainId,validator:identity.selectedAccount,index:0n,round:0n,type:resuming[1]}
+    const prior=await readPqOutgoing(journal,slot)
+    assert(prior.vote,'expected durable reserved decision')
+    assert.equal(prior.bytes,undefined,'must start before any signed envelope')
+    await chain.participate(identity.selectedAccount)
+    while(Number((await chain.lastBlock).index)<0)await new Promise(r=>setTimeout(r,50))
+    const after=await readPqOutgoing(journal,slot)
+    assert.deepEqual(after.vote,prior.vote)
+    assert(after.bytes?.length,'exact reservation must have a signed envelope')
+    assert.equal((await chain.lastBlock).hash,prior.vote.blockHash)
+  } else if (process.argv.includes('create')||interruption) {
     await chain.participate(identity.selectedAccount)
     const raw = { from: identity.selectedAccount, to: genesis.addresses.nativeToken, method: 'transfer',
       params: [recipient.selectedAccount, 100n], nonce: 1, timestamp: 1000 }
@@ -77,6 +128,8 @@ try {
     assert.equal(Number((await chain.lastBlock).index), 0)
   }
   assert.equal(await chain.staticCall(genesis.addresses.nativeToken, 'balanceOf', [recipient.selectedAccount]), 100n)
+  assert((await globalThis.peernet.pqVoteJournal.keys()).length>=3)
+  await assert.rejects(chain.clearAll(), /fresh genesis and separate data root/)
   // Repeated nodes/chains must fail without replacing globals or opening a second root.
   const peer = globalThis.peernet
   await assert.rejects(new Node(config).ready, /realm already reserved/)

@@ -11,6 +11,7 @@ import { discoverLocalNode } from '../controllers/public-explorer.js'
 import { WalletPasskeys, passkeyError, walletIdentityFingerprint } from '../controllers/wallet-passkeys.js'
 import { activeWalletProfile, addWalletProfile, listWalletProfiles, selectWalletProfile, walletProfileStore } from '../controllers/wallet-profiles.js'
 import {
+  assertNetworkAvailable,
   getExplorerSourcePreference,
   getSelectedNetwork,
   installNetworkStoreScope,
@@ -139,6 +140,7 @@ export class LoginScreen extends LiteElement {
   }
 
   async requestLogin(hasWallet) {
+    assertNetworkAvailable(getSelectedNetwork())
     this.addEventListener('keydown', this._keydown)
     this.shown = true
     this.loginError = ''
@@ -183,6 +185,7 @@ export class LoginScreen extends LiteElement {
         if (!['create', 'import', 'login', 'passkey'].includes(routeAction) || this.busy) return
         let password = this.shadowRoot.querySelector<HTMLInputElement>('.wallet-password').value
         try {
+          assertNetworkAvailable(getSelectedNetwork())
           this.busy = true
           this.loginError = ''
           if (routeAction) {
@@ -220,7 +223,7 @@ export class LoginScreen extends LiteElement {
     this.localNode = undefined
     this.localNodeError = ''
     try {
-      const localNode = await discoverLocalNode(getSelectedNetwork())
+      const localNode = await discoverLocalNode(assertNetworkAvailable(getSelectedNetwork()))
       if (probe !== this.#localNodeProbe) return
       this.localNode = localNode
       this.localNodeStatus = localNode ? 'connected' : 'unavailable'
@@ -259,6 +262,7 @@ export class LoginScreen extends LiteElement {
   }
 
   async #handleBeforeLogin(password) {
+    assertNetworkAvailable(getSelectedNetwork())
     await acquireBrowserStorageLease()
     this.shadowRoot.querySelector<HTMLInputElement>('.wallet-password').value = null
     let wallet
@@ -362,6 +366,7 @@ export class LoginScreen extends LiteElement {
     })
 
   async #handleImport(password) {
+    assertNetworkAvailable(getSelectedNetwork())
     await acquireBrowserStorageLease()
     this.importing = true
     this.shadowRoot.querySelector('input:focus')?.blur()
@@ -370,6 +375,7 @@ export class LoginScreen extends LiteElement {
     this.subline = 'Paste your encrypted backup. Existing wallets stay saved.'
     try {
       const encrypted = await this.#waitForKey()
+      assertNetworkAvailable(getSelectedNetwork())
       const identityController = new IdentityController(getSelectedNetwork().network)
 
       let wallet = await identityController.import(password, encrypted)
@@ -404,6 +410,7 @@ export class LoginScreen extends LiteElement {
   }
 
   async #startOwnedChain(password) {
+    assertNetworkAvailable(getSelectedNetwork())
     await acquireBrowserStorageLease()
     console.time('loading chain')
     const network = getSelectedNetwork()
@@ -454,6 +461,7 @@ export class LoginScreen extends LiteElement {
   }
 
   async #spawnChain(password) {
+    assertNetworkAvailable(getSelectedNetwork())
     await acquireBrowserStorageLease()
     const network = getSelectedNetwork()
     let startupPassword = password
@@ -490,6 +498,7 @@ export class LoginScreen extends LiteElement {
   }
 
   async #spawnEndpoint(direct = true) {
+    assertNetworkAvailable(getSelectedNetwork())
     const { networkVersion } = getSelectedNetwork()
     let importee
     if (direct) {

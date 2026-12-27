@@ -1,4 +1,3 @@
-import MultiWallet from '@leofcoin/multi-wallet'
 import { ContractMessage } from '@leofcoin/messages'
 import bytecodes from './bytecodes.json' with { type: 'json' }
 import { createChainIdentity, assertChainId, GENESIS_CONTRACT_NAMES } from './chain-identity.js'
@@ -98,6 +97,8 @@ export const normalizeGenesisPlan = (input: unknown): GenesisPlan => {
 
 export const validateGenesisPlan = async (input: unknown): Promise<GenesisPlan> => {
   const plan = normalizeGenesisPlan(input)
+  // The normalized plan is explicitly classical; PQ genesis has its own validator.
+  const {default: MultiWallet} = await import('@leofcoin/multi-wallet')
   for (const address of new Set([plan.genesisValidator, ...plan.allocations.map(entry => entry.address)])) {
     try { await new MultiWallet(plan.network).fromAddress(address, undefined, plan.network) }
     catch { throw new Error(`Invalid public account checksum/key: ${address}`) }

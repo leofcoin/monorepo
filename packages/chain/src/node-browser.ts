@@ -1,7 +1,6 @@
 import { installBinaryPeerProtocol } from './binary-peer-protocol.js'
 // import config from './config/config'
 import Peernet from '@leofcoin/peernet/browser'
-import Identity from '@leofcoin/peernet/browser/identity'
 import Storage from '@leofcoin/storage'
 import nodeConfig from '@leofcoin/lib/node-config'
 import networks from '@leofcoin/networks'
@@ -20,13 +19,17 @@ class Node {
   #node?: Peernet
 
   async _init(options: NodeOptions = {}, password?: string): Promise<this> {
+    if (options.transport?.kind === 'pq-tls'||options.pqDiscoveryDirectory!==undefined) throw new Error('Pinned PQ TLS is Node-only; no browser fallback is permitted')
     const SDK = globalThis.Peernet ?? Peernet
     if (SDK.discoveryProtocolVersion !== 3) throw new Error('Install the app-ID Peernet release before starting this node')
     let config = await chainDiscoveryOptions(options)
     reserveNode(config)
     const autoStart = config.autoStart
     config = { ...config, autoStart: false, routingId: await browserRoutingId(config) }
-    const peerOptions = {...chainPeernetOptions(config),identity:config.identity ?? new Identity(config.network)}
+    // reserveNode above forbids a missing PQ provider. The classical
+    // convenience constructor is now loaded only on its legitimate fallback.
+    const identity = config.identity ?? new (await import('@leofcoin/peernet/browser/identity')).default(config.network)
+    const peerOptions = {...chainPeernetOptions(config),identity}
     globalThis.LeofcoinStorage = Storage
     this.#node = globalThis.Peernet
       ? await new globalThis.Peernet(peerOptions, password)

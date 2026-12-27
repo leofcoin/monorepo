@@ -13,7 +13,7 @@ import './notification/child.js'
 import './elements/account-select.js'
 import './elements/leofcoin-mark.js'
 import { chainNameForIdentity } from './chain-names.js'
-import { getSelectedNetwork, setSelectedNetwork, SUPPORTED_NETWORKS } from './network-selection.js'
+import { assertNetworkAvailable, getSelectedNetwork, setSelectedNetwork, SUPPORTED_NETWORKS } from './network-selection.js'
 import { nodeActivity } from './controllers/node-activity.js'
 import { getWalletStore } from './controllers/wallet-profiles.js'
 import { blockHeight, nodeStatus } from './controllers/node-status.js'
@@ -125,8 +125,15 @@ class AppShell extends LiteElement {
   #loginRequested = false
   #lockedRoute = false
 
+  get #networkUnavailableReason() {
+    const network = getSelectedNetwork()
+    return network.mode === 'pq-private'
+      ? 'PQ wallet requires the separate browser startup branch. Reload the app; the classical wallet must not be opened.'
+      : network.unavailableReason
+  }
+
   get requiresWallet() {
-    return !this.wallet && walletRoutes.includes(this.currentRoute)
+    return !this.#networkUnavailableReason && !this.wallet && walletRoutes.includes(this.currentRoute)
   }
   #viewHistory = new Map<string, CachedView>()
   #screenHistory = new Map<string, HTMLElement>()
@@ -291,6 +298,10 @@ class AppShell extends LiteElement {
   }
 
   #openWallet = async () => {
+    if (this.#networkUnavailableReason) {
+      this.nodeStartError = this.#networkUnavailableReason
+      return
+    }
     this.loginOpen = true
     await this.rendered
     if (!this.#loginRequested) {
@@ -318,7 +329,14 @@ class AppShell extends LiteElement {
       this.nodeStartError = `Unsupported network: ${key}`
       return
     }
-    if (!window.confirm(`Switch to ${next.label}? The browser node will restart and unsaved work will be lost. Finish or note any pending transactions first. Your wallet is shared; chain data stays separate.`)) {
+    if (next.unavailableReason) {
+      this.notificationController.createNotification({ title: 'Network unavailable', message: next.unavailableReason, type: 'info' })
+      return
+    }
+    const warning = next.mode === 'pq-private'
+      ? 'Open the offline PQ private wallet? The page reloads into a fresh wallet realm. Peach wallet data is neither loaded nor migrated. Finish pending transactions first.'
+      : `Switch to ${next.label}? The browser node will restart and unsaved work will be lost. Finish or note any pending transactions first. Your wallet stays separate from PQ.`
+    if (!window.confirm(warning)) {
       return
     }
     try {
@@ -453,6 +471,14 @@ class AppShell extends LiteElement {
       location.hash = '#!/wallet'
       return
     }
+    if (this.#networkUnavailableReason) {
+      this.currentRoute = selected
+      this.loginOpen = false
+      this.nodeStartError = this.#networkUnavailableReason
+      await this.rendered
+      pages.select(selected)
+      return
+    }
     this.#lockedRoute = !this.wallet && walletRoutes.includes(selected)
     if (!this.#lockedRoute && !customElements.get(`${selected}-view`)) await import(`./${selected}.js`)
     this.currentRoute = selected
@@ -527,8 +553,9 @@ class AppShell extends LiteElement {
 
   async connectedCallback() {
     super.connectedCallback()
+    if (this.#networkUnavailableReason) this.nodeStartError = this.#networkUnavailableReason
     try {
-      if (await completePendingBrowserTestnetReset()) {
+      if (!this.#networkUnavailableReason && await completePendingBrowserTestnetReset()) {
         await this.rendered
         this.notificationController.createNotification({
           title: 'Local storage updated',
@@ -621,6 +648,7 @@ class AppShell extends LiteElement {
   #observePeers = () => this.#refreshNodeStatus()
 
   async #login() {
+    assertNetworkAvailable(getSelectedNetwork())
     if (!globalThis.walletStore) {
       // todo: race condition introduced?
       // for some reason walletStore can't find current wallet
@@ -689,6 +717,8 @@ class AppShell extends LiteElement {
           ),
           var(--md-sys-background);
       }
+
+      .network-unavailable { max-width: 640px; padding: 2rem; margin: 0 auto; }
 
       .main > custom-pages {
         flex: 1;
@@ -1277,7 +1307,13 @@ class AppShell extends LiteElement {
             tabindex="-1"
             aria-label=${navigation.find((item) => item.route === this.currentRoute)?.label || 'Node console'}
             attr-for-selected="data-route">
-                ${this.requiresWallet
+                ${this.#networkUnavailableReason
+                  ? html`<section class="network-unavailable" role="alert" data-route=${this.currentRoute}>
+                    <h2>${getSelectedNetwork().mode === 'pq-private' ? 'Reload to open the PQ wallet' : 'Mainnet is not available'}</h2>
+                    <p>${this.#networkUnavailableReason}</p>
+                    <p>Select Peach testnet explicitly or reload the PQ startup branch. No wallet or node has been started here.</p>
+                  </section>`
+                  : this.requiresWallet
                   ? html`<div data-route=${this.currentRoute}></div>`
                   : this.viewWithOrWithoutHistory(this.currentRoute)}
               </custom-pages>

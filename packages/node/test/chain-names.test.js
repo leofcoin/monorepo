@@ -9,7 +9,8 @@ const peachIdentity = await createChainIdentity('leofcoin:peach', addresses)
 test('chain names use the verified identity namespace instead of pinned hashes', async () => {
   const mainnet = await createChainIdentity('leofcoin:mainnet', addresses)
   assert.equal(chainNameForIdentity(peachIdentity), 'Peach testnet')
-  assert.equal(chainNameForIdentity(mainnet), 'Mainnet (experimental)')
+  assert.equal(chainNameForIdentity(mainnet), 'Mainnet (not launched)')
+  assert.equal(chainNameForIdentity({ network: 'leofcoin:pq' }), 'PQ private test wallet (offline)')
   assert.equal(chainNameForIdentity({ network: 'unlisted' }), undefined)
 })
 

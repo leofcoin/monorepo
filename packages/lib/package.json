@@ -21,6 +21,26 @@
       "import": "./exports/pq-genesis.js",
       "types": "./exports/pq-genesis.d.ts"
     },
+    "./pq-h2-profile": {
+      "import": "./exports/pq-h2-profile.js",
+      "types": "./exports/pq-h2-profile.d.ts"
+    },
+    "./pq-h2-round": {
+      "import": "./exports/pq-h2-round.js",
+      "types": "./exports/pq-h2-round.d.ts"
+    },
+    "./pq-h2-consensus": {
+      "import": "./exports/pq-h2-consensus.js",
+      "types": "./exports/pq-h2-consensus.d.ts"
+    },
+    "./pq-h2-transactions": {
+      "import": "./exports/pq-h2-transactions.js",
+      "types": "./exports/pq-h2-transactions.d.ts"
+    },
+    "./pq-h2-genesis": {
+      "import": "./exports/pq-h2-genesis.js",
+      "types": "./exports/pq-h2-genesis.d.ts"
+    },
     "./chain-identity": {
       "import": "./exports/chain-identity.js",
       "types": "./exports/chain-identity.d.ts"
@@ -46,6 +66,26 @@
     },
     "./bytecodes.json": {
       "import": "./src/bytecodes.json"
+    },
+    "./pq-h3-address": {
+      "import": "./exports/pq-h3-address.js",
+      "types": "./exports/pq-h3-address.d.ts"
+    },
+    "./pq-h3-profile": {
+      "import": "./exports/pq-h3-profile.js",
+      "types": "./exports/pq-h3-profile.d.ts"
+    },
+    "./pq-h3-genesis": {
+      "import": "./exports/pq-h3-genesis.js",
+      "types": "./exports/pq-h3-genesis.d.ts"
+    },
+    "./pq-h3-transactions": {
+      "import": "./exports/pq-h3-transactions.js",
+      "types": "./exports/pq-h3-transactions.d.ts"
+    },
+    "./pq-h3-consensus": {
+      "import": "./exports/pq-h3-consensus.js",
+      "types": "./exports/pq-h3-consensus.d.ts"
     }
   },
   "files": [
@@ -63,8 +103,10 @@
   "license": "MIT",
   "dependencies": {
     "@leofcoin/addresses": "^1.1.3",
+    "@leofcoin/binary": "^1.1.0",
     "@leofcoin/messages": "^2.0.1",
     "@leofcoin/multi-wallet": "^5.0.0",
+    "@leofcoin/networks": "^1.1.32",
     "@leofcoin/peernet": "^4.1.3",
     "@leofcoin/storage": "^3.5.40",
     "@leofcoin/utils": "^1.1.45",

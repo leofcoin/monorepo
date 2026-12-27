@@ -1,4 +1,5 @@
 import { TAB_STORES } from './browser-node-tabs.js'
+import { chatTopic, MAX_CHAT_PACKET_BYTES } from './chat-protocol.js'
 
 /** Public-data facade. No signer/password/identity export can cross this API. */
 export function createBrowserNodeFollower(session, { global = globalThis, account = () => '' } = {}) {
@@ -37,13 +38,14 @@ export function createBrowserNodeFollower(session, { global = globalThis, accoun
     get identity() { return { id: peernet.peerId } },
     client: { get peerId() { return peernet.id } },
     async publish(topic, bytes) {
-      if (!(bytes instanceof Uint8Array)) throw new TypeError('Cross-tab messages must be Uint8Array')
+      if (!(bytes instanceof Uint8Array) || bytes.byteLength > MAX_CHAT_PACKET_BYTES) throw new TypeError('Cross-tab chat messages must be bounded Uint8Array')
+      if (topic !== session.status?.chatTopic || topic !== chatTopic(session.status?.network, session.status?.chatChainId)) throw Error('Unsupported shared-node chat topic')
       return request('chat', [topic, bytes])
     },
     async subscribe(topic, handler) {
       // Only the app's signed/encrypted chat stream is multiplexed. No arbitrary
       // subscriptions, private daemon services or RPC topics.
-      if (topic !== `leofcoin:chat:v1:${session.status?.network}` || typeof handler !== 'function') throw new Error('Unsupported shared-node subscription')
+      if (topic !== session.status?.chatTopic || topic !== chatTopic(session.status?.network, session.status?.chatChainId) || typeof handler !== 'function') throw new Error('Unsupported shared-node subscription')
       if (!listeners.has(topic)) listeners.set(topic, new Set())
       listeners.get(topic).add(handler)
       return () => listeners.get(topic)?.delete(handler)
@@ -57,7 +59,10 @@ export function createBrowserNodeFollower(session, { global = globalThis, accoun
     ['get', 'has', 'keys', 'values', 'size', 'length'].map(method => [method, (...args) =>
       request('store', [name, method, ...(['keys', 'values'].includes(method) ? [Math.min(10000, args[0] > 0 ? args[0] : 10000)] : args)])])
   )]))
-  session.onEvent((topic, bytes) => { for (const listener of listeners.get(topic) || []) listener(bytes) })
+  session.onEvent((topic, bytes) => {
+    if (topic === session.status?.chatTopic && bytes instanceof Uint8Array && bytes.byteLength <= MAX_CHAT_PACKET_BYTES)
+      for (const listener of listeners.get(topic) || []) listener(bytes)
+  })
   return {
     chain, peernet, stores,
     install() {

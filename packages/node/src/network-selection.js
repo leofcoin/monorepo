@@ -7,8 +7,17 @@ export const SUPPORTED_NETWORKS = Object.freeze({
     key: 'mainnet',
     network: 'leofcoin:mainnet',
     networkVersion: 'mainnet',
-    label: 'Mainnet (experimental)',
+    label: 'Mainnet (not launched)',
+    unavailableReason: 'Mainnet is not launched. Post-quantum consensus, transport and wallet readiness must be verified first.',
     storageRoot: '.leofcoin/mainnet'
+  }),
+  pq: Object.freeze({
+    key: 'pq',
+    network: 'leofcoin:pq-research-h3',
+    networkVersion: 'research-pqh3-v1',
+    label: 'H3 compact PQ wallet (offline)',
+    mode: 'pq-private',
+    storageRoot: undefined
   }),
   peach: Object.freeze({
     key: 'peach',
@@ -21,16 +30,41 @@ export const SUPPORTED_NETWORKS = Object.freeze({
 })
 
 export function getNetwork(key) {
-  return SUPPORTED_NETWORKS[key] || SUPPORTED_NETWORKS.peach
+  return Object.hasOwn(SUPPORTED_NETWORKS, key) ? SUPPORTED_NETWORKS[key] : SUPPORTED_NETWORKS.peach
 }
 
-export function getSelectedNetwork(storage = globalThis.localStorage) {
-  return getNetwork(storage?.getItem(NETWORK_STORAGE_KEY) || 'peach')
+let documentNetwork
+
+export function getSelectedNetwork(storage) {
+  // The actual browser entry freezes the mode for the lifetime of a document.
+  // A separate tab updating the shared preference must not switch a running
+  // signer, chain or wallet in place. Explicit injected storage is a raw read.
+  if (arguments.length === 0 && documentNetwork) return documentNetwork
+  if (storage === undefined) storage = globalThis.localStorage
+  const key = storage?.getItem(NETWORK_STORAGE_KEY)
+  if (key == null) return SUPPORTED_NETWORKS.peach
+  if (Object.hasOwn(SUPPORTED_NETWORKS, key)) return SUPPORTED_NETWORKS[key]
+  return Object.freeze({ key: 'unknown', label: 'Unknown saved network',
+    unavailableReason: 'The saved network selection is unrecognized. Select Peach explicitly; no wallet has been opened.' })
+}
+
+export function freezeDocumentNetwork() {
+  documentNetwork ||= getSelectedNetwork(globalThis.localStorage)
+  return documentNetwork
+}
+
+export function assertNetworkAvailable(network) {
+  if (!network || !Object.hasOwn(SUPPORTED_NETWORKS, network.key)) throw new Error('Unsupported network')
+  const configured = SUPPORTED_NETWORKS[network.key]
+  if (configured.unavailableReason) throw new Error(configured.unavailableReason)
+  if (configured.mode === 'pq-private') throw new Error('PQ wallet requires the dedicated browser startup branch; no classical fallback')
+  return configured
 }
 
 export function setSelectedNetwork(key, storage = globalThis.localStorage) {
+  if (!Object.hasOwn(SUPPORTED_NETWORKS, key)) throw new Error(`Unsupported network: ${key}`)
   const network = SUPPORTED_NETWORKS[key]
-  if (!network) throw new Error(`Unsupported network: ${key}`)
+  if (network.unavailableReason) throw new Error(network.unavailableReason)
   storage.setItem(NETWORK_STORAGE_KEY, key)
   return network
 }
@@ -47,8 +81,9 @@ export function setExplorerSourcePreference(preference, storage = globalThis.loc
 }
 
 export function installNetworkStoreScope(key, global = globalThis) {
+  if (!Object.hasOwn(SUPPORTED_NETWORKS, key)) throw new Error(`Unsupported network: ${key}`)
   const network = SUPPORTED_NETWORKS[key]
-  if (!network) throw new Error(`Unsupported network: ${key}`)
+  if (network.mode === 'pq-private') throw new Error('PQ stores require chain/account-specific physical isolation')
   const Peernet = global.Peernet
   if (typeof Peernet !== 'function') throw new Error('Peernet is not available for network store isolation')
   if (Peernet.networkStoreScope === key) return

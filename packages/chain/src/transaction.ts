@@ -9,7 +9,7 @@ import {
   MAX_TRANSACTION_BYTES
 } from '@leofcoin/lib'
 import { formatBytes } from '@leofcoin/utils'
-import MultiWallet from '@leofcoin/multi-wallet'
+import type MultiWallet from '@leofcoin/multi-wallet'
 import { fromBase58 } from '@vandeurenglenn/typed-array-utils'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
@@ -18,6 +18,9 @@ import { PendingTransactionIndex } from './consensus/transaction-pool.js'
 import { verifyIdentityDigest } from '@leofcoin/lib/identity-signature'
 import { PQ_NETWORK } from '@leofcoin/lib/pq'
 import type { ChainConfig } from './types.js'
+
+// Keep the classical verifier module outside the eager PQ module graph.
+const loadClassicalWallet = async () => (await import('@leofcoin/multi-wallet')).default
 
 type TransactionInput = ConstructorParameters<typeof TransactionMessage>[0]
 type TransactionReceipt = {
@@ -216,6 +219,7 @@ export default class Transaction extends Protocol {
           let verifierPromise = this.#signatureVerifiers.get(verifierKey)
           if (!verifierPromise) {
             verifierPromise = (async () => {
+              const MultiWallet = await loadClassicalWallet()
               const verifier = new MultiWallet(network)
               await verifier.fromAddress(from, undefined, network)
               return verifier

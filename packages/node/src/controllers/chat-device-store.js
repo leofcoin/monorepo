@@ -1,29 +1,33 @@
-import { createDeviceCertificate, createDeviceKeys, verifyDeviceCertificate } from './chat-security.js'
+import { createDeviceCertificate, createDeviceKeys, verifyDeviceCertificate, validChatStorageKey, validateDeviceKeyPairs, CHAT_SUITE, requiresPqChatAccount } from './chat-security.js'
 import { encodeWire, decodeWire } from '@leofcoin/binary'
 
-const DATABASE_NAME = 'leofcoin-chat-devices'
-const DATABASE_VERSION = 2
+const DATABASE_NAME = 'leofcoin-chat-devices-pq-v2'
+const DATABASE_VERSION = 3
 const STORE_NAME = 'devices'
 const SPACE_STORE_NAME = 'spaces'
+const LARGE_STATE_STORE_NAME = 'encrypted-state'
+const MAX_MANAGED_SPACE_BYTES = 16 * 1024 * 1024
+const MAX_LARGE_STATE_STRING = 48 * 1024 * 1024
 const KNOWN_DEVICES_LIMIT = 200
+const KNOWN_DEVICE_CACHE_MAX_CHARS = 512 * 1024
 const CHAT_HISTORY_LIMIT = 2_000
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
-function knownDevicesKey(network) {
-  return `${network}:chat-known-devices:v1`
+function knownDevicesKey(network, chainId) {
+  return `${network}:${chainId ?? ''}:chat-known-devices:v2`
 }
 
 function friendsKey(network, account) {
-  return `${network}:chat-friends:v1:${account}`
+  return `${network}:chat-friends:v2:${account}`
 }
 
 function historyIndexKey(device) {
-  return `${device.network}:chat-history:v1:${device.account}:${device.deviceId}:index`
+  return `${device.network}:${device.chainId ?? ''}:chat-history:v2:${device.account}:${device.deviceId}:index`
 }
 
 function historyMessageKey(device, messageId) {
-  return `${device.network}:chat-history:v1:${device.account}:${device.deviceId}:message:${messageId}`
+  return `${device.network}:${device.chainId ?? ''}:chat-history:v2:${device.account}:${device.deviceId}:message:${messageId}`
 }
 
 function encodeBase64(value) {
@@ -64,6 +68,8 @@ function openDatabase(indexedDB) {
         request.result.createObjectStore(STORE_NAME, { keyPath: 'id' })
       if (!request.result.objectStoreNames.contains(SPACE_STORE_NAME))
         request.result.createObjectStore(SPACE_STORE_NAME, { keyPath: 'id' })
+      if (!request.result.objectStoreNames.contains(LARGE_STATE_STORE_NAME))
+        request.result.createObjectStore(LARGE_STATE_STORE_NAME, { keyPath: 'id' })
     }
     request.onerror = () => reject(request.error || new Error('Could not open secure chat device storage.'))
     request.onsuccess = () => resolve(request.result)
@@ -124,57 +130,120 @@ function transactionComplete(transaction, message) {
 }
 
 async function deriveLocalSpaceKey(device) {
-  const publicKey = await crypto.subtle.importKey(
-    'raw',
-    device.keys.encryption.publicKey,
-    { name: 'ECDH', namedCurve: 'P-256' },
-    false,
-    []
-  )
-  return crypto.subtle.deriveKey(
-    { name: 'ECDH', public: publicKey },
-    device.keys.encryption.privateKey,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt', 'decrypt']
-  )
+  const key = device?.keys?.storageKey
+  if (!validChatStorageKey(key)) throw Error('A local PQ chat AES-256 storage key is required.')
+  return key
 }
 
 async function deriveLocalChatHistoryKey(device) {
-  if (!device?.keys?.encryption?.privateKey || !(device.keys.encryption.publicKey instanceof Uint8Array))
-    throw new Error('A local chat encryption key is required for message history.')
   return deriveLocalSpaceKey(device)
 }
 
+function deviceKeyAad(record, role) {
+  return encoder.encode(JSON.stringify([CHAT_SUITE, record.network, record.chainId ?? '', record.account,
+    record.deviceId, role]))
+}
+
+// Persist encrypted private key bytes alongside a nonextractable wrapping key;
+// do not save raw ML-DSA or ML-KEM key bytes in IndexedDB/localStorage.
+async function wrapDevice(record) {
+  const { keys, ...metadata } = record
+  if (!validChatStorageKey(keys?.wrappingKey) || !validChatStorageKey(keys?.storageKey))
+    throw Error('Local chat key storage is invalid.')
+  const storedKeys = { storageKey: keys.storageKey, wrappingKey: keys.wrappingKey }
+  for (const role of ['encryption', 'signing']) {
+    const iv = crypto.getRandomValues(new Uint8Array(12))
+    const ciphertext = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv,
+      additionalData: deviceKeyAad(record, role) }, keys.wrappingKey, keys[role].privateKey))
+    storedKeys[role] = { publicKey: keys[role].publicKey, iv, ciphertext }
+  }
+  return { ...metadata, keys: storedKeys }
+}
+
+async function unwrapDevice(record) {
+  const { keys, ...metadata } = record
+  if (!validChatStorageKey(keys?.wrappingKey) || !validChatStorageKey(keys?.storageKey))
+    throw Error('Saved PQ chat keys are invalid.')
+  const deviceKeys = { storageKey: keys.storageKey, wrappingKey: keys.wrappingKey }
+  for (const role of ['encryption', 'signing']) {
+    const { iv, ciphertext, publicKey } = keys[role]
+    const privateKey = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv,
+      additionalData: deviceKeyAad(record, role) }, keys.wrappingKey, ciphertext))
+    // The certificate's public values are account-signed; do not trust separate
+    // unauthenticated stored key data if the persisted record has diverged.
+    if (encodeBase64(publicKey) !== record.certificate[`${role}Key`]) throw Error('Saved chat public key differs from certificate.')
+    deviceKeys[role] = { publicKey, privateKey }
+  }
+  if (!validateDeviceKeyPairs(deviceKeys)) {
+    deviceKeys.encryption.privateKey.fill(0); deviceKeys.signing.privateKey.fill(0)
+    throw Error('Saved chat private keys do not match their public keys.')
+  }
+  return { ...metadata, keys: deviceKeys }
+}
+
+// PQ certificates and encrypted membership updates are much larger than v1.
+// Keep large encrypted records in IndexedDB rather than exhausting the small
+// synchronous localStorage quota. No old record is migrated or removed.
+export function createChatStateStorage(indexedDB = globalThis.indexedDB) {
+  return {
+    async getItem(id) {
+      if (!indexedDB) throw Error('IndexedDB is required for PQ chat state.')
+      const database = await openDatabase(indexedDB)
+      try {
+        const transaction = database.transaction(LARGE_STATE_STORE_NAME, 'readonly')
+        const complete = transactionComplete(transaction, 'Could not load encrypted chat state.')
+        const record = await requestValue(transaction.objectStore(LARGE_STATE_STORE_NAME).get(id))
+        await complete
+        if (!record) return null
+        if (typeof record.value !== 'string' || record.value.length > MAX_LARGE_STATE_STRING)
+          throw Error('Saved encrypted chat state exceeds its byte limit.')
+        return record.value
+      } finally { database.close() }
+    },
+    async setItem(id, value) {
+      if (!indexedDB) throw Error('IndexedDB is required for PQ chat state.')
+      if (typeof value !== 'string' || value.length > MAX_LARGE_STATE_STRING)
+        throw Error('Encrypted chat state exceeds its byte limit.')
+      const database = await openDatabase(indexedDB)
+      try {
+        const transaction = database.transaction(LARGE_STATE_STORE_NAME, 'readwrite')
+        const complete = transactionComplete(transaction, 'Could not persist encrypted chat state.')
+        transaction.objectStore(LARGE_STATE_STORE_NAME).put({ id, value })
+        await complete
+      } finally { database.close() }
+    }
+  }
+}
+
 export function managedSpacesStorageKey(device) {
-  return `${device.network}:chat-managed-spaces:v1:${device.account}:${device.deviceId}`
+  return `${device.network}:${device.chainId ?? ''}:chat-managed-spaces:v2:${device.account}:${device.deviceId}`
 }
 
 // Membership, invitation records and group keys are encrypted, not UI preferences.
-export async function loadManagedChatSpaces(device, storage = globalThis.localStorage) {
+export async function loadManagedChatSpaces(device, storage = createChatStateStorage()) {
   const id = managedSpacesStorageKey(device)
-  const value = storage.getItem(id)
+  const value = await storage.getItem(id)
   if (value === null) return []
-  if (value.length > 2000000) throw new Error('Saved Space management data is too large.')
+  if (value.length > 4 * Math.ceil(MAX_MANAGED_SPACE_BYTES / 3) + 128) throw new Error('Saved Space management data is too large.')
   const record = JSON.parse(value)
   const key = await deriveLocalChatHistoryKey(device)
   const plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: decodeBase64(record.iv),
     additionalData: encoder.encode(id) }, key, decodeBase64(record.ciphertext))
-  const states = decodeWire('space-storage', new Uint8Array(plaintext), { maxBytes: 1000000 })
+  const states = decodeWire('space-storage', new Uint8Array(plaintext), { maxBytes: MAX_MANAGED_SPACE_BYTES })
   if (!Array.isArray(states) || states.length > 20) throw new Error('Saved Space management data is invalid.')
   return states
 }
 
-export async function saveManagedChatSpaces(device, states, storage = globalThis.localStorage) {
+export async function saveManagedChatSpaces(device, states, storage = createChatStateStorage()) {
   if (!Array.isArray(states) || states.length > 20) throw new Error('At most 20 managed Spaces can be saved.')
-  const body = encodeWire('space-storage', states, { maxBytes: 1000000 })
-  if (body.byteLength > 1000000) throw new Error('Saved Space management data is too large.')
+  const body = encodeWire('space-storage', states, { maxBytes: MAX_MANAGED_SPACE_BYTES })
+  if (body.byteLength > MAX_MANAGED_SPACE_BYTES) throw new Error('Saved Space management data is too large.')
   const key = await deriveLocalChatHistoryKey(device)
   const id = managedSpacesStorageKey(device)
   const iv = crypto.getRandomValues(new Uint8Array(12))
   const ciphertext = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv,
     additionalData: encoder.encode(id) }, key, body))
-  storage.setItem(id, JSON.stringify({ iv: encodeBase64(iv), ciphertext: encodeBase64(ciphertext) }))
+  await storage.setItem(id, JSON.stringify({ iv: encodeBase64(iv), ciphertext: encodeBase64(ciphertext) }))
 }
 
 export async function listChatMessages(device, storage = globalThis.localStorage) {
@@ -195,7 +264,7 @@ export async function listChatMessages(device, storage = globalThis.localStorage
     const record = JSON.parse(encodedRecord)
     if (typeof record?.iv !== 'string' || typeof record?.ciphertext !== 'string')
       throw new Error(`Saved chat message ${id} is invalid.`)
-    const additionalData = encoder.encode(`${device.network}:${device.account}:${device.deviceId}:${id}`)
+    const additionalData = encoder.encode(`${device.network}:${device.chainId ?? ''}:${device.account}:${device.deviceId}:${id}`)
     const plaintext = await crypto.subtle.decrypt(
       { name: 'AES-GCM', iv: decodeBase64(record.iv), additionalData },
       key,
@@ -222,7 +291,7 @@ export async function saveChatMessage(device, message, storage = globalThis.loca
   const key = await deriveLocalChatHistoryKey(device)
   const iv = crypto.getRandomValues(new Uint8Array(12))
   const additionalData = encoder.encode(
-    `${device.network}:${device.account}:${device.deviceId}:${message.id}`
+    `${device.network}:${device.chainId ?? ''}:${device.account}:${device.deviceId}:${message.id}`
   )
   const ciphertext = await crypto.subtle.encrypt(
     { name: 'AES-GCM', iv, additionalData },
@@ -274,6 +343,7 @@ async function writeSpace(database, record) {
 export async function loadOrCreateChatDevice({
   account,
   network,
+  chainId,
   peerId = account,
   signWithAccount,
   indexedDB = globalThis.indexedDB
@@ -281,51 +351,54 @@ export async function loadOrCreateChatDevice({
   if (!account || !network || typeof signWithAccount !== 'function')
     throw new Error('Account, network and unlocked wallet signer are required.')
   if (!indexedDB) throw new Error('Secure browser storage is unavailable for chat device keys.')
-  const id = `${network}:${account}`
+  if (requiresPqChatAccount(network) && typeof chainId !== 'string') throw Error('A validated PQ chain ID is required for chat setup.')
+  const id = `${network}:${chainId ?? ''}:${account}`
   const database = await openDatabase(indexedDB)
 
   try {
     const existing = await readDevice(database, id)
     if (existing) {
-      if (!(await verifyDeviceCertificate(existing.certificate, network)))
+      if (!(await verifyDeviceCertificate(existing.certificate, network, chainId)))
         throw new Error('The saved chat device certificate is invalid.')
       if (
         existing.account !== account ||
-        existing.network !== network ||
+        existing.network !== network || existing.chainId !== chainId ||
         existing.certificate.account !== account ||
         existing.certificate.network !== network ||
         existing.certificate.deviceId !== existing.deviceId
       )
         throw new Error('The saved chat device identity does not match this wallet and network.')
-      if (existing.certificate.peerId === peerId) return existing
+      const device = await unwrapDevice(existing)
+      if (existing.certificate.peerId === peerId) return device
       const certificate = await createDeviceCertificate({
         account,
         network,
+        chainId,
         deviceId: existing.deviceId,
         peerId,
-        keys: existing.keys,
+        keys: device.keys,
         signWithAccount
       })
       const migrated = { ...existing, peerId, certificate }
       await updateDevice(database, migrated)
-      return migrated
+      return { ...device, peerId, certificate }
     }
 
     const deviceId = createDeviceId()
     const keys = await createDeviceKeys()
-    const certificate = await createDeviceCertificate({ account, network, deviceId, peerId, keys, signWithAccount })
-    const record = { id, account, network, peerId, deviceId, keys, certificate }
-    if (await addDevice(database, record)) return record
+    const certificate = await createDeviceCertificate({ account, network, chainId, deviceId, peerId, keys, signWithAccount })
+    const record = { id, account, network, chainId, peerId, deviceId, keys, certificate }
+    if (await addDevice(database, await wrapDevice(record))) return record
 
     const concurrentRecord = await readDevice(database, id)
     if (
       !concurrentRecord ||
-      !(await verifyDeviceCertificate(concurrentRecord.certificate, network)) ||
-      concurrentRecord.certificate.account !== account ||
+      !(await verifyDeviceCertificate(concurrentRecord.certificate, network, chainId)) ||
+      concurrentRecord.certificate.account !== account || concurrentRecord.chainId !== chainId ||
       concurrentRecord.certificate.deviceId !== concurrentRecord.deviceId
     )
       throw new Error('A concurrent chat-device registration produced an invalid identity.')
-    return concurrentRecord
+    return unwrapDevice(concurrentRecord)
   } finally {
     database.close()
   }
@@ -337,9 +410,11 @@ export async function saveChatDeviceCertificate(certificate, indexedDB = globalT
   if (!indexedDB) throw new Error('Secure browser storage is unavailable for chat device keys.')
   const database = await openDatabase(indexedDB)
   try {
-    const id = `${certificate.network}:${certificate.account}`
+    const id = `${certificate.network}:${certificate.chainId ?? ''}:${certificate.account}`
     const record = await readDevice(database, id)
-    if (!record || record.deviceId !== certificate.deviceId)
+    if (!record || record.deviceId !== certificate.deviceId ||
+      !(await verifyDeviceCertificate(certificate, record.network, record.chainId)) ||
+      certificate.encryptionKey !== record.certificate.encryptionKey || certificate.signingKey !== record.certificate.signingKey)
       throw new Error('The approved certificate does not match this saved device.')
     await updateDevice(database, { ...record, certificate })
     return certificate
@@ -367,7 +442,7 @@ export async function saveChatSpace(
   )
     throw new Error('A valid Space identity, name and key are required.')
   if (!indexedDB) throw new Error('Secure browser storage is unavailable for chat Spaces.')
-  const id = `${network}:${account}:${spaceId}`
+  const id = `${network}:${device.chainId ?? ''}:${account}:${spaceId}`
   const database = await openDatabase(indexedDB)
   try {
     const existing = await readSpace(database, id)
@@ -389,6 +464,7 @@ export async function saveChatSpace(
       id,
       account,
       network,
+      chainId: device.chainId,
       spaceId,
       name,
       ownerAccount,
@@ -409,7 +485,7 @@ export async function listChatSpaces(account, network, device, indexedDB = globa
   const database = await openDatabase(indexedDB)
   try {
     const records = await readSpaces(database)
-    const localRecords = records.filter((record) => record.account === account && record.network === network)
+    const localRecords = records.filter((record) => record.account === account && record.network === network && record.chainId === device.chainId)
     const key = await deriveLocalSpaceKey(device)
     return await Promise.all(
       localRecords.map(async (record) => ({
@@ -428,13 +504,13 @@ export async function listChatSpaces(account, network, device, indexedDB = globa
   }
 }
 
-export function listTrustedChatDevices(storage = globalThis.localStorage, network, account) {
+export function listTrustedChatDevices(storage = globalThis.localStorage, network, account, chainId) {
   if (!storage || typeof storage.getItem !== 'function') throw new Error('Chat device preferences are unavailable.')
   if (!network || !account) throw new Error('Network and wallet address are required.')
-  const value = storage.getItem(`${network}:chat-trusted-devices:v1:${account}`)
+  const value = storage.getItem(`${network}:${chainId ?? ''}:chat-trusted-devices:v2:${account}`)
   if (value === null) return []
   const parsed = JSON.parse(value)
-  if (!Array.isArray(parsed) || parsed.some((certificate) => certificate?.account !== account || certificate.network !== network))
+  if (!Array.isArray(parsed) || parsed.some((certificate) => certificate?.account !== account || certificate.network !== network || certificate.chainId !== chainId))
     throw new Error('Saved trusted chat devices are invalid.')
   return parsed
 }
@@ -444,7 +520,7 @@ export function trustChatDevice(certificate, storage = globalThis.localStorage) 
     throw new Error('Chat device preferences are unavailable.')
   if (!certificate?.account || !certificate.network || !certificate.deviceId)
     throw new Error('A valid chat device certificate is required.')
-  const key = `${certificate.network}:chat-trusted-devices:v1:${certificate.account}`
+  const key = `${certificate.network}:${certificate.chainId ?? ''}:chat-trusted-devices:v2:${certificate.account}`
   const saved = storage.getItem(key)
   const devices = saved === null ? [] : JSON.parse(saved)
   if (!Array.isArray(devices)) throw new Error('Saved trusted chat devices are invalid.')
@@ -461,15 +537,15 @@ export function trustChatDevice(certificate, storage = globalThis.localStorage) 
   return devices
 }
 
-export function listKnownChatDevices(network, storage = globalThis.localStorage) {
+export function listKnownChatDevices(network, storage = globalThis.localStorage, chainId) {
   if (!storage || typeof storage.getItem !== 'function') throw new Error('Chat device preferences are unavailable.')
   if (!network) throw new Error('A chat network is required.')
-  const value = storage.getItem(knownDevicesKey(network))
+  const value = storage.getItem(knownDevicesKey(network, chainId))
   if (value === null) return []
   const devices = JSON.parse(value)
   if (
     !Array.isArray(devices) ||
-    devices.some((device) => device?.network !== network || !device.account || !device.deviceId)
+    devices.some((device) => device?.network !== network || device.chainId !== chainId || !device.account || !device.deviceId)
   )
     throw new Error('Saved known chat devices are invalid.')
   return devices
@@ -480,7 +556,7 @@ export function rememberChatDevice(certificate, storage = globalThis.localStorag
     throw new Error('Chat device preferences are unavailable.')
   if (!certificate?.account || !certificate.network || !certificate.deviceId)
     throw new Error('A valid chat device certificate is required.')
-  const key = knownDevicesKey(certificate.network)
+  const key = knownDevicesKey(certificate.network, certificate.chainId)
   const saved = storage.getItem(key)
   const devices = saved === null ? [] : JSON.parse(saved)
   if (!Array.isArray(devices)) throw new Error('Saved known chat devices are invalid.')
@@ -490,6 +566,8 @@ export function rememberChatDevice(certificate, storage = globalThis.localStorag
   if (index === -1) devices.push(certificate)
   else devices[index] = certificate
   if (devices.length > KNOWN_DEVICES_LIMIT) devices.splice(0, devices.length - KNOWN_DEVICES_LIMIT)
+  // Discovery is an expendable cache, unlike trusted-device approvals.
+  while (JSON.stringify(devices).length > KNOWN_DEVICE_CACHE_MAX_CHARS && devices.length > 1) devices.shift()
   storage.setItem(key, JSON.stringify(devices))
   return devices
 }

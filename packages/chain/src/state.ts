@@ -23,7 +23,8 @@ import { CanonicalStateQueue, type CanonicalTransition } from './consensus/canon
 import { validateChainLink } from './consensus/chain-link.js'
 import { loadTransactionReference } from './consensus/transaction-reference.js'
 import { publishObserverEvent } from './observer-events.js'
-import { startRecoveryTransport } from './recovery-transport.js'
+import { requestRecoveryContent, startRecoveryTransport } from './recovery-transport.js'
+import { type PqFinalityCertificate, type PqFinalityContext, MAX_PQ_FINALITY_BYTES, finalityKey, decodeVerifiedPqFinality, requirePqFinalityProof } from './consensus/pq-finality-certificate.js'
 
 declare type SyncState = 'syncing' | 'synced' | 'errored' | 'connectionless'
 declare type ChainState = 'loading' | 'loaded'
@@ -187,6 +188,7 @@ export default abstract class State extends Contract {
    * drastic measurement, removes everything!
    */
   async clearAll() {
+    if (this.genesis) throw new Error('PQ ledger reset requires a fresh genesis and separate data root; preserve the signing journal')
     await globalThis.accountsStore.clear()
     await globalThis.chainStore.clear()
     await globalThis.blockStore.clear()
@@ -214,15 +216,90 @@ export default abstract class State extends Contract {
     })
   }
 
+  /** A header's vote eligibility is derived from its already certified parent,
+   * except height zero whose only initial member is the validated genesis creator. */
+  #pqFinalityContext(block: {hash:string;index:number|bigint}, parent?: BlockInMemory): PqFinalityContext {
+    if (!this.genesis) throw new Error('PQ finality requires validated genesis')
+    const index = BigInt(block.index)
+    let committee: string[]
+    if (index === 0n && !parent) {
+      committee = [new ContractMessage(this.genesis.bytecodes.validators).decoded.creator]
+    } else {
+      if (!parent || BigInt(parent.index) + 1n !== index || !Array.isArray(parent.validators)) throw new Error('Missing canonical PQ parent membership')
+      committee = parent.validators.map(v=>v.address)
+    }
+    return {chainId:this.genesis.chainId,validatorsAddress:this.chainAddresses.validators,index:String(index),blockHash:block.hash,committee}
+  }
+
+  async #pqParent(tip: ChainTip): Promise<BlockInMemory | undefined> {
+    if (Number(tip.index) === -1 && tip.hash === '0x0') return undefined
+    const bytes = await globalThis.blockStore.get(tip.hash)
+    const parent = new BlockMessage(bytes)
+    if (await parent.hash() !== tip.hash || BigInt(parent.decoded.index) !== BigInt(tip.index)) throw new Error('Invalid canonical PQ parent bytes')
+    return {...parent.decoded,hash:tip.hash}
+  }
+
+  async #requestPqFinality(context: PqFinalityContext): Promise<Uint8Array> {
+    const peernet = globalThis.peernet
+    const Request = (peernet.protos as PeerProtocols)['peernet-request']
+    const packet = await peernet.prepareMessage(new Request({request:'pq-finality-certificate',requested:new TextEncoder().encode(context.blockHash)}))
+    return requestRecoveryContent(peernet, async (_id, peer) => {
+      const raw = await peer.request(packet.encoded)
+      if (!(raw instanceof Uint8Array) || raw.length > MAX_PQ_FINALITY_BYTES + 65536) throw new Error('Invalid PQ finality response size')
+      const bytes = await decodeResponsePayload(raw)
+      await decodeVerifiedPqFinality(context, bytes)
+      return bytes as Uint8Array
+    }).catch(error=>{throw new Error(`PQ finality certificate unavailable for block ${context.blockHash}`,{cause:error})})
+  }
+
+  protected async requirePqBlockFinality(block: {hash:string;index:number|bigint}, supplied?: PqFinalityCertificate) {
+    if (!this.genesis) return
+    const parent = await this.#pqParent(await this.canonicalTip())
+    const context = this.#pqFinalityContext(block,parent)
+    await requirePqFinalityProof(globalThis.chainStore,context,()=>this.#requestPqFinality(context),supplied)
+  }
+
+  /** A recovery target cannot install a durable marker before the whole proposed
+   * suffix's detached proofs are verified using the signed parent sequence. Each
+   * individual state transition rechecks its proof at the application boundary. */
+  protected async verifyPqRecoveryFinality(blocks: BlockInMemory[], anchor: ChainTip = {index:-1,hash:'0x0'}) {
+    if (!this.genesis || !blocks.length) return
+    let parent = await this.#pqParent(anchor)
+    for (const block of blocks) {
+      if (block.previousHash !== (parent?.hash ?? '0x0')) throw new Error('PQ finality recovery ancestry mismatch')
+      const context = this.#pqFinalityContext(block,parent)
+      await requirePqFinalityProof(globalThis.chainStore,context,()=>this.#requestPqFinality(context))
+      parent=block
+    }
+  }
+
+  #pqFinalityHandler = async (requested: unknown) => {
+    let response=new Uint8Array()
+    try {
+      if (!(requested instanceof Uint8Array) || requested.length>256) throw new Error('Invalid PQ finality request')
+      const key=finalityKey(new TextDecoder('utf-8',{fatal:true}).decode(requested))
+      if (await globalThis.chainStore.has(key)) {
+        const bytes=await globalThis.chainStore.get(key)
+        if (bytes instanceof Uint8Array && bytes.length<=MAX_PQ_FINALITY_BYTES) response=new Uint8Array(bytes)
+      }
+    } catch (error) { debug(`Rejected PQ finality request: ${String((error as Error)?.message ?? error)}`) }
+    return new (globalThis.peernet.protos as PeerProtocols)['peernet-response']({response})
+  }
+
   async init() {
     this.jobber = new Jobber(this.resolveTimeout)
+    if (this.genesis) await globalThis.peernet.addRequestHandler('pq-finality-certificate',this.#pqFinalityHandler)
     await globalThis.peernet.addRequestHandler('lastBlock', this.#lastBlockHandler)
     await globalThis.peernet.addRequestHandler('knownBlocks', this.#knownBlocksHandler)
     await globalThis.peernet.addRequestHandler('chainState', this.#chainStateHandler)
     // Recovery may need block/transaction bodies before chain:ready exists.
     // Start only the data transport. Local, complete history can still recover
     // offline; a missing body waits for startup/discovery with a fixed deadline.
-    void startRecoveryTransport(globalThis.peernet).catch(error => {
+    // Explicit native pinned mode must not report a ready classical/offline
+    // chain when its required authenticated transport cannot start.
+    if ((globalThis.peernet as unknown as {nativePqTransport?:boolean})?.nativePqTransport)
+      await startRecoveryTransport(globalThis.peernet)
+    else void startRecoveryTransport(globalThis.peernet).catch(error => {
       console.warn('[recovery] transport unavailable:', (error as Error)?.message ?? error)
     })
     try {
@@ -269,6 +346,9 @@ export default abstract class State extends Contract {
           history = candidate
         }
       }
+      // Even the locally checkpointed prefix must carry the new protocol's
+      // quorum proof for every block; never treat a checkpoint as a PQ proof.
+      if (this.genesis) await this.verifyPqRecoveryFinality(history)
       this.#blocks = history
       this.#blockHashMap = new Map(history.map(block => [block.hash, block.index]))
       this.knownBlocks = await globalThis.blockStore.keys()
@@ -621,6 +701,7 @@ export default abstract class State extends Contract {
         const target = suffix.at(-1)
         if (!target || Number(target.index) !== remoteIndex)
           throw new Error(`Sync target height does not match block ${remoteBlockHash} at index ${remoteIndex}`)
+        if (this.genesis) await this.verifyPqRecoveryFinality(suffix,localBlock)
         // Resolve and persist only a hash-checked extension before installing its
         // recovery marker. Rejected peer forks must not poison future restarts.
         await this.resolveBlock(remoteBlockHash)

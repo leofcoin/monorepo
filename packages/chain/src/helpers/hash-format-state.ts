@@ -6,11 +6,11 @@ type ReadStore = { has(key: string): Promise<boolean>; get(key: string): Promise
 
 // Run before bootstrap/state initialization. Never silently relabel or clear an
 // existing ledger when adopting incompatible protocol rules.
-export const assertHashFormatState = async (chainStore: ReadStore, stateStore?: ReadStore) => {
+export const assertHashFormatState = async (chainStore: ReadStore, stateStore?: ReadStore, requiredVersion = PROTOCOL_VERSION, exact = false) => {
   if (await chainStore.has('version')) {
     const version = new TextDecoder('utf-8', { fatal: true }).decode(await chainStore.get('version'))
-    if (isBlockProtocolCompatible(version, PROTOCOL_VERSION)) return
-    throw new Error(`stored protocol ${version} is incompatible with runtime protocol ${PROTOCOL_VERSION}; explicit ledger migration or a testnet reset is required (preserve the wallet identity)`)
+    if (exact ? version === requiredVersion : isBlockProtocolCompatible(version, requiredVersion)) return
+    throw new Error(`stored protocol ${version} is incompatible with runtime protocol ${requiredVersion}; explicit ledger migration or a testnet reset is required (preserve the wallet identity)`)
   }
   if (await chainStore.has('lastBlock') || await chainStore.has('recoveryTarget') || await stateStore?.has('lastBlock') ||
     await stateStore?.has('checkpoint:0') || await stateStore?.has('checkpoint:1')) {

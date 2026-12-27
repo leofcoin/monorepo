@@ -6,6 +6,7 @@ import { encodeWire } from '@leofcoin/binary'
 import { CanonicalStateQueue } from '../../src/consensus/canonical-state-queue.ts'
 import { validateChainLink } from '../../src/consensus/chain-link.ts'
 import { publishObserverEvent } from '../../src/observer-events.ts'
+import { publishPeerAnnouncement } from '../../src/peer-publication.ts'
 import {
   compareExecutionTransactions
 } from '../../src/consensus/transaction-pool.ts'
@@ -197,7 +198,7 @@ export const createApplicationHarness = (options = {}) => {
       assert.equal(parent.hash, hash)
       return suffix
     },
-    transactionStore, transactionPoolStore: pool, peernet: globalThis.peernet, encodeWire,
+    transactionStore, transactionPoolStore: pool, peernet: globalThis.peernet, encodeWire, publishPeerAnnouncement,
     console: { log() {}, error() {} }, debug: message => events.push(message),
     compareExecutionTransactions,
     supportsTransactionFees: () => true,

@@ -113,6 +113,27 @@ export default class Store {
     return this.#enqueue('put', async () => this.db.put(this.toKeyPath(key), this.toKeyValue(value)))
   }
 
+  /** Serialized, non-overwriting reservation with a synchronous LevelDB write.
+   * A conflicting or corrupt record is never replaced. Database locking excludes
+   * another process using this same storage directory. */
+  reserveUnique(key: string | Uint8Array | KeyPath, value: string | Uint8Array | KeyValue): Promise<'new'|'existing'> {
+    const path = this.toKeyPath(key), bytes = Uint8Array.from(this.toKeyValue(value))
+    const same = (stored: Uint8Array) => stored.length === bytes.length && stored.every((byte,i)=>byte===bytes[i])
+    if (!bytes.length) return Promise.reject(new Error('Reservation requires a nonempty value'))
+    return this.#enqueue('reserveUnique', async()=>{
+      let existing: Uint8Array | undefined
+      try { existing = await this.db.get(path) } catch (error) { if (!isNotFoundError(error)) throw error }
+      if (existing !== undefined) {
+        if (!same(existing)) throw new Error('Conflicting durable reservation')
+        return 'existing'
+      }
+      await this.db.put(path,bytes,{sync:true})
+      const verified=await this.db.get(path)
+      if (verified===undefined || !same(verified)) throw new Error('Durable reservation readback failed')
+      return 'new'
+    })
+  }
+
   delete(key: string | Uint8Array | KeyPath): Promise<void> {
     return this.#enqueue('delete', async () => this.db.del(this.toKeyPath(key)))
   }

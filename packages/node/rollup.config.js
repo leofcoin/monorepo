@@ -11,6 +11,8 @@ import polyfill from 'rollup-plugin-polyfill-node'
 import esbuild from 'rollup-plugin-esbuild'
 import { readFile, writeFile } from 'fs/promises'
 import { env } from 'process'
+import { resolvePqWalletEntry, injectPqWorkspace, integratedPqBundle, assertClassicalShellNotEager } from './scripts/pq-wallet-bundle.js'
+const pqWalletEntry = await resolvePqWalletEntry()
 const date = new Date()
 const rootNodeModules = join(process.cwd(), '..', '..', 'node_modules')
 const chainBrowserExports = join(process.cwd(), '..', 'chain', 'exports', 'browser')
@@ -26,18 +28,21 @@ const views = [
   ...(await readdir('./src/views/wallet')).map((path) => join('./src/views/wallet', path))
 ]
 
-let index = await readFile('./src/index.html', 'utf-8')
+let index = await injectPqWorkspace(await readFile('./src/index.html', 'utf-8'))
 if (env.NODE_ENV === 'development') {
   index = index.replace(
     '<body>',
     `
   <body>
   <script>
+    // Do not open a dev hot-reload socket in the private PQ or blocked prelaunch mode.
+    if ((localStorage.getItem('leofcoin:selected-network:v1') ?? 'peach') === 'peach') {
     const ws = new WebSocket(location.protocol === 'https:' ? 'wss://' + location.host : 'ws://' + location.host, 'reload-app')
     ws.addEventListener('open', () => {
       ws.addEventListener('message', () => location.reload())
     })
 
+    }
   </script>
   `
   )
@@ -66,7 +71,8 @@ if (env.NODE_ENV === 'development') {
   )
 }
 
-writeFile('./www/index.html', index)
+await writeFile('./www/index.html', index)
+await cp('./src/pq-wallet/wallet.css', './www/pq-wallet.css')
 
 // const templates = (await readdir('./src/templates')).map(path => join('./src/templates', path))
 // const cleanWWW = async (dir) => {
@@ -105,8 +111,9 @@ await Promise.all([
 await cp(chainBrowserExports, 'www/chain', { recursive: true })
 
 export default [
+  integratedPqBundle(pqWalletEntry),
   {
-    input: ['./src/shell.ts', './src/controllers/browser-node-tabs.js', './src/controllers/browser-node-follower.js', ...views, join(storageExports, 'storage.js')],
+    input: ['./src/browser-bootstrap.js', './src/shell.ts', './src/controllers/browser-node-tabs.js', './src/controllers/browser-node-follower.js', ...views, join(storageExports, 'storage.js')],
     output: {
       dir: './www',
       format: 'es'
@@ -146,7 +153,8 @@ export default [
         '@build': BUILD,
         '@version': packagesJSON.version,
         './exports/browser/workers/machine-worker.js': 'workers/machine-worker.js'
-      })
+      }),
+      assertClassicalShellNotEager()
     ]
   },
   {

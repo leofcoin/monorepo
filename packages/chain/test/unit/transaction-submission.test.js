@@ -156,9 +156,9 @@ const signatureHarness = (Verifier = MultiWallet) => {
   }`
   let network = 'leofcoin:peach'
   const Signatures = new Function(
-    'TransactionMessage', 'MultiWallet', 'fromBase58', 'createTransactionHash', 'sha256', 'bytesToHex',
+    'TransactionMessage', 'loadClassicalWallet', 'fromBase58', 'createTransactionHash', 'sha256', 'bytesToHex',
     'chainNetwork', ts.transpile(code, { target: ts.ScriptTarget.ES2022 })
-  )(TransactionMessage, Verifier, fromBase58, createTransactionHash, sha256, bytesToHex, () => network)
+  )(TransactionMessage, async () => Verifier, fromBase58, createTransactionHash, sha256, bytesToHex, () => network)
   return { instance: new Signatures(), setNetwork(value) { network = value } }
 }
 

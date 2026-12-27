@@ -1,5 +1,6 @@
 import { encodeWire, decodeWire } from '@leofcoin/binary'
-import { verifyDeviceCertificate, sealDirectMessage, createSpaceKey } from './chat-security.js'
+import { verifyDeviceCertificate, sealDirectMessage, createSpaceKey, signChatBytes, verifyChatBytes, MAX_SPACE_CONTROL_BYTES } from './chat-security.js'
+import { MAX_SPACE_INVITATION_BYTES, MAX_SPACE_INVITATION_TEXT } from './chat-protocol.js'
 import { loadManagedChatSpaces, saveManagedChatSpaces, managedSpacesStorageKey } from './chat-device-store.js'
 
 const PROTOCOL = 'lfc-spaces:1'
@@ -8,15 +9,15 @@ const MAX_INVITES = 20
 const MAX_CHANNELS = 12
 const WEEK = 7 * 86400000
 const sameDevice = (a, b) => a?.account === b?.account && a?.deviceId === b?.deviceId &&
-  a?.signingKey === b?.signingKey && a?.encryptionKey === b?.encryptionKey
+  a?.signingKey === b?.signingKey && a?.encryptionKey === b?.encryptionKey && a?.network === b?.network && a?.chainId === b?.chainId
 const bytes = value => Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), ch => ch.charCodeAt(0))
 const base64 = value => btoa(Array.from(value, byte => String.fromCharCode(byte)).join(''))
 const token = value => base64(value).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 const sorted = value => Array.isArray(value) ? value.map(sorted) : value && typeof value === 'object' && !(value instanceof Uint8Array)
   ? Object.fromEntries(Object.keys(value).sort().map(key => [key, sorted(value[key])])) : value
 const unsigned = ({ signature, ...document }) => document
-const documentBytes = document => encodeWire('space-document', sorted(document), { maxBytes: 12000 })
-const fingerprint = async key => token(new Uint8Array(await crypto.subtle.digest('SHA-256', key)))
+const documentBytes = document => encodeWire('space-document', sorted(document), { maxBytes: MAX_SPACE_CONTROL_BYTES })
+const fingerprint = async key => token(new Uint8Array(await crypto.subtle.digest('SHA-512', key)))
 const boundedText = (value, max = 128) => typeof value === 'string' && value.length > 0 && value.length <= max
 const defaultChannel = () => ({ id: 'general', name: 'algemeen', topic: '', archived: false, version: 'initial' })
 const channelName = value => String(value ?? '').normalize('NFKC').trim().toLowerCase().replace(/\s+/g, '-')
@@ -82,22 +83,19 @@ function channelMutation(manifest, operation) {
 }
 
 async function sign(document, device) {
-  const signature = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' },
-    device.keys.signing.privateKey, documentBytes(document)))
+  const signature = signChatBytes(documentBytes(document), device.keys.signing.privateKey, 'space-document')
   return { ...document, signature: token(signature) }
 }
 
-async function verify(document, certificate, network) {
+async function verify(document, certificate, network, chainId) {
   try {
-    if (!document || typeof document.signature !== 'string' || !(await verifyDeviceCertificate(certificate, network))) return false
-    const key = await crypto.subtle.importKey('raw', bytes(certificate.signingKey),
-      { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify'])
-    return await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key,
-      bytes(document.signature), documentBytes(unsigned(document)))
+    if (!document || typeof document.signature !== 'string' || document.signature.length > 6200 ||
+      !(await verifyDeviceCertificate(certificate, network, chainId))) return false
+    return verifyChatBytes(documentBytes(unsigned(document)), bytes(document.signature), bytes(certificate.signingKey), 'space-document')
   } catch { return false }
 }
 
-export async function verifySpaceInvitation(invite, network, { now = Date.now(), allowExpired = false } = {}) {
+export async function verifySpaceInvitation(invite, network, { now = Date.now(), allowExpired = false, chainId } = {}) {
   if (invite?.protocol !== PROTOCOL || invite.kind !== 'invitation' || invite.network !== network ||
     !boundedText(invite.spaceId) || !boundedText(invite.name, 80) || !boundedText(invite.id) ||
     invite.ownerAccount !== invite.authority?.account || !Number.isSafeInteger(invite.createdAt) ||
@@ -106,22 +104,22 @@ export async function verifySpaceInvitation(invite, network, { now = Date.now(),
     (!allowExpired && invite.expiresAt <= now) ||
     Object.keys(invite).sort().join(',') !== 'authority,createdAt,expiresAt,id,kind,name,network,ownerAccount,protocol,signature,spaceId')
     throw new Error('This Space invitation is invalid, expired or belongs to another network.')
-  if (!(await verify(invite, invite.authority, network))) throw new Error('The Space invitation signature is invalid.')
+  if (!(await verify(invite, invite.authority, network, chainId))) throw new Error('The Space invitation signature is invalid.')
   return invite
 }
 
-export function encodeSpaceInvitation(invite) { return token(encodeWire('space-invitation', invite, { maxBytes: 9000 })) }
+export function encodeSpaceInvitation(invite) { return token(encodeWire('space-invitation', invite, { maxBytes: MAX_SPACE_INVITATION_BYTES })) }
 
 export async function parseSpaceInvitation(value, network, options) {
-  if (typeof value !== 'string' || value.length > 16000) throw new Error('Paste a valid Space invitation.')
+  if (typeof value !== 'string' || value.length > MAX_SPACE_INVITATION_TEXT) throw new Error('Paste a valid Space invitation.')
   let data = value.trim()
   if (data.includes('#')) {
     const hash = new URL(data).hash
     if (!hash.startsWith('#!/chat?')) throw new Error('This link is not a Space invitation.')
     data = new URLSearchParams(hash.slice('#!/chat?'.length)).get('invite') || ''
   }
-  if (!/^[A-Za-z0-9_-]{1,12000}$/.test(data)) throw new Error('Paste a valid Space invitation.')
-  return verifySpaceInvitation(decodeWire('space-invitation', bytes(data), { maxBytes: 9000 }), network, options)
+  if (data.length > 4 * Math.ceil(MAX_SPACE_INVITATION_BYTES / 3) || !/^[A-Za-z0-9_-]+$/.test(data)) throw new Error('Paste a valid Space invitation.')
+  return verifySpaceInvitation(decodeWire('space-invitation', bytes(data), { maxBytes: MAX_SPACE_INVITATION_BYTES }), network, options)
 }
 
 export function spaceInvitationLink(invite, base = globalThis.location?.href) {
@@ -131,20 +129,20 @@ export function spaceInvitationLink(invite, base = globalThis.location?.href) {
   return url.href
 }
 
-async function verifyManifest(manifest, network) {
+async function verifyManifest(manifest, network, chainId) {
   if (manifest?.protocol !== PROTOCOL || manifest.kind !== 'membership' || manifest.network !== network ||
     !boundedText(manifest.spaceId) || !boundedText(manifest.name, 80) || !boundedText(manifest.epoch) ||
     !Number.isSafeInteger(manifest.revision) || manifest.revision < 1 ||
-    !boundedText(manifest.keyHash, 64) || manifest.ownerAccount !== manifest.authority?.account ||
+    !boundedText(manifest.keyHash, 86) || manifest.ownerAccount !== manifest.authority?.account ||
     !Array.isArray(manifest.members) || !manifest.members.length || manifest.members.length > MAX_MEMBERS ||
     !Array.isArray(manifest.grants) || manifest.grants.length !== manifest.members.length ||
     manifest.members.some(member => manifest.grants.filter(grant => grant.account === member.account && grant.deviceId === member.deviceId && boundedText(grant.requestId)).length !== 1) ||
     !manifest.members.some(member => sameDevice(member, manifest.authority)) ||
     new Set(manifest.members.map(member => `${member.account}:${member.deviceId}`)).size !== manifest.members.length ||
     !validFeatures(manifest) ||
-    !(await verify(manifest, manifest.authority, network))) throw new Error('Invalid Space membership authority or revision.')
+    !(await verify(manifest, manifest.authority, network, chainId))) throw new Error('Invalid Space membership authority or revision.')
   for (const member of manifest.members) {
-    if (!(await verifyDeviceCertificate(member, network))) throw new Error('Invalid Space member device certificate.')
+    if (!(await verifyDeviceCertificate(member, network, chainId))) throw new Error('Invalid Space member device certificate.')
   }
   return manifest
 }
@@ -194,11 +192,11 @@ export class ChatSpaces {
       if (state.status === 'joined' && (!state.manifest || !(state.keyBytes instanceof Uint8Array) || state.keyBytes.length !== 32))
         throw new Error('Joined Space is missing verified membership or its key.')
       if (state.manifest) {
-        await verifyManifest(state.manifest, this.#device.network)
+        await verifyManifest(state.manifest, this.#device.network, this.#device.chainId)
         if (state.status === 'joined' && (!sameDevice(state.manifest.authority, this.#device.certificate) &&
           !state.manifest.members.some(member => sameDevice(member, this.#device.certificate)))) throw new Error('This device is not a Space member.')
         if (state.keyBytes && await fingerprint(state.keyBytes) !== state.manifest.keyHash) throw new Error('Saved Space key does not match membership.')
-      } else await verifySpaceInvitation(state.invitation, this.#device.network, { allowExpired: true })
+      } else await verifySpaceInvitation(state.invitation, this.#device.network, { allowExpired: true, chainId: this.#device.chainId })
     }
     return states
   }
@@ -253,7 +251,7 @@ export class ChatSpaces {
       sender: { account: this.#device.account, deviceId: this.#device.deviceId },
       senderCertificate: this.#device.certificate, senderSigningKey: this.#device.keys.signing.privateKey,
       recipient: { account: recipient.account, deviceId: recipient.deviceId, network: this.#device.network },
-      recipientCertificate: recipient, recipientEncryptionKey: bytes(recipient.encryptionKey) }))
+      recipientCertificate: recipient, recipientEncryptionKey: bytes(recipient.encryptionKey), chainId: this.#device.chainId }))
   }
 
   async #membership(state, members, grants = state.manifest.grants) {
@@ -388,7 +386,7 @@ export class ChatSpaces {
   }
 
   async offer(invite, recipient) {
-    await verifySpaceInvitation(invite, this.#device.network)
+    await verifySpaceInvitation(invite, this.#device.network, { chainId: this.#device.chainId })
     await this.#mutate(async states => { const state = this.#get(states, invite.spaceId); this.#owner(state)
       if (!state.invites.some(item => item.signature === invite.signature)) throw new Error('Invitation is no longer active.')
       await this.#queue(state, recipient, { kind: 'offer', invitation: invite })
@@ -397,8 +395,8 @@ export class ChatSpaces {
   }
 
   async requestJoin(value) {
-    const invite = typeof value === 'string' ? await parseSpaceInvitation(value, this.#device.network)
-      : await verifySpaceInvitation(value, this.#device.network)
+    const invite = typeof value === 'string' ? await parseSpaceInvitation(value, this.#device.network, { chainId: this.#device.chainId })
+      : await verifySpaceInvitation(value, this.#device.network, { chainId: this.#device.chainId })
     if (invite.ownerAccount === this.#device.account) throw new Error('Use the original owner device for this Space.')
     await this.#mutate(async states => {
       let state = states.find(item => (item.manifest || item.invitation).spaceId === invite.spaceId)
@@ -487,11 +485,11 @@ export class ChatSpaces {
   }
 
   async receive(control, sender) {
-    if (control?.protocol !== PROTOCOL || !(await verifyDeviceCertificate(sender, this.#device.network)))
+    if (control?.protocol !== PROTOCOL || !(await verifyDeviceCertificate(sender, this.#device.network, this.#device.chainId)))
       throw new Error('Invalid Space control sender.')
     await this.#mutate(async states => {
       if (control.kind === 'offer') {
-        const invite = await verifySpaceInvitation(control.invitation, this.#device.network)
+        const invite = await verifySpaceInvitation(control.invitation, this.#device.network, { chainId: this.#device.chainId })
         if (!sameDevice(sender, invite.authority)) throw new Error('Only the Space owner can send this offer.')
         const existing = states.find(state => (state.manifest || state.invitation).spaceId === invite.spaceId)
         if (existing) {
@@ -504,7 +502,7 @@ export class ChatSpaces {
         return
       }
       if (control.kind === 'join') {
-        const invite = await verifySpaceInvitation(control.invitation, this.#device.network)
+        const invite = await verifySpaceInvitation(control.invitation, this.#device.network, { chainId: this.#device.chainId })
         const state = this.#get(states, invite.spaceId); this.#owner(state)
         if (!boundedText(control.requestId) || !state.invites.some(item => item.id === invite.id && item.signature === invite.signature))
           throw new Error('This invitation has been revoked or is unknown.')
@@ -514,7 +512,7 @@ export class ChatSpaces {
         return
       }
       if (control.kind === 'membership') {
-        const manifest = await verifyManifest(control.manifest, this.#device.network)
+        const manifest = await verifyManifest(control.manifest, this.#device.network, this.#device.chainId)
         const state = this.#get(states, manifest.spaceId)
         const authority = (state.manifest || state.invitation).authority
         if (!sameDevice(sender, authority) || !sameDevice(manifest.authority, authority)) throw new Error('The Space owner identity changed.')

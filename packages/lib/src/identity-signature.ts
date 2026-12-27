@@ -1,4 +1,3 @@
-import MultiWallet from '@leofcoin/multi-wallet'
 import { fromBase58 } from '@vandeurenglenn/typed-array-utils'
 import { PQ_NETWORK, verifyPqDigest } from './pq.js'
 
@@ -15,6 +14,7 @@ export async function verifyIdentityDigest(
     } catch { return false }
   }
   if (typeof address !== 'string' || address.startsWith('lfc-pq')) return false
+  const {default: MultiWallet} = await import('@leofcoin/multi-wallet')
   const verifier = new MultiWallet(network)
   await verifier.fromAddress(address, undefined, network)
   return await verifier.verify(fromBase58(signature), digest)

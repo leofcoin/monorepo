@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Leofcoin · H3 compact-address test wallet</title>
+  <link rel="stylesheet" href="./wallet.css">
+  <script type="module" src="./wallet.js"></script>
+</head>
+<body>
+  <main id="pq-wallet-main">
+    <header><span>LEOFCOIN / PRE-LAUNCH</span><h1>H3 compact-address wallet</h1><p>ML-DSA-87 · 30-word LFR4 recovery · SHA3-384 checksummed addresses</p></header>
+    <aside role="note">Private disposable testing only. No mainnet. No real funds. H3 uses a new account and recovery format; older v8/H2 profiles are not opened or migrated.</aside>
+    <p id="status" role="status" aria-live="polite">Loading isolated H3 wallet…</p>
+    <section><h2>1. Create or recover an account</h2>
+      <label>New account index<input id="account-index" type="number" min="0" max="4294967295" value="0"></label>
+      <button id="create" type="button">Create H3 wallet</button>
+      <label>30-word LFR4 recovery phrase<textarea id="recovery-input" autocomplete="off" spellcheck="false" maxlength="4096"></textarea></label>
+      <button id="recover" type="button">Recover H3 wallet</button>
+      <h3>New recovery phrase</h3><pre id="generated-recovery" class="recovery"></pre>
+      <button id="hide-recovery" type="button">Hide recovery phrase</button>
+      <div class="receive-card"><label>Receive address (complete, not shortened)<input id="receive-address" readonly spellcheck="false" autocomplete="off" aria-label="Complete compact H3 receive address"></label>
+      <button id="copy-address" type="button" disabled>Copy full address</button><p>Share the address, never the recovery phrase or signing key.</p></div>
+      <pre id="wallet-info" aria-label="Current wallet public details"></pre>
+    </section>
+    <section><h2>2. Verify testnet genesis</h2>
+      <label>Canonical H3 genesis binary (max 4 MiB)<input id="genesis-file" type="file" accept=".bin,application/octet-stream"></label>
+      <label>Independently verified H3 chain ID<input id="expected-chain-id" autocomplete="off" maxlength="160" spellcheck="false"></label>
+      <button id="bind-genesis" type="button">Validate genesis and bind account</button>
+      <p>Verify the complete chain ID independently. The offline wallet never starts network discovery or a validator.</p>
+    </section>
+    <section><h2>3. Encrypt or reopen an account</h2>
+      <label>Profile password (at least 12 characters)<input id="password" type="password" autocomplete="off" maxlength="1024"></label>
+      <button id="download-profile" type="button" disabled>Encrypt and download profile</button>
+      <label>Existing encrypted H3 profile JSON (max 16 KB)<input id="profile-file" type="file" accept="application/json,.json"></label>
+      <button id="select-profile" type="button" disabled>Verify and unlock profile</button>
+      <div id="saved-profiles-panel" hidden>
+        <h3>Saved encrypted H3 profiles</h3>
+        <label>Choose saved account<select id="saved-profile"><option value="">Select an encrypted profile</option></select></label>
+        <button id="unlock-saved-profile" type="button" disabled>Unlock selected H3 account</button>
+        <button id="save-profile" type="button" disabled>Save encrypted profile locally</button>
+        <p id="profile-catalog-status" role="status">Only encrypted chain-bound files are saved. Old profile storage is untouched.</p>
+      </div>
+      <button id="close-wallet" type="button">Close wallet and reload</button>
+    </section>
+    <section><h2>4. Sign a native-token test transfer</h2>
+      <p>Download exact signed binary bytes, never broadcast automatically. Check the recipient, amount, current nonce and timestamp.</p>
+      <label>Full compact H3 recipient address<input id="recipient" maxlength="76" spellcheck="false" autocomplete="off"></label>
+      <label>Amount (positive integer base units)<input id="amount" inputmode="numeric" maxlength="78"></label>
+      <label>Explicit nonce<input id="nonce" type="number" min="1" step="1"></label>
+      <label>Explicit Unix timestamp (milliseconds)<input id="timestamp" type="number" min="1" step="1"></label>
+      <button id="sign-transfer" type="button" disabled>Sign and download binary transfer</button>
+    </section>
+  </main>
+</body>
+</html>

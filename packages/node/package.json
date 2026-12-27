@@ -6,6 +6,9 @@
   "type": "module",
   "scripts": {
     "serve": "node ./server.js",
+    "build:pq-wallet": "node ./scripts/build-pq-wallet.js",
+    "serve:pq-wallet": "node ./scripts/serve-pq-wallet.js",
+    "test:pq-wallet": "cross-env LEOFCOIN_REQUIRE_PQ_H3_WALLET_TESTS=1 node --test ./test/pq-h3-wallet-interface.test.js",
     "build:monaco": "rollup -c rollup.monaco.config.js",
     "watch": "cross-env NODE_ENV=development rollup -c rollup.dev.config.js -w",
     "build": "cross-env NODE_ENV=production rollup -c",
@@ -64,6 +67,7 @@
     "@lit/context": "^1.1.6",
     "@material/web": "^2.4.1",
     "@noble/hashes": "^2.2.0",
+    "@noble/post-quantum": "0.7.1",
     "@vandeurenglenn/base58": "^1.1.9",
     "@vandeurenglenn/custom-elements": "^0.1.22",
     "@vandeurenglenn/flex-elements": "^1.4.0",

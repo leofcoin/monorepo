@@ -1,3 +1,5 @@
+import { assertResearchH2Inactive } from '@leofcoin/networks'
+
 export const CHAIN_ID_SCHEMA = 'leofcoin:chain-identity:v1'
 export const GENESIS_CONTRACT_NAMES = ['contractFactory', 'nativeToken', 'nameService', 'validators'] as const
 export type GenesisContracts = Record<typeof GENESIS_CONTRACT_NAMES[number], string> & { dexFactory?: string }
@@ -10,6 +12,7 @@ export const assertChainId = (value: unknown): string => {
 
 /** Bind identity to immutable genesis artifacts, not the current tip, label or endpoints. */
 export const createChainIdentity = async (network: string, contracts: GenesisContracts): Promise<ChainIdentity> => {
+  assertResearchH2Inactive(network)
   if (typeof network !== 'string' || !/^[a-z0-9][a-z0-9:-]{0,79}$/.test(network)) throw new Error('Invalid genesis network namespace')
   const genesisContracts = {} as GenesisContracts
   const names = [...GENESIS_CONTRACT_NAMES, ...(Object.hasOwn(contracts ?? {}, 'dexFactory') ? ['dexFactory'] : [])] as Array<keyof GenesisContracts>

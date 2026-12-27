@@ -103,3 +103,13 @@ test('self/disconnected/invalid connections are ignored and slow failures cannot
   }), 'body')
   assert.deepEqual(queried.sort(), ['empty', 'provider'])
 })
+
+test('native pinned mesh with no Stars waits for an authenticated late provider', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const peer = { id:'self', stars:[], nativePqTransport:true, connections:{}, start:async()=>{} }
+  let settled=false
+  const result=requestRecoveryContent(peer,async id=>id).then(value=>{settled=true;return value})
+  await turn();assert.equal(settled,false)
+  peer.connections.pinned=connection();t.mock.timers.tick(100)
+  assert.equal(await result,'pinned')
+})

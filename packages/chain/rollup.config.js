@@ -26,11 +26,42 @@ const browserCrypto = {
   }
 }
 
+// The same native/browser entrypoints serve explicit PQ and classical
+// configurations. They must not statically load the classical wallet graph.
+const assertNoEagerLegacyWallet = entryNames => ({
+  name: 'assert-no-eager-legacy-wallet',
+  generateBundle(_output,bundle){
+    const roots=Object.values(bundle).filter(chunk=>chunk.type==='chunk'&&chunk.isEntry&&entryNames.some(name=>chunk.facadeModuleId?.endsWith('/src/'+name)))
+    if(roots.length!==entryNames.length)this.error('Missing chain entry for static wallet isolation check')
+    const forbidden=id=>/(?:^|\/)(?:@leofcoin\/(?:multi-wallet|generate-account|identity-utils)|multi-signature)(?:\/|$)/.test(id)||
+      /(?:^|\/)@leofcoin\/peernet\/(?:exports\/)?(?:browser\/)?(?:identity|generate-account)(?:[-.]|$)/.test(id)
+    const seen=new Set()
+    const visit=name=>{
+      if(seen.has(name))return
+      seen.add(name)
+      const chunk=bundle[name]
+      if(!chunk||chunk.type!=='chunk'){
+        if(forbidden(name))this.error('Eager classical wallet import in Chain: '+name)
+        return
+      }
+      for(const module of Object.keys(chunk.modules))if(forbidden(module))this.error('Eager classical wallet module in Chain: '+module)
+      for(const dependency of chunk.imports)visit(dependency)
+    }
+    for(const root of roots)visit(root.fileName)
+  }
+})
+
 export default [
   {
     input: [
       './src/chain.ts',
       './src/pq.ts',
+      './src/pq-h2-ledger.ts',
+      './src/pq-h3-ledger.ts',
+      './src/pq-h3-validator-journal.ts',
+      './src/pq-h3-private-consensus.ts',
+      './src/pq-h2-validator-journal.ts',
+      './src/pq-h2-private-consensus.ts',
       './src/node.ts',
       './src/star-namespace.ts',
       './src/recovery-transport.ts',
@@ -56,7 +87,8 @@ export default [
       modify({
         '@leofcoin/workers/machine-worker.js': 'workers/machine-worker.js',
         '@leofcoin/workers/src/block-worker.js': 'block-worker.js'
-      })
+      }),
+      assertNoEagerLegacyWallet(['node.ts','chain.ts','pq.ts'])
     ]
   },
   {
@@ -95,7 +127,8 @@ export default [
       modify({
         '@leofcoin/workers/machine-worker.js': 'workers/machine-worker.js',
         '@leofcoin/workers/block-worker.js': 'block-worker.js'
-      })
+      }),
+      assertNoEagerLegacyWallet(['node-browser.ts','chain.ts','pq.ts'])
     ]
   },
   {

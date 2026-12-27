@@ -31,7 +31,11 @@ launchers.
   legacy MultiSignature header. Signatures are randomized; key recovery is
   deterministic. Existing hash/resource limits still constrain overall
   security and throughput; ML-DSA-87 alone does not establish a system-wide
-  category-5 security guarantee.
+  category-5 security guarantee. The installed canonical hash path was
+  measured as SHA-256 despite its historical Keccak-256 codec metadata.
+  A separate full-width offline research profile is documented in
+  [pq-hash-profile-research.md](pq-hash-profile-research.md); it is not
+  compatible with or activated by this existing protocol.
 - Transactions, proposal/prevote/precommit authentication, and producer proofs
   enforce PQ-only verification. Classical networks reject PQ addresses. There
   is no algorithm fallback or signature-suffix truncation in the PQ path.
@@ -42,7 +46,25 @@ launchers.
   randomness source; do not substitute the last block hash or local entropy.
   Peer transport encryption and authentication are not upgraded by this ledger
   signature scheme. See [transport prelaunch policy](pq-transport-prelaunch.md)
-  and [mainnet readiness](pq-mainnet-readiness.md).
+  [TypeScript beacon research](pq-beacon-research.md), and
+  [mainnet readiness](pq-mainnet-readiness.md).
+
+The private PQ protocol now defaults to `0.12.0`, requiring a detached canonical
+quorum certificate before application (including recovery/replay) and a native
+fsynced signer/round journal for participation. Signed validRound proposals
+carry verified prevote evidence; later proposers re-use the exact certified
+block, and a recovered lock must not be cleared by a timeout. The private phase driver
+now uses signed nil votes, quorum-triggered phase progression and bounded
+authenticated higher-round catch-up; exact signed wire bytes persist before
+publish and are reverified/replayed on restart. If a durable decision exists
+without signed bytes, the native signer completes only that exact decision
+after checking the current canonical coordinate and the required authenticated
+archive and lock/proof evidence. Missing evidence fails closed; existing
+signed bytes are never replaced. Nil cannot form finality. Do not reopen an older
+`0.9.0`/`0.10.0`/`0.11.0` PQ ledger as the new protocol. Create a fresh experimental genesis/root;
+preserve existing wallet and journal data. Peach remains on its classical
+profile. Mainnet is blocked, and the cross-round consensus proof, real beacon,
+public/browser network and independent review remain launch gates.
 
 ## Genesis and startup (Node API)
 

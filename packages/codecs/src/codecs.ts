@@ -204,12 +204,23 @@ export type CodecEntry = {
   hashAlg: string
 }
 
+// Reserved, research-only typed SHA3-512 content digests. These are not
+// message encodings and must never be hashed through legacy CodecHash.
+// The nonnumeric algorithm marker also makes old suffix dispatch reject them.
+export const pqH2HashCodecs = Object.freeze([
+  Object.freeze({ name: 'pq-h2-research-contract-hash', codec: 0x6c680001, hashAlg: 'sha3-512-explicit' }),
+  Object.freeze({ name: 'pq-h2-research-chain-hash', codec: 0x6c680002, hashAlg: 'sha3-512-explicit' }),
+  Object.freeze({ name: 'pq-h2-research-transaction-hash', codec: 0x6c680003, hashAlg: 'sha3-512-explicit' }),
+  Object.freeze({ name: 'pq-h2-research-block-hash', codec: 0x6c680004, hashAlg: 'sha3-512-explicit' })
+])
+
 const codecs: CodecEntry[] = [
   ...internalCodecs,
   ...blockchainCodecs,
   ...consensusCodecs,
   ...socialCodecs,
-  ...peernetCodecs
+  ...peernetCodecs,
+  ...pqH2HashCodecs
 ]
 
 export default codecs

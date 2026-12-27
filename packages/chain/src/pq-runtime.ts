@@ -1,3 +1,4 @@
+import { assertPrelaunchNetwork, assertResearchH2Inactive, MAINNET_PRELAUNCH_BLOCKED } from '@leofcoin/networks'
 import { isPqIdentityProvider, PQ_NETWORK } from '@leofcoin/lib/pq'
 import { assertPqGenesis, type PqGenesis } from '@leofcoin/lib/pq-genesis'
 
@@ -8,31 +9,21 @@ import { assertPqGenesis, type PqGenesis } from '@leofcoin/lib/pq-genesis'
  * establish that capability. Keep production unavailable until the transport
  * implementation and launch prerequisites are reviewed and verified together.
  */
-export const MAINNET_TRANSPORT_BLOCKED =
-  'Leofcoin mainnet is not launched: verified post-quantum transport is required before launch'
+export const MAINNET_TRANSPORT_BLOCKED = MAINNET_PRELAUNCH_BLOCKED
 
 export const CURRENT_PEER_TRANSPORT_SECURITY = Object.freeze({
   postQuantum: false,
   profile: 'classical-transport' as const
 })
 
-export function assertPrelaunchTransportNetwork(network?: unknown, networkVersion?: unknown) {
-  const mainnet = (value: string) => value.trim().toLowerCase() === 'mainnet'
-  if (typeof networkVersion === 'string' && mainnet(networkVersion)) throw new Error(MAINNET_TRANSPORT_BLOCKED)
-  if (network === undefined) return
-  if (typeof network !== 'string' || !network.trim()) throw new Error('Invalid chain network')
-  const parts = network.trim().split(':')
-  // The SDK formerly assigned the mainnet namespace to a bare network name.
-  // Reject that alias too; no implicit production network before launch.
-  if (parts.length === 1 || parts.some(mainnet)) throw new Error(MAINNET_TRANSPORT_BLOCKED)
-  if (parts.length !== 2 || parts.some(part => !part)) throw new Error('Invalid chain network')
-}
+export const assertPrelaunchTransportNetwork = assertPrelaunchNetwork
 
 // One node per realm. Never release a reservation after failure: stores may have opened.
 let reservation: { chainId: string; chainStarted: boolean } | undefined
 
 export function reserveNode(config: { network?: string; genesis?: PqGenesis; identity?: unknown }) {
   if (reservation) throw new Error('PQ realm already reserved; use a new process/isolated browser realm')
+  assertResearchH2Inactive(config.network,config.genesis?.network)
   const identity = config.identity
   const selectedAccount = identity && typeof identity === 'object'
     ? (identity as { selectedAccount?: unknown }).selectedAccount
@@ -62,11 +53,15 @@ export function reserveChain(network?: string, genesis?: PqGenesis, networkVersi
   // Check both the requested ledger and the active peer namespace, before any
   // store/bootstrap work, so neither the legacy alias nor an omitted option
   // can accidentally activate the prelaunch production namespace.
+  assertResearchH2Inactive(genesis?.network)
   assertPrelaunchTransportNetwork(network, networkVersion)
   const activePeer = globalThis.peernet as { ledgerNetwork?: string; network?: string } | undefined
   assertPrelaunchTransportNetwork(activePeer?.ledgerNetwork)
   assertPrelaunchTransportNetwork(activePeer?.network)
-  if (network !== PQ_NETWORK) return
+  if (network !== PQ_NETWORK) {
+    if (genesis !== undefined) throw new Error('PQ genesis forbidden on classical chains')
+    return
+  }
   assertPqGenesis(genesis)
   const realm = globalThis as typeof globalThis & Record<string, unknown>
   const peer = realm.peernet

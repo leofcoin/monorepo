@@ -2,6 +2,7 @@ import { LitElement, html, css } from 'lit'
 import { customElement, property, state } from 'lit/decorators.js'
 import type { WalletAccount } from '../controllers/identity.js'
 import * as qrcode from 'qrcode'
+import { verifyChainIdentity } from '@leofcoin/lib/chain-identity'
 import {
   addChatFriend,
   listChatFriends,
@@ -17,12 +18,13 @@ import {
   trustChatDevice
 } from '../controllers/chat-device-store.js'
 import { createChatTransport } from '../controllers/chat-transport.js'
+import { MAX_SPACE_INVITATION_TEXT } from '../controllers/chat-protocol.js'
 import {
   createDeliveryReceipt,
   openDirectMessage,
   openSpaceMessage,
   sealDirectMessage,
-  sealSpaceMessage
+  sealSpaceMessage, requiresPqChatAccount
 } from '../controllers/chat-security.js'
 import { errorMessage } from '../controllers/transfer.js'
 import { getSelectedNetwork } from '../network-selection.js'
@@ -48,6 +50,7 @@ interface ChatSpace {
 interface ChatCertificate {
   account: string
   network: string
+  chainId?: string
   deviceId: string
   peerId?: string
   encryptionKey: string
@@ -58,12 +61,15 @@ interface ChatCertificate {
 interface ChatDevice {
   account: string
   network: string
+  chainId?: string
   peerId: string
   deviceId: string
   certificate: ChatCertificate
   keys: {
-    encryption: { privateKey: CryptoKey; publicKey: Uint8Array }
-    signing: { privateKey: CryptoKey; publicKey: Uint8Array }
+    encryption: { privateKey: Uint8Array; publicKey: Uint8Array }
+    signing: { privateKey: Uint8Array; publicKey: Uint8Array }
+    storageKey: CryptoKey
+    wrappingKey: CryptoKey
   }
 }
 
@@ -320,10 +326,18 @@ export class ChatView extends LitElement {
     this.#requestedWallet = identityKey
     this.error = ''
     try {
+      let chainId: string | undefined
+      if (requiresPqChatAccount(network)) {
+        const chain = globalThis.chain
+        if (!chain || typeof chain.getChainIdentity !== 'function') throw Error('A locally validated PQ chain must be running to use chat.')
+        const verified = await verifyChainIdentity(await chain.getChainIdentity())
+        if (globalThis.chain !== chain || verified.network !== network) throw Error('The active local chain does not match the selected chat network.')
+        chainId = verified.chainId
+      }
       const signer = await globalThis.identityController.signer(account)
       const device = await loadOrCreateChatDevice({
         account,
-        network,
+        network, chainId,
         peerId: globalThis.peernet.id || account,
         signWithAccount: signer.sign
       })
@@ -336,7 +350,7 @@ export class ChatView extends LitElement {
         this.error = `Chat history could not be opened: ${errorMessage(error)}`
       }
       trustChatDevice(device.certificate)
-      this.devices = listKnownChatDevices(network)
+      this.devices = listKnownChatDevices(network, globalThis.localStorage, this.device?.chainId)
       this.friends = listChatFriends(network, account)
       this.#legacySpaces = await listChatSpaces(account, network, device)
       this.#spaces = new ChatSpaces({ device, send: async envelope => {
@@ -347,7 +361,7 @@ export class ChatView extends LitElement {
       await this.#spaces.refresh()
       this.#transport = createChatTransport({
         peernet: globalThis.peernet,
-        network,
+        network, chainId,
         identityProvider: async () => ({
           account: this.device?.account,
           peerId: this.device?.peerId,
@@ -388,7 +402,7 @@ export class ChatView extends LitElement {
     }
     if (event.type === 'device' && event.certificate) {
       rememberChatDevice(event.certificate)
-      this.devices = listKnownChatDevices(network)
+      this.devices = listKnownChatDevices(network, globalThis.localStorage, this.device?.chainId)
       await this.#spaces?.flush()
       if (this.selectedFriendPeerId === (event.certificate.peerId || event.certificate.account))
         this.selectedDeviceId = event.certificate.deviceId
@@ -404,7 +418,7 @@ export class ChatView extends LitElement {
       const approvedCertificate = { ...event.newCertificate, approval: event.approval }
       trustChatDevice(approvedCertificate)
       rememberChatDevice(approvedCertificate)
-      this.devices = listKnownChatDevices(network)
+      this.devices = listKnownChatDevices(network, globalThis.localStorage, this.device?.chainId)
       if (approvedCertificate.deviceId === this.device.deviceId) {
         await saveChatDeviceCertificate(approvedCertificate)
         this.device = { ...this.device, certificate: approvedCertificate }
@@ -420,13 +434,13 @@ export class ChatView extends LitElement {
       try {
         const trustedSenders =
           envelope.senderAccount === this.device.account
-            ? listTrustedChatDevices(globalThis.localStorage, network, this.device.account)
+            ? listTrustedChatDevices(globalThis.localStorage, network, this.device.account, this.device.chainId)
             : [envelope.senderCertificate]
         const opened = await openSpaceMessage({
           envelope,
           spaceId: space.spaceId,
           spaceKey: space.keyBytes,
-          network,
+          network, chainId: this.device.chainId,
           trustedCertificates: trustedSenders
         })
         if (!this.messages.some((message) => message.id === opened.id))
@@ -458,14 +472,14 @@ export class ChatView extends LitElement {
     try {
       const trustedSenders =
         envelope.senderAccount === this.device.account
-          ? listTrustedChatDevices(globalThis.localStorage, network, this.device.account)
+          ? listTrustedChatDevices(globalThis.localStorage, network, this.device.account, this.device.chainId)
           : [envelope.senderCertificate]
       const opened = await openDirectMessage({
         envelope,
         recipientAccount: this.device.account,
         recipientDeviceId: this.device.deviceId,
         recipientPrivateKey: this.device.keys.encryption.privateKey,
-        network,
+        network, chainId: this.device.chainId,
         trustedCertificates: trustedSenders
       })
       if (opened.control) {
@@ -619,7 +633,7 @@ export class ChatView extends LitElement {
   #previewInvitation = async () => {
     await this.#spaceAction(async () => {
       this.invitePreview = undefined
-      const invite = await parseSpaceInvitation(this.inviteInput, getSelectedNetwork().network)
+      const invite = await parseSpaceInvitation(this.inviteInput, getSelectedNetwork().network, { chainId: this.device?.chainId })
       this.invitePreview = invite
       await this.#openPanel('join')
     })
@@ -652,7 +666,10 @@ export class ChatView extends LitElement {
     await this.#spaceAction(async () => {
       const invite = await this.#spaces!.createInvitation(this.selectedSpaceId)
       this.generatedInvite = spaceInvitationLink(invite)
-      this.inviteQr = await qrcode.toDataURL(this.generatedInvite, { width: 400, margin: 2 })
+      // PQ public keys/signatures exceed single standard QR capacity. Keep the
+      // complete signed URL copyable rather than truncate or weaken the proof.
+      this.inviteQr = ''
+      if (this.generatedInvite.length <= 1800) this.inviteQr = await qrcode.toDataURL(this.generatedInvite, { width: 400, margin: 2 })
     }, 'Invitation created. It expires in 24 hours and still requires owner approval.')
   }
 
@@ -720,7 +737,7 @@ export class ChatView extends LitElement {
           text: draft,
           sender: { account: this.device.account, deviceId: this.device.deviceId },
           certificate: this.device.certificate,
-          signingKey: this.device.keys.signing.privateKey,
+          signingKey: this.device.keys.signing.privateKey, chainId: this.device.chainId,
           spaceKey: space.keyBytes,
           spaceEpoch: space.manifest.epoch,
           channelId
@@ -761,7 +778,7 @@ export class ChatView extends LitElement {
           network: recipientCertificate.network
         },
         recipientCertificate,
-        recipientEncryptionKey: this.#decodeBase64(recipientCertificate.encryptionKey)
+        recipientEncryptionKey: this.#decodeBase64(recipientCertificate.encryptionKey), chainId: this.device.chainId
       })
       await this.#saveMessage({
         id,
@@ -792,7 +809,7 @@ export class ChatView extends LitElement {
       })
       trustChatDevice(approved)
       rememberChatDevice(approved)
-      this.devices = listKnownChatDevices(this.device.network)
+      this.devices = listKnownChatDevices(this.device.network, globalThis.localStorage, this.device.chainId)
       this.status = 'Device approved.'
       this.error = ''
     } catch (error) {
@@ -1172,7 +1189,7 @@ export class ChatView extends LitElement {
           <div class="dialog-actions"><button type="button" @click=${this.#closePanel}>Cancel</button><button class="primary" type="submit"
             ?disabled=${this.busy || !this.device || !this.spaceNameDraft.trim()}>Create Space</button></div></form>` : ''}
         ${this.panel === 'join' ? html`<form class="dialog-form" @submit=${(event: SubmitEvent) => { event.preventDefault(); void this.#previewInvitation() }}>
-          <label>Invitation link<input autofocus .value=${this.inviteInput} maxlength="16000" placeholder="Paste a Space invitation link"
+          <label>Invitation link<input autofocus .value=${this.inviteInput} maxlength=${MAX_SPACE_INVITATION_TEXT} placeholder="Paste a Space invitation link"
             @input=${(event: Event) => { this.inviteInput = (event.currentTarget as HTMLInputElement).value; this.invitePreview = undefined }} /></label>
           <p class="muted">Opening a link never joins automatically. A link contains public Space information, not the encryption key.</p>
           <button type="submit" ?disabled=${this.busy || !this.inviteInput.trim()}>Preview invitation</button>
@@ -1223,7 +1240,7 @@ export class ChatView extends LitElement {
               <button class="primary" type="button" ?disabled=${this.busy} @click=${this.#generateInvitation}>Generate invitation</button>
               ${this.generatedInvite ? html`<label class="muted">Shareable invitation<textarea class="invite-link" readonly .value=${this.generatedInvite} aria-label="Space invitation link"></textarea></label>
                 <button type="button" @click=${this.#copyInvitation}>${this.#icon('copy')}Copy invitation link</button>
-                ${this.inviteQr ? html`<img class="invite-qr" src=${this.inviteQr} alt="QR code for the Space invitation" />` : ''}` : ''}
+                ${this.inviteQr ? html`<img class="invite-qr" src=${this.inviteQr} alt="QR code for the Space invitation" />` : html`<p class="muted">Full post-quantum proofs are too large for one standard QR code. Copy the complete signed invitation link instead.</p>`}` : ''}
               ${(selectedSpace.invites || []).map(invite => html`<div class="member-row"><div><strong>Invitation ${invite.id.slice(0,8)}</strong><p class="muted">Expires ${new Date(invite.expiresAt).toLocaleString()}</p></div>
                 <button type="button" ?disabled=${this.busy} @click=${() => this.#spaceAction(async () => { await this.#spaces!.revokeInvitation(selectedSpace.spaceId, invite.id); this.generatedInvite = ''; this.inviteQr = '' }, 'Invitation revoked. It can no longer be approved.')}>Revoke</button></div>`)}
             </section><section class="settings-group"><h3>Join requests · ${selectedSpace.requests?.length || 0}</h3>

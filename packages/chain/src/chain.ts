@@ -57,6 +57,12 @@ import { resolveLastBlockMessage } from './helpers/last-block.js'
 import { appendKnownBlockHints, decodeKnownBlockHints } from './helpers/known-blocks.js'
 import { assertHashFormatState } from './helpers/hash-format-state.js'
 import { publishObserverEvent } from './observer-events.js'
+import { publishPeerAnnouncement } from './peer-publication.js'
+import { PQ_FINALITY_SCHEMA, type PqFinalityCertificate } from './consensus/pq-finality-certificate.js'
+import { reservePqVote, readPqVoteReservation, reservePqOutgoing, readPqOutgoing, type PqVoteCoordinate } from './consensus/pq-vote-journal.js'
+import { PqPhaseBook,PQ_NIL,MAX_PQ_FUTURE_ROUNDS,canonicalPqVoteValue,type PqStep,type PqVoteKind } from './consensus/pq-phase.js'
+import { PqRoundJournal, PQ_PREVOTE_SCHEMA, PQ_ROUND_PROPOSAL_SCHEMA, decodePqRoundProposal, encodePqRoundProposal, permitsPqPrevote, signPqRoundProposal, verifyPqPrevoteProof, type PqPrevoteProof,type PqRoundScope,type PqRoundProposal } from './consensus/pq-round-lock.js'
+import type Storage from '@leofcoin/storage'
 import { createChainIdentity, findChainPresence, assertChainId } from '@leofcoin/lib/chain-identity'
 import type { Address, BlockInMemory, ChainPeer, PeerProtocols } from './types.js'
 import type { TransactionExecution } from '@leofcoin/workers/machine-worker'
@@ -113,9 +119,21 @@ export default class Chain extends VersionControl {
   /** Timer that advances #consensusRound when the proposer doesn't propose in time */
   #roundTimer: ReturnType<typeof setTimeout> | null = null
   /** prevotes collected per `height:round:blockHash` key */
-  #prevotes: Map<string, Set<string>> = new Map()
+  #prevotes: Map<string, Map<string,string>> = new Map()
   /** precommits collected per `height:round:blockHash` key */
-  #precommits: Map<string, Set<string>> = new Map()
+  #precommits: Map<string, Map<string,string>> = new Map()
+  #verifiedPqProposal?: {index:number;round:number;hash:string;proof:PqPrevoteProof|null}
+  #pqLockJournal?: {index:number;scope:PqRoundScope;journal:PqRoundJournal}
+  #futurePqProposals=new Map<string,Uint8Array>()
+  #pqPhaseBook?:PqPhaseBook
+  #pqPhaseTimers=new Map<string,ReturnType<typeof setTimeout>>()
+  #pqDecisionTail:Promise<unknown>=Promise.resolve()
+  #pqOutgoing=new Map<string,{index:number;round:number;topic:string;bytes:Uint8Array}>()
+  #pqGossipTimer?:ReturnType<typeof setInterval>
+  #pqGossipBusy=false
+  #pqReplayed=new Set<string>()
+  #pqSeenVotes=new Map<string,{hash:string;signature:string}>()
+  #pqSeenProposal?:{index:number;round:number;bytes:Uint8Array}
   /** Index of the last block that reached 2f+1 precommits */
   #committedHeight: number = -1
   /** Heights currently applying to local state; prevents duplicate concurrent commits. */
@@ -207,8 +225,405 @@ export default class Chain extends VersionControl {
     return typeof address === 'string' && this.#jail.has(address)
   }
 
+  #pqVoteJournal(): Storage {
+    const store=(globalThis.peernet as unknown as {pqVoteJournal?:Storage})?.pqVoteJournal
+    if (!store?.supportsDurableReservations) throw new Error('PQ validator signing requires native durable reservations')
+    return store
+  }
+
+  protected async pqRoundContext(index:number) {
+    if(!this.genesis||!Number.isSafeInteger(index)||index<0)throw Error('PQ round requires a canonical height')
+    const committee=await this.#getConsensusValidators(index)
+    if(!committee.includes(globalThis.peernet.selectedAccount))throw Error('Local PQ signer is not eligible at this height')
+    const scope:PqRoundScope={chainId:this.genesis.chainId,validatorsAddress:this.chainAddresses.validators,index:String(index),committee}
+    if(this.#pqLockJournal?.index===index){
+      if(JSON.stringify(this.#pqLockJournal.scope)!==JSON.stringify(scope))throw Error('PQ committee changed within a height')
+      return this.#pqLockJournal
+    }
+    const journal=new PqRoundJournal(this.#pqVoteJournal(),scope,globalThis.peernet.selectedAccount)
+    return this.#pqLockJournal={index,scope,journal}
+  }
+
+  #pqDecision<T>(task:()=>Promise<T>):Promise<T>{const run=this.#pqDecisionTail.then(task);this.#pqDecisionTail=run.catch(()=>{});return run}
+
+  #pqVoteWindow(index:number,round:number){return Number.isSafeInteger(index)&&index>=0&&Number.isSafeInteger(round)&&round>=Math.max(0,this.#consensusRound-2)&&round<=this.#consensusRound+MAX_PQ_FUTURE_ROUNDS}
+  #pqSeenVote(type:PqVoteKind,index:number,round:number,from:string){return this.#pqSeenVotes.get(`${index}:${round}:${type}:${from}`)}
+  #recordPqVote(type:PqVoteKind,index:number,round:number,from:string,hash:string,signature:string){
+    const key=`${index}:${round}:${type}:${from}`,previous=this.#pqSeenVotes.get(key)
+    if(previous)return previous.hash===hash&&previous.signature===signature?'duplicate':'conflict'
+    this.#pqSeenVotes.set(key,{hash,signature});return 'new'
+  }
+
+  #pqSlot(index:number,round:number,type:PqVoteCoordinate['type']) {
+    if(!this.genesis)throw Error('Missing PQ genesis')
+    return {chainId:this.genesis.chainId,validator:globalThis.peernet.selectedAccount,type,index:BigInt(index),round:BigInt(round)}
+  }
+
+  protected async pqPhaseAt(index:number) {
+    const {scope,journal}=await this.pqRoundContext(index)
+    if(this.#pqPhaseBook?.height===index)return this.#pqPhaseBook
+    const snapshot=await journal.snapshot(),round=Number(snapshot.round),store=this.#pqVoteJournal()
+    const precommit=await readPqVoteReservation(store,this.#pqSlot(index,round,'precommit'))
+    const prevote=await readPqVoteReservation(store,this.#pqSlot(index,round,'prevote'))
+    if(this.#pqPhaseBook?.height===index)return this.#pqPhaseBook
+    const phase=new PqPhaseBook(index,scope.committee,round,precommit?'precommit':prevote?'prevote':'propose')
+    this.#pqPhaseBook=phase;this.#consensusRound=round
+    return phase
+  }
+
+  protected resetPqPhase(index:number) {
+    if(this.#pqPhaseBook&&this.#pqPhaseBook.height>index)return
+    this.#pqPhaseBook=undefined
+    for(const timer of this.#pqPhaseTimers.values())clearTimeout(timer)
+    this.#pqPhaseTimers.clear()
+    if(this.#pqGossipTimer)clearInterval(this.#pqGossipTimer)
+    this.#pqGossipTimer=undefined;this.#pqOutgoing.clear();this.#pqReplayed.clear();this.#pqSeenVotes.clear();this.#pqSeenProposal=undefined
+  }
+
+  #cachePqOutgoing(index:number,round:number,type:PqVoteCoordinate['type'],bytes:Uint8Array){
+    const topic=type==='proposal'?'consensus:propose':`consensus:${type}`
+    this.#pqOutgoing.set(`${index}:${round}:${type}`,{index,round,topic,bytes:Uint8Array.from(bytes)})
+    for(const [k,v] of this.#pqOutgoing)if(v.index!==index||v.round<this.#consensusRound-2)this.#pqOutgoing.delete(k)
+    const send=(entry:{topic:string;bytes:Uint8Array})=>publishPeerAnnouncement(()=>globalThis.peernet.publish(entry.topic,entry.bytes),e=>debug(`PQ gossip failed: ${String((e as Error)?.message??e)}`))
+    send({topic,bytes})
+    if(!this.#pqGossipTimer){
+      this.#pqGossipTimer=setInterval(()=>{
+        if(this.#pqGossipBusy)return
+        this.#pqGossipBusy=true
+        void (async()=>{
+          const tip=await this.canonicalTip(),height=Number(tip.index)+1
+          for(const [k,v] of this.#pqOutgoing){if(v.index!==height||v.round<this.#consensusRound-2){this.#pqOutgoing.delete(k);continue}send(v)}
+        })().catch(e=>debug(`PQ gossip timer failed: ${String((e as Error)?.message??e)}`)).finally(()=>{this.#pqGossipBusy=false})
+      },1000)
+      this.#pqGossipTimer.unref?.()
+    }
+  }
+
+  #pqProposalArchiveKey(index:number,round:number,hash:string){
+    return `pq-proposal-wire:${this.genesis!.chainId}:${index}:${round}:${hash}`
+  }
+
+  async #archivePqProposal(scope:PqRoundScope,p:PqRoundProposal,bytes:Uint8Array){
+    const store=this.#pqVoteJournal(),key=this.#pqProposalArchiveKey(Number(p.index),Number(p.round),p.blockHash)
+    // An already validated canonical envelope may carry a different valid
+    // subset of prevotes. Preserve the first authenticated exact decision.
+    if(await store.has(key)){
+      const old=await decodePqRoundProposal(scope,await store.get(key))
+      if(old.from!==p.from||old.blockHash!==p.blockHash||old.round!==p.round||old.validRound!==p.validRound)throw Error('Conflicting archived PQ proposal')
+      return
+    }
+    await store.reserveUnique(key,bytes)
+  }
+
+  async #restorePqProposalBody(hash:string){
+    const store=this.#pqVoteJournal(),block=new BlockMessage(await store.get(`pq-proposal-body:${hash}`))
+    if(await block.hash()!==hash)throw Error('Corrupt archived PQ proposal')
+    for(const ref of block.decoded.transactions){
+      const tx=await resolveTransactionReference(ref,await store.get(`pq-proposal-tx:${ref}`))
+      await this.validateTransactionSignature(tx)
+      await globalThis.peernet.put(ref,tx.encoded,'transaction')
+    }
+    await globalThis.peernet.put(hash,block.encoded,'block')
+    return block
+  }
+
+  /** Resume only the identical fsynced decision at the current canonical
+   * coordinate. Signed bytes, when present, are never regenerated. */
+  async #recoverPqReservation(vote:PqVoteCoordinate):Promise<Uint8Array|undefined>{
+    return this.#pqDecision(async()=>{
+      const index=Number(vote.index),round=Number(vote.round),store=this.#pqVoteJournal()
+      if(Number((await this.canonicalTip()).index)+1!==index||this.#consensusRound!==round)return
+      const {scope,journal}=await this.pqRoundContext(index)
+      if(vote.validator!==globalThis.peernet.selectedAccount||this.#isJailed(vote.validator))return
+      const existing=await readPqOutgoing(store,this.#pqSlot(index,round,vote.type))
+      if(!existing.vote||existing.vote.blockHash!==vote.blockHash||existing.vote.validRound!==vote.validRound)throw Error('PQ recovery decision changed')
+      if(existing.bytes)return existing.bytes
+      const snapshot=await journal.snapshot()
+      if(snapshot.round!==String(round))return
+      let bytes:Uint8Array
+      if(vote.type==='proposal'){
+        const proof=vote.validRound==null?null:await journal.proofAt(vote.validRound,vote.blockHash)
+        const block=await this.#restorePqProposalBody(vote.blockHash)
+        await this.verifyAndRememberPqProposal(block,vote.blockHash,index,round,vote.validator,proof)
+        if(Number((await this.canonicalTip()).index)+1!==index||this.#consensusRound!==round)return
+        const unsigned={schema:PQ_ROUND_PROPOSAL_SCHEMA,network:PQ_NETWORK,chainId:scope.chainId,index:String(index),round:String(round),blockHash:vote.blockHash,from:vote.validator,validRound:vote.validRound??null,proof} as const
+        bytes=encodePqRoundProposal(await signPqRoundProposal(scope,unsigned,globalThis.peernet.identity))
+        await decodePqRoundProposal(scope,bytes)
+      }else{
+        if(vote.blockHash!==PQ_NIL){
+          const key=this.#pqProposalArchiveKey(index,round,vote.blockHash)
+          const local=await readPqOutgoing(store,this.#pqSlot(index,round,'proposal'))
+          const archived=await store.has(key)?await store.get(key):local.bytes
+          const p=await decodePqRoundProposal(scope,archived)
+          if(p.blockHash!==vote.blockHash||p.round!==String(round))throw Error('PQ recovery proposal mismatch')
+          const block=await this.#restorePqProposalBody(vote.blockHash)
+          await this.verifyAndRememberPqProposal(block,vote.blockHash,index,round,p.from,p.proof)
+        }
+        const unsigned={blockHash:vote.blockHash,index:vote.index,round:vote.round,from:vote.validator}
+        const signature=await this.#signConsensusMessage(vote.type,unsigned)
+        const Message=vote.type==='prevote'?PrevoteMessage:PrecommitMessage
+        bytes=new Message({...unsigned,signature}).encoded
+      }
+      await reservePqOutgoing(store,vote,bytes)
+      if(Number((await this.canonicalTip()).index)+1!==index||this.#consensusRound!==round)return
+      return bytes
+    })
+  }
+
+  protected async replayPqOutgoing(index:number,round:number) {
+    const {scope}=await this.pqRoundContext(index),store=this.#pqVoteJournal()
+    const key=`${index}:${round}`;if(this.#pqReplayed.has(key))return
+    this.#pqReplayed.add(key)
+    for(const type of ['proposal','prevote','precommit'] as const){
+      const {vote,bytes:stored}=await readPqOutgoing(store,this.#pqSlot(index,round,type))
+      if(!vote)continue
+      const bytes=stored??await this.#recoverPqReservation(vote)
+      if(!bytes)continue
+      if(type==='proposal'){
+        const p=await decodePqRoundProposal(scope,bytes)
+        if(p.blockHash!==vote.blockHash||p.from!==vote.validator||p.round!==String(vote.round)||p.validRound!==(vote.validRound??null))throw Error('Corrupt persisted PQ proposal')
+        // Rehydrate the immutable validated body archive for peers fetching it.
+        const archived=new BlockMessage(await store.get(`pq-proposal-body:${p.blockHash}`))
+        if(await archived.hash()!==p.blockHash)throw Error('Corrupt archived signed PQ proposal')
+        for(const hash of archived.decoded.transactions){const tx=await resolveTransactionReference(hash,await store.get(`pq-proposal-tx:${hash}`));await this.validateTransactionSignature(tx);await globalThis.peernet.put(hash,tx.encoded,'transaction')}
+        await globalThis.peernet.put(p.blockHash,archived.encoded,'block')
+        if(Number((await this.canonicalTip()).index)+1!==index||this.#consensusRound!==round)return
+        await this.#archivePqProposal(scope,p,bytes)
+        this.#proposalInFlight={hash:p.blockHash,index,round}
+        this.#cachePqOutgoing(index,round,type,bytes)
+        void this.handlePqRoundProposal(bytes).catch(e=>debug(`Recovered PQ proposal: ${String((e as Error)?.message??e)}`))
+      }else{
+        const Message=type==='prevote'?PrevoteMessage:PrecommitMessage,m=new Message(bytes),v=m.decoded
+        if(v.from!==vote.validator||v.index!==vote.index||v.round!==vote.round||v.blockHash!==vote.blockHash||!bytes.every((x,i)=>x===m.encoded[i])||bytes.length!==m.encoded.length||!await this.#verifyConsensusMessage(type,v))throw Error('Corrupt persisted PQ vote')
+        if(Number((await this.canonicalTip()).index)+1!==index||this.#consensusRound!==round)return
+        this.#cachePqOutgoing(index,round,type,bytes)
+        if(type==='prevote')void this.#handlePrevote(bytes);else void this.#handlePrecommit(bytes)
+      }
+    }
+  }
+
+  protected async armPqPhaseTimers(index:number,round:number) {
+    const book=await this.pqPhaseAt(index)
+    if(book.round!==round||this.#consensusRound!==round)return
+    for(const [key,timer] of this.#pqPhaseTimers){const [h,r,p]=key.split(':');if(Number(h)!==index||Number(r)!==round||!book.shouldArm(p as PqStep,round)){clearTimeout(timer);this.#pqPhaseTimers.delete(key)}}
+    for(const phase of ['propose','prevote','precommit'] as const){
+      const key=`${index}:${round}:${phase}`;if(!book.shouldArm(phase,round)||this.#pqPhaseTimers.has(key))continue
+      // Increasing phase timeout, with explicit bounded private resource policy.
+      const timer=setTimeout(()=>{
+        this.#pqPhaseTimers.delete(key)
+        void (async()=>{
+          if(Number((await this.canonicalTip()).index)+1!==index||this.#pqPhaseBook!==book||book.round!==round)return
+          const action=book.timeout(phase,round);if(!action)return
+          if(action.type==='advance')await this.advancePqRound(index,action.round)
+          else await this.castPqPhaseVote(action.type,action.value,index,round)
+        })().catch(e=>debug(`PQ phase timeout failed: ${String((e as Error)?.message??e)}`))
+      },Math.min(60000,this.#slotTime+250*round));this.#pqPhaseTimers.set(key,timer)
+    }
+  }
+
+  protected async advancePqRound(index:number,round:number) {
+    const advanced=await this.#pqDecision(async()=>{
+      if(Number((await this.canonicalTip()).index)+1!==index)return false
+      const book=await this.pqPhaseAt(index);if(round<=book.round)return false
+      const {journal}=await this.pqRoundContext(index);await journal.enter(String(round))
+      if(Number((await this.canonicalTip()).index)+1!==index)return false
+      book.enter(round);this.#consensusRound=round;this.#proposalInFlight=null
+      for(const key of this.#pqSeenVotes.keys()){const [h,r]=key.split(':');if(Number(h)!==index||Number(r)<round-2)this.#pqSeenVotes.delete(key)}
+      for(const votes of [this.#prevotes,this.#precommits])for(const key of votes.keys()){const [h,r]=key.split(':');if(Number(h)!==index||Number(r)<round-2)votes.delete(key)}
+      for(const timer of this.#pqPhaseTimers.values())clearTimeout(timer);this.#pqPhaseTimers.clear()
+      return true
+    })
+    if(!advanced)return
+    await this.armPqPhaseTimers(index,round)
+    void this.#runEpoch().catch(e=>debug(`PQ round entry failed: ${String((e as Error)?.message??e)}`))
+  }
+
+  protected async observePqPhaseVote(type:PqVoteKind,index:number,round:number,value:string,validator:string) {
+    const book=await this.pqPhaseAt(index);book.observeVerifiedVote(type,round,value,validator)
+    const higher=book.higherRound();if(higher!==undefined)await this.advancePqRound(index,higher)
+    await this.armPqPhaseTimers(index,book.round)
+  }
+
+  protected async castPqPhaseVote(type:PqVoteKind,hash:string,index:number,round:number,proof?:PqPrevoteProof) {
+    const payload=await this.#pqDecision(async()=>{
+      if(Number((await this.canonicalTip()).index)+1!==index)return undefined
+      const book=await this.pqPhaseAt(index);if(!book.canSign(type,round)||this.#consensusRound!==round)return undefined
+      const from=globalThis.peernet.selectedAccount,{journal}=await this.pqRoundContext(index)
+      if(this.#isJailed(from))return undefined
+      await journal.enter(String(round))
+      if(type==='precommit'&&hash!==PQ_NIL){if(!proof||proof.blockHash!==hash||proof.round!==String(round))throw Error('PQ non-nil precommit requires verified current-round prevotes');await journal.lockForPrecommit(proof,hash)}
+      const unsigned={blockHash:hash,index:BigInt(index),round:BigInt(round),from}
+      const signed={...unsigned,signature:await this.#signConsensusMessage(type,unsigned)}
+      const Message=type==='prevote'?PrevoteMessage:PrecommitMessage,bytes=new Message(signed).encoded
+      await reservePqOutgoing(this.#pqVoteJournal(),{...this.#pqSlot(index,round,type),blockHash:hash},bytes)
+      if(this.#pqPhaseBook!==book||book.round!==round||Number((await this.canonicalTip()).index)+1!==index)return undefined
+      book.recordOwnVote(type,round);this.#castedVotes.add(`${type}:${index}:${round}`)
+      this.#cachePqOutgoing(index,round,type,bytes);return bytes
+    })
+    if(!payload)return
+    if(type==='prevote')await this.#handlePrevote(payload);else await this.#handlePrecommit(payload)
+    if(Number((await this.canonicalTip()).index)+1===index)await this.armPqPhaseTimers(index,round)
+  }
+
+  protected async evaluatePqPrevotes(index:number,round:number) {
+    const book=await this.pqPhaseAt(index);if(book.round!==round)return
+    const {scope,journal}=await this.pqRoundContext(index),proposal=this.#verifiedPqProposal
+    let proof:PqPrevoteProof|undefined
+    if(proposal?.index===index&&proposal.round===round){
+      const exact=this.#prevotes.get(`${index}:${round}:${proposal.hash}`)
+      if(exact&&exact.size>=book.quorum){
+        const prevotes=[...exact].sort(([a],[b])=>a<b?-1:a>b?1:0).slice(0,book.quorum).map(([validator,signature])=>({validator,signature}))
+        proof={schema:PQ_PREVOTE_SCHEMA,network:PQ_NETWORK,chainId:scope.chainId,index:String(index),round:String(round),blockHash:proposal.hash,prevotes}
+        await journal.rememberValid(proof,proposal.hash)
+      }
+    }
+    if(proof&&book.count('prevote',round,PQ_NIL)>=book.quorum)throw Error('Conflicting PQ prevote quorums')
+    if(book.step==='prevote'){
+      if(proof)await this.castPqPhaseVote('precommit',proof.blockHash,index,round,proof)
+      else if(book.count('prevote',round,PQ_NIL)>=book.quorum)await this.castPqPhaseVote('precommit',PQ_NIL,index,round)
+    }
+    if(Number((await this.canonicalTip()).index)+1===index)await this.armPqPhaseTimers(index,round)
+  }
+
+  protected async preparePqRound(index:number) {
+    const {scope,journal}=await this.pqRoundContext(index),book=await this.pqPhaseAt(index)
+    const state=await journal.enter(String(book.round));this.#consensusRound=book.round
+    await this.replayPqOutgoing(index,book.round)
+    await this.armPqPhaseTimers(index,book.round)
+    for(const key of this.#futurePqProposals.keys())if(Number(key.split(':')[0])<index||Number(key.split(':')[0])===index&&Number(key.split(':')[1])<book.round)this.#futurePqProposals.delete(key)
+    const key=`${index}:${book.round}`,queued=this.#futurePqProposals.get(key)
+    if(queued){this.#futurePqProposals.delete(key);await this.handlePqRoundProposal(queued)}
+    return {scope,journal,state}
+  }
+
+  protected async handlePqRoundProposal(payload:unknown) {
+    if(!this.genesis)return
+    const index=Number((await this.canonicalTip()).index)+1
+    const voters=await this.#getConsensusValidators(index)
+    if(!voters.includes(globalThis.peernet.selectedAccount))return
+    const {scope,journal}=await this.pqRoundContext(index)
+    const book=await this.pqPhaseAt(index)
+    this.#consensusRound=book.round
+    const seen=this.#pqSeenProposal
+    if(seen?.index===index&&seen.round===book.round&&book.step!=='propose'&&payload instanceof Uint8Array&&payload.length===seen.bytes.length&&payload.every((b,i)=>b===seen.bytes[i]))return
+    const p=await decodePqRoundProposal(scope,payload),round=Number(p.round)
+    if(round<this.#consensusRound)return
+    if(round>this.#consensusRound){
+      // A single signed proposal cannot advance local round state. Buffer a
+      // bounded near-future proposal until local round progression reaches it.
+      if(round<=this.#consensusRound+16&&this.#futurePqProposals.size<32){const key=`${index}:${round}`;if(!this.#futurePqProposals.has(key))this.#futurePqProposals.set(key,Uint8Array.from(payload as Uint8Array))}
+      if(!this.#roundTimer)this.#armRoundTimer(index,this.#consensusRound)
+      return
+    }
+    await journal.enter(p.round)
+    const bytes=await globalThis.peernet.get(p.blockHash,'block'),block=new BlockMessage(bytes)
+    await this.verifyAndRememberPqProposal(block,p.blockHash,index,round,p.from,p.proof)
+    await this.#archivePqProposal(scope,p,payload as Uint8Array)
+    this.#pqSeenProposal={index,round,bytes:Uint8Array.from(payload as Uint8Array)}
+    if(p.proof)await journal.rememberValid(p.proof,p.blockHash)
+    if(!this.#roundTimer)this.#armRoundTimer(index,round)
+    if(this.#isJailed(globalThis.peernet.selectedAccount))return
+    const state=await journal.snapshot()
+    const permit=await permitsPqPrevote(scope,state,{round:p.round,blockHash:p.blockHash,validRound:p.validRound,proof:p.proof??undefined})
+    await this.castPqPhaseVote('prevote',permit?p.blockHash:PQ_NIL,index,round)
+    if(Number((await this.canonicalTip()).index)+1===index)await this.evaluatePqPrevotes(index,round)
+  }
+
+  protected async publishPqRoundProposal(block:BlockMessage,hash:string,index:number,round:number,proof:PqPrevoteProof|null) {
+    if(!this.genesis)throw Error('PQ proposal requires PQ genesis')
+    const from=globalThis.peernet.selectedAccount,{scope,journal}=await this.pqRoundContext(index)
+    await journal.enter(String(round))
+    await this.verifyAndRememberPqProposal(block,hash,index,round,from,proof)
+    if(proof)await journal.rememberValid(proof,hash)
+    const unsigned={schema:PQ_ROUND_PROPOSAL_SCHEMA,network:PQ_NETWORK,chainId:scope.chainId,index:String(index),round:String(round),blockHash:hash,from,validRound:proof?.round??null,proof} as const
+    this.#requireVerifiedPqProposal(BigInt(index),BigInt(round),hash)
+    await reservePqVote(this.#pqVoteJournal(),{chainId:scope.chainId,validator:from,type:'proposal',index:BigInt(index),round:BigInt(round),blockHash:hash,validRound:unsigned.validRound})
+    const p=await signPqRoundProposal(scope,unsigned,globalThis.peernet.identity)
+    this.#requireVerifiedPqProposal(BigInt(index),BigInt(round),hash)
+    await globalThis.peernet.put(hash,block.encoded,'block')
+    this.#proposalInFlight={hash,index,round}
+    const payload=encodePqRoundProposal(p)
+    await reservePqOutgoing(this.#pqVoteJournal(),{...this.#pqSlot(index,round,'proposal'),blockHash:hash,validRound:unsigned.validRound},payload)
+    await this.#archivePqProposal(scope,p,payload)
+    this.#cachePqOutgoing(index,round,'proposal',payload)
+    if(!this.#roundTimer)this.#armRoundTimer(index,round)
+    const state=await journal.snapshot()
+    const permit=await permitsPqPrevote(scope,state,{round:String(round),blockHash:hash,validRound:unsigned.validRound,proof:proof??undefined})
+    await this.castPqPhaseVote('prevote',permit?hash:PQ_NIL,index,round)
+    return true
+  }
+
+  protected async maybeReproposePq(index:number) {
+    const {journal}=await this.pqRoundContext(index),s=await journal.snapshot(),proof=s.valid
+    if(!proof)return false
+    if(Number(proof.round)>=this.#consensusRound){this.#proposalInFlight={hash:proof.blockHash,index,round:this.#consensusRound};if(!this.#roundTimer)this.#armRoundTimer(index,this.#consensusRound);return true}
+    // Prior quorum evidence refers to exactly the immutable, locally stored
+    // block and transaction bytes. Never manufacture a replacement body.
+    const archived=await this.#pqVoteJournal().get(`pq-proposal-body:${proof.blockHash}`),block=new BlockMessage(archived)
+    if(await block.hash()!==proof.blockHash)throw Error('Corrupt archived PQ proposal body')
+    for(const hash of block.decoded.transactions){
+      const tx=await resolveTransactionReference(hash,await this.#pqVoteJournal().get(`pq-proposal-tx:${hash}`))
+      await this.validateTransactionSignature(tx)
+      await globalThis.peernet.put(hash,tx.encoded,'transaction')
+    }
+    return this.publishPqRoundProposal(block,proof.blockHash,index,this.#consensusRound,proof)
+  }
+
+  /** A PQ signing decision must refer to the exact locally validated proposal,
+   * not merely to a set of remote prevotes. Full certified cross-round
+   * lock/reproposal semantics are a separate required launch gate. */
+  #requireVerifiedPqProposal(index:bigint,round:bigint,hash:string) {
+    const proposal=this.#verifiedPqProposal
+    if (!proposal||BigInt(proposal.index)!==index||BigInt(proposal.round)!==round||proposal.hash!==hash||BigInt(this.#consensusRound)!==round)
+      throw new Error('PQ vote requires its locally verified proposal in the current round')
+  }
+
+  protected async verifyAndRememberPqProposal(block:BlockMessage,hash:string,index:number,round:number,proposer:string,proof:PqPrevoteProof|null=null) {
+    if (!this.genesis) return
+    if (!Number.isSafeInteger(index)||index<0||!Number.isSafeInteger(round)||round<0) throw new Error('Invalid PQ proposal coordinates')
+    await this.withCanonicalState(async()=>{
+      const previous=this.#verifiedPqProposal
+      if (round<this.#consensusRound||previous?.index===index&&previous.round===round&&(previous.hash!==hash||previous.proof?.round!==proof?.round)) throw new Error('Stale or conflicting PQ proposal')
+      if (validateChainLink(await this.canonicalTip(),{index,hash,previousHash:String(block.decoded.previousHash)})!=='append') throw new Error('PQ proposal does not extend the canonical tip')
+      if (await block.hash()!==hash||Number(block.decoded.index)!==index) throw new Error('PQ proposal block bytes mismatch')
+      const voters=await this.#getConsensusValidators(index)
+      if (!voters.length||voters[Number((BigInt(index)+BigInt(round))%BigInt(voters.length))]!==proposer) throw new Error('Invalid PQ round proposer')
+      const scope:PqRoundScope={chainId:this.genesis!.chainId,validatorsAddress:this.chainAddresses.validators,index:String(index),committee:voters}
+      if(proof){if(proof.blockHash!==hash||Number(proof.round)>=round||!await verifyPqPrevoteProof(scope,proof))throw Error('Invalid certified PQ re-proposal')}
+      else if(block.decoded.producer!==proposer)throw Error('Fresh PQ proposal producer mismatch')
+      await this.#validateBlockValidators(block)
+      const transactions=await this.#resolveBlockTransactions(block)
+      if (round<this.#consensusRound) throw new Error('PQ round advanced during proposal validation')
+      // Durable private body archive enables exact certified re-proposal even
+      // after the initial proposer fails. Only validated content is retained.
+      const journal=this.#pqVoteJournal()
+      await journal.reserveUnique(`pq-proposal-body:${hash}`,block.encoded)
+      for(const tx of transactions)await journal.reserveUnique(`pq-proposal-tx:${await tx.hash()}`,tx.encoded)
+      if(round<this.#consensusRound)throw Error('PQ round advanced while archiving proposal')
+      this.#verifiedPqProposal={index,round,hash,proof}
+    })
+  }
+
   async #signConsensusMessage(type: 'proposal' | 'prevote' | 'precommit', message: ConsensusMessageData): Promise<string> {
     const identity = globalThis.peernet?.identity
+    if (this.genesis) {
+      if (typeof message.from!=='string'||message.from!==globalThis.peernet.selectedAccount||typeof message.blockHash!=='string'||
+        typeof message.index!=='bigint'||typeof message.round!=='bigint'||message.index!==BigInt((await this.canonicalTip()).index)+1n||
+        !(await this.#getConsensusValidators(Number(message.index))).includes(message.from)) throw new Error('PQ vote must target the next canonical height from its eligible signer')
+      if(type==='proposal')throw Error('Use proof-carrying PQ proposal envelope')
+      if(!canonicalPqVoteValue(message.blockHash))throw Error('Invalid PQ vote value')
+      const {scope,journal}=await this.pqRoundContext(Number(message.index)),state=await journal.snapshot(),p=this.#verifiedPqProposal
+      if(state.round!==String(message.round)||BigInt(this.#consensusRound)!==message.round)throw Error('PQ vote is outside durable entered round')
+      if(message.blockHash!==PQ_NIL){
+        this.#requireVerifiedPqProposal(message.index,message.round,message.blockHash)
+        if(type==='prevote'&&!await permitsPqPrevote(scope,state,{round:String(message.round),blockHash:message.blockHash,validRound:p?.proof?.round??null,proof:p?.proof??undefined}))throw Error('PQ prevote is forbidden by durable lock')
+        if(type==='precommit'&&(state.locked?.round!==String(message.round)||state.locked.blockHash!==message.blockHash))throw Error('PQ precommit requires a matching durable current-round lock')
+      }
+      await reservePqVote(this.#pqVoteJournal(),{chainId:this.genesis.chainId,validator:message.from,type,index:message.index,round:message.round,blockHash:message.blockHash})
+      if (message.index!==BigInt((await this.canonicalTip()).index)+1n) throw new Error('PQ vote height changed while reserving')
+      if(message.blockHash!==PQ_NIL)this.#requireVerifiedPqProposal(message.index,message.round,message.blockHash)
+      if(BigInt(this.#consensusRound)!==message.round)throw Error('PQ vote round changed while reserving')
+    }
     return signConsensusMessage(this.chainAddresses.validators, type, message, identity)
   }
 
@@ -223,6 +638,10 @@ export default class Chain extends VersionControl {
   async #getConsensusValidators(nextBlockIndex?: number): Promise<string[]> {
     const localBlock = await this.lastBlock
     const localIndex = localBlock?.index !== undefined ? Number(localBlock.index) : -1
+    if (this.genesis) {
+      const tip=await this.canonicalTip()
+      if (Number(tip.index)!==localIndex || tip.hash!==localBlock?.hash || (nextBlockIndex!==undefined && (!Number.isSafeInteger(nextBlockIndex)||nextBlockIndex!==localIndex+1))) return []
+    }
 
     if (
       Array.isArray(localBlock?.validators) &&
@@ -429,6 +848,7 @@ export default class Chain extends VersionControl {
   }
 
   #armRoundTimer(index: number, round: number) {
+    if(this.genesis){void this.armPqPhaseTimers(index,round).catch(e=>debug(`PQ timer: ${String((e as Error)?.message??e)}`));return}
     if (this.#roundTimer) return
     this.#roundTimer = setTimeout(() => {
       this.#roundTimer = null
@@ -471,6 +891,8 @@ export default class Chain extends VersionControl {
       // Phase 1: Deterministic proposer selection
       // proposer = validators[(nextBlockIndex + round) % validators.length]
       const nextIndex = nextBlockIndex(localBlock?.index)
+      if(this.genesis){await this.preparePqRound(nextIndex);if(nextBlockIndex((await this.lastBlock)?.index)!==nextIndex||!(await this.pqPhaseAt(nextIndex)).canSign('prevote',this.#consensusRound))return}
+      if(this.genesis&&this.#proposalInFlight?.index===nextIndex&&this.#proposalInFlight.round===this.#consensusRound)return
       const proposerIdx = (nextIndex + this.#consensusRound) % validators.length
       const isProposer = validators[proposerIdx] === peernet.selectedAccount
 
@@ -481,14 +903,14 @@ export default class Chain extends VersionControl {
       }
 
       // We are the proposer — clear any stale round-advance timer
-      if (this.#roundTimer) {
+      if (!this.genesis && this.#roundTimer) {
         clearTimeout(this.#roundTimer)
         this.#roundTimer = null
       }
 
       this.#lastProposalAt = Date.now()
       const revision = this.#pendingTransactionsRevision
-      const proposed = await this.#createBlock()
+      const proposed = this.genesis && await this.maybeReproposePq(nextIndex) || await this.#createBlock()
       if (proposed || revision !== this.#pendingTransactionsRevision) {
         hasMore = await this.hasTransactionToHandle()
         hasMore ||= revision !== this.#pendingTransactionsRevision
@@ -551,7 +973,7 @@ export default class Chain extends VersionControl {
         await globalThis.chainStore.put(marker, this.genesis.chainId)
       }
     }
-    await assertHashFormatState(globalThis.chainStore, globalThis.stateStore)
+    await assertHashFormatState(globalThis.chainStore, globalThis.stateStore, this.version, Boolean(this.genesis))
     // this.node = await new Node()
     this.#participants = []
     this.#participating = false
@@ -673,6 +1095,7 @@ export default class Chain extends VersionControl {
    * vote twice for the same height:round.
    */
   #castVote = async (type: 'prevote' | 'precommit', blockHash: string, index: number, round: number) => {
+    if(this.genesis)return this.castPqPhaseVote(type,blockHash,index,round)
     const voteKey = `${type}:${index}:${round}`
     if (this.#castedVotes.has(voteKey)) return
 
@@ -683,11 +1106,9 @@ export default class Chain extends VersionControl {
     const Message = type === 'prevote' ? PrevoteMessage : PrecommitMessage
     const message = new Message(voteData)
     const payload = message.encoded
-    try {
-      globalThis.peernet.publish(`consensus:${type}`, payload)
-    } catch (e) {
+    publishPeerAnnouncement(() => globalThis.peernet.publish(`consensus:${type}`, payload), e => {
       debug(`peernet publish failed: consensus:${type}: ${String((e as Error)?.message ?? e)}`)
-    }
+    })
 
     if (type === 'prevote') await this.#handlePrevote(payload)
     else await this.#handlePrecommit(payload)
@@ -700,9 +1121,11 @@ export default class Chain extends VersionControl {
    */
   #handleProposal = async (payload: ConstructorParameters<typeof ProposalMessage>[0]) => {
     try {
+      if(this.genesis){await this.handlePqRoundProposal(payload);return}
       const message = new ProposalMessage(payload)
       const msg = message.decoded
       const { blockHash, index, round, from } = msg
+      if (this.genesis && (index>BigInt(Number.MAX_SAFE_INTEGER)||round>BigInt(Number.MAX_SAFE_INTEGER))) return
 
       if (!(await this.#verifyConsensusMessage('proposal', msg))) {
         debug(`[consensus] Ignoring proposal with invalid signature from ${from}`)
@@ -742,7 +1165,8 @@ export default class Chain extends VersionControl {
           return
         }
 
-        await this.withCanonicalState(async () => {
+        if (this.genesis) await this.verifyAndRememberPqProposal(blockMessage,actualHash,Number(index),Number(round),from)
+        else await this.withCanonicalState(async () => {
           if (validateChainLink(await this.canonicalTip(), {
             index: Number(blockMessage.decoded.index),
             hash: actualHash,
@@ -756,6 +1180,7 @@ export default class Chain extends VersionControl {
         return
       }
 
+      if (this.genesis && Number(round)<this.#consensusRound) return
       this.#consensusRound = Number(round)
       if (this.#roundTimer) {
         clearTimeout(this.#roundTimer)
@@ -783,6 +1208,7 @@ export default class Chain extends VersionControl {
       const message = new PrevoteMessage(payload)
       const msg = message.decoded
       const { blockHash, index, round, from } = msg
+      if(this.genesis&&(!this.#pqVoteWindow(Number(index),Number(round))||!canonicalPqVoteValue(blockHash)||this.#pqSeenVote('prevote',Number(index),Number(round),from)))return
 
       if (!(await this.#verifyConsensusMessage('prevote', msg))) {
         debug(`[consensus] Ignoring prevote with invalid signature from ${from}`)
@@ -795,10 +1221,12 @@ export default class Chain extends VersionControl {
       const localBlock = await this.lastBlock
       const localIndex = localBlock?.index !== undefined ? localBlock.index : -1n
       if (index <= localIndex) return
+      if(this.genesis&&this.#recordPqVote('prevote',Number(index),Number(round),from,blockHash,msg.signature)!=='new')return
 
       const voteKey = `${index}:${round}:${blockHash}`
-      if (!this.#prevotes.has(voteKey)) this.#prevotes.set(voteKey, new Set())
-      this.#prevotes.get(voteKey)!.add(from)
+      if (!this.#prevotes.has(voteKey)) this.#prevotes.set(voteKey, new Map())
+      this.#prevotes.get(voteKey)!.set(from,msg.signature)
+      if(this.genesis){if(validators.includes(globalThis.peernet.selectedAccount)){await this.observePqPhaseVote('prevote',Number(index),Number(round),blockHash,from);await this.evaluatePqPrevotes(Number(index),Number(round))}return}
 
       const threshold = quorumThreshold(validators.length)
       const voteCount = this.#prevotes.get(voteKey)!.size
@@ -826,8 +1254,13 @@ export default class Chain extends VersionControl {
       const message = new PrecommitMessage(payload)
       const msg = message.decoded
       const { blockHash, index, round, from } = msg
-
-      if (!(await this.#verifyConsensusMessage('precommit', msg))) {
+      if(this.genesis&&(!this.#pqVoteWindow(Number(index),Number(round))||!canonicalPqVoteValue(blockHash)))return
+      const seen=this.genesis?this.#pqSeenVote('precommit',Number(index),Number(round),from):undefined
+      if(seen&&(seen.hash!==blockHash||seen.signature!==msg.signature))return
+      // A repeated exact signature cannot add a vote. Re-evaluate only a
+      // completed quorum whose block retrieval/application may have failed.
+      if(seen&&(blockHash===PQ_NIL||this.#committingHeights.has(Number(index))||this.#precommits.get(`${index}:${round}:${blockHash}`)?.size===undefined))return
+      if (!seen && !(await this.#verifyConsensusMessage('precommit', msg))) {
         debug(`[consensus] Ignoring precommit with invalid signature from ${from}`)
         return
       }
@@ -835,10 +1268,12 @@ export default class Chain extends VersionControl {
       const validators = await this.#getConsensusValidators(Number(index))
       if (!validators.includes(from)) return
       if (index <= BigInt(this.#committedHeight)) return
+      if(this.genesis){const recorded=this.#recordPqVote('precommit',Number(index),Number(round),from,blockHash,msg.signature);if(recorded==='conflict'||recorded==='duplicate'&&(blockHash===PQ_NIL||(this.#precommits.get(`${index}:${round}:${blockHash}`)?.size??0)<quorumThreshold(validators.length)))return}
 
       const voteKey = `${index}:${round}:${blockHash}`
-      if (!this.#precommits.has(voteKey)) this.#precommits.set(voteKey, new Set())
-      this.#precommits.get(voteKey)!.add(from)
+      if (!this.#precommits.has(voteKey)) this.#precommits.set(voteKey, new Map())
+      this.#precommits.get(voteKey)!.set(from,msg.signature)
+      if(this.genesis){if(validators.includes(globalThis.peernet.selectedAccount))await this.observePqPhaseVote('precommit',Number(index),Number(round),blockHash,from);if(blockHash===PQ_NIL)return}
 
       const threshold = quorumThreshold(validators.length)
       const voteCount = this.#precommits.get(voteKey)!.size
@@ -857,7 +1292,12 @@ export default class Chain extends VersionControl {
         try {
           debug(`[consensus] ✅ Committing block ${blockHash} at height ${index}`)
           const blockData = await globalThis.peernet.get(blockHash, 'block')
-          await this.#addBlock(blockData)
+          if (this.genesis) {
+            const precommits=[...this.#precommits.get(voteKey)!].sort(([a],[b])=>a<b?-1:a>b?1:0).slice(0,threshold)
+              .map(([validator,signature])=>({validator,signature}))
+            const certificate:PqFinalityCertificate={schema:PQ_FINALITY_SCHEMA,network:PQ_NETWORK,chainId:this.genesis.chainId,index:String(index),blockHash,round:String(round),precommits}
+            await this.withCanonicalState(transition=>this.#applyBlock(blockData,transition,true,certificate))
+          } else await this.#addBlock(blockData)
           this.#committedHeight = numericIndex
           this.#consensusRound = 0
           if (this.#proposalInFlight && this.#proposalInFlight.index <= numericIndex) this.#proposalInFlight = null
@@ -878,7 +1318,9 @@ export default class Chain extends VersionControl {
           }
 
           // Broadcast committed block so syncing / non-participating nodes can catch up.
-          globalThis.peernet.publish('add-block', blockData)
+          publishPeerAnnouncement(() => globalThis.peernet.publish('add-block', blockData), e => {
+            debug(`peernet publish failed: add-block: ${String((e as Error)?.message ?? e)}`)
+          })
           globalThis.pubsub.publish('add-block', blockData)
         } catch (e) {
           debug(`[consensus] Failed to commit block ${blockHash}: ${String((e as Error)?.message ?? e)}`)
@@ -1139,11 +1581,9 @@ export default class Chain extends VersionControl {
       return result || 'no state change'
     } catch (error) {
       await transactionPoolStore.delete(hash)
-      try {
-        globalThis.peernet.publish('invalid-transaction', encodeWire('invalid-transaction', hash))
-      } catch (publishError) {
+      publishPeerAnnouncement(() => globalThis.peernet.publish('invalid-transaction', encodeWire('invalid-transaction', hash)), publishError => {
         debug(`peernet publish failed: invalid-transaction: ${(publishError as Error)?.message ?? publishError}`)
-      }
+      })
       globalThis.pubsub.publish(`transaction.completed.${hash}`, { status: 'fail', hash, error: error })
       throw { error, hash, from, to, params, nonce }
     }
@@ -1176,7 +1616,7 @@ export default class Chain extends VersionControl {
     return this.machine.execute(this.chainAddresses.validators, 'recordValidatorSnapshot', [index], globalThis.peernet.selectedAccount)
   }
 
-  async #applyBlock(block: BlockMessage | Uint8Array, transition: CanonicalTransition, schedule = true) {
+  async #applyBlock(block: BlockMessage | Uint8Array, transition: CanonicalTransition, schedule = true, certificate?: PqFinalityCertificate) {
     // Store the original received encoded bytes for validation
     const receivedEncoded = block instanceof BlockMessage ? block.encoded : block
 
@@ -1221,6 +1661,7 @@ export default class Chain extends VersionControl {
 
     console.log(`[chain] ✅ Block data integrity verified: ${hash}`)
     await this.#validateBlockValidators(blockMessage)
+    if (this.genesis) await this.requirePqBlockFinality({hash,index:blockMessage.decoded.index},certificate)
 
     // NOW SAFE TO PROCEED with transaction processing
     // Authenticate both the content-addressed reference and transaction sender
@@ -1287,9 +1728,8 @@ export default class Chain extends VersionControl {
         const failedHash = error && typeof error === 'object' && 'transactionHash' in error
           ? error.transactionHash : undefined
         if (typeof failedHash === 'string' && execution.some(transaction => transaction.hash === failedHash)) {
-          void Promise.resolve().then(() =>
-            globalThis.peernet.publish('invalid-transaction', encodeWire('invalid-transaction', failedHash))
-          ).catch(publishError => {
+          publishPeerAnnouncement(() =>
+            globalThis.peernet.publish('invalid-transaction', encodeWire('invalid-transaction', failedHash)), publishError => {
             debug(`peernet publish failed: invalid-transaction: ${(publishError as Error)?.message ?? publishError}`)
           })
         }
@@ -1349,6 +1789,7 @@ export default class Chain extends VersionControl {
     // round/proposer won. Keep observers/sync commits on the same cleanup path.
     if (this.#proposalInFlight && this.#proposalInFlight.index <= Number(blockMessage.decoded.index)) this.#proposalInFlight = null
     this.#consensusRound = 0
+    if(this.genesis)this.resetPqPhase(blockIndex)
     if (this.#roundTimer) { clearTimeout(this.#roundTimer); this.#roundTimer = null }
     debug(`added block: ${hash}`)
     // Announce only durable commits. Observer code cannot poison the writer or
@@ -1365,6 +1806,7 @@ export default class Chain extends VersionControl {
 
   async participate(address: string) {
     this.#assertRecoveryComplete()
+    if (this.genesis) this.#pqVoteJournal()
     // TODO: validate participant
     // hold min amount of 50k ART for 7 days
     // lock the 50k
@@ -1460,7 +1902,9 @@ export default class Chain extends VersionControl {
 
       console.log({ e })
       console.log(hash)
-      peernet.publish('invalid-transaction', encodeWire('invalid-transaction', hash))
+      publishPeerAnnouncement(() => peernet.publish('invalid-transaction', encodeWire('invalid-transaction', hash)), publishError => {
+        debug(`peernet publish failed: invalid-transaction: ${(publishError as Error)?.message ?? publishError}`)
+      })
 
       await globalThis.transactionPoolStore.delete(hash)
       if (block) throw e
@@ -1583,6 +2027,7 @@ export default class Chain extends VersionControl {
       let blockMessage = await new BlockMessage(block)
 
       const hash = await blockMessage.hash()
+      if (this.genesis) return this.publishPqRoundProposal(blockMessage,hash,Number(block.index),this.#consensusRound,null)
 
       await globalThis.peernet.put(hash, blockMessage.encoded, 'block')
       this.#proposalInFlight = { hash, index: block.index, round: this.#consensusRound }
@@ -1602,11 +2047,9 @@ export default class Chain extends VersionControl {
       }
       const proposalMessage = new ProposalMessage(proposalData)
       const proposalPayload = proposalMessage.encoded
-      try {
-        globalThis.peernet.publish('consensus:propose', proposalPayload)
-      } catch (publishError) {
+      publishPeerAnnouncement(() => globalThis.peernet.publish('consensus:propose', proposalPayload), publishError => {
         debug(`peernet publish failed: consensus:propose: ${String((publishError as Error)?.message ?? publishError)}`)
-      }
+      })
       // Proposer casts their own prevote immediately
       await this.#castVote('prevote', hash, block.index, this.#consensusRound)
 

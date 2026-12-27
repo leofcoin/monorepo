@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { createBrowserNodeTabs } from '../src/controllers/browser-node-tabs.js'
 import { createBrowserNodeFollower } from '../src/controllers/browser-node-follower.js'
 import { decodeWire } from '@leofcoin/binary'
+import { createChainIdentity } from '@leofcoin/lib/chain-identity'
+import { chatTopic, MAX_CHAT_PACKET_BYTES } from '../src/controllers/chat-protocol.js'
 
 async function until(check) {
   const end = Date.now() + 5000
@@ -10,6 +12,8 @@ async function until(check) {
   throw new Error('Condition did not become true')
 }
 function fixture() {
+  const network = `leofcoin:test-${crypto.randomUUID()}`
+  const contracts = Object.fromEntries(['contractFactory','nativeToken','nameService','validators'].map(key => [key, 'A'.repeat(52)]))
   let starts = 0, submitted = 0, confirmed, dropStatus = false, chatReceiver
   const completions = new Promise(resolve => { confirmed = resolve })
   const messages = []
@@ -25,7 +29,7 @@ function fixture() {
   const start = async () => {
     starts++
     return {
-      chain: { version: '1.0.0', nativeToken: 'token', state: { chain: 'loaded', sync: 'synced' },
+      chain: { getChainIdentity: () => createChainIdentity(network, contracts), version: '1.0.0', nativeToken: 'token', state: { chain: 'loaded', sync: 'synced' },
         lastBlock: { index: 12n, hash: 'canonical-tip' }, balances: { account: 100n }, totalMintAmountWithRewards: 25n,
         balanceOf: async () => 100n, staticCall: async () => [1n, 2n],
         createTransaction: async input => ({ ...input, nonce: 1, timestamp: 1 }),
@@ -38,7 +42,7 @@ function fixture() {
       stop: async () => {}
     }
   }
-  return { start, Channel: ObservedChannel, network: `leofcoin:test-${crypto.randomUUID()}`,
+  return { start, Channel: ObservedChannel, network,
     heartbeatMs: 20, staleMs: 2000, requestTimeoutMs: 2000, messages,
     confirmed, emitChat: bytes => chatReceiver(bytes), set dropStatus(value) { dropStatus = value }, get starts() { return starts }, get submitted() { return submitted } }
 }
@@ -90,7 +94,16 @@ test('followers take over only after the writer lock is released; pending writes
   t.after(async () => { await follow.close(); await main.close() })
   const adapter = createBrowserNodeFollower(follow)
   const received = []
-  await adapter.peernet.subscribe(`leofcoin:chat:v1:${f.network}`, bytes => received.push(bytes))
+  const topic = chatTopic(f.network, follow.status.chatChainId)
+  await assert.rejects(adapter.peernet.subscribe(`leofcoin:chat:v1:${f.network}`, () => {}), /Unsupported/)
+  await adapter.peernet.subscribe(topic, bytes => received.push(bytes))
+  const large = new Uint8Array(MAX_CHAT_PACKET_BYTES); large[0] = 9
+  await assert.rejects(adapter.peernet.publish(topic, new Uint8Array(MAX_CHAT_PACKET_BYTES + 1)), /bounded/)
+  await adapter.peernet.publish(topic, large)
+  f.emitChat(large)
+  await until(() => received.length === 1)
+  assert.equal(received[0].length, MAX_CHAT_PACKET_BYTES); assert.equal(received[0][0], 9)
+  received.length = 0
   const { hash } = await follow.request('submit', [{ signature: 'signed-locally' }])
   const waiting = follow.request('wait', [hash])
   waiting.catch(() => {})

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { assertPrelaunchNetwork } from '@leofcoin/networks'
 
 import { readFile, lstat } from 'node:fs/promises'
 import { realpathSync } from 'node:fs'
@@ -118,11 +119,13 @@ export const runCli = async (args = process.argv.slice(2)) => {
   const options = parseCliOptions(args)
   if (options.command === 'help') return void process.stdout.write(help)
   if (options.command === 'version') return void process.stdout.write(`${await packageVersion()}\n`)
+  const requestedNetwork = options.network ?? process.env.LEOFCOIN_NETWORK
+  assertPrelaunchNetwork(requestedNetwork)
   if (options.command === 'batch' && !process.stdin.isTTY)
     throw new Error('Interactive batch requires a terminal; use the standalone script with explicit confirmation for automation')
 
   const common = {
-    network: options.network ?? process.env.LEOFCOIN_NETWORK,
+    network: requestedNetwork,
     root: dataRootFor(options.root ?? process.env.LEOFCOIN_DATA_ROOT),
     password: await passwordFor(options.passwordFile),
     stars: options.stars,

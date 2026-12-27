@@ -190,3 +190,22 @@ test('native batches default to get and support explicit delete operations', asy
   assert.deepEqual(results, [new TextEncoder().encode('before'), new TextEncoder().encode('after')])
   assert.equal(await store.has('key'), false)
 })
+
+test('native durable reservations serialize competitors, sync writes and survive a real reopen', async t => {
+  const root=await mkdtemp(join(tmpdir(),'leofcoin-storage-reservation-'))
+  let store=new Storage('records',root,{homedir:false});await store.init()
+  t.after(async()=>{await store.db.db.close();await rm(root,{recursive:true,force:true})})
+  assert.equal(store.supportsDurableReservations,true)
+  let writes=0
+  const db=store.db.db, put=db.put.bind(db)
+  db.put=async(key,value,options)=>{assert.equal(options.sync,true);writes++;return put(key,value,options)}
+  const results=await Promise.allSettled([store.reserveUnique('vote','one'),store.reserveUnique('vote','two')])
+  assert.equal(results.filter(r=>r.status==='fulfilled').length,1)
+  assert.equal(results.filter(r=>r.status==='rejected').length,1)
+  assert.equal(writes,1)
+  assert.equal(await store.reserveUnique('vote','one'),'existing')
+  await db.close();store=new Storage('records',root,{homedir:false});await store.init()
+  assert.equal(await store.reserveUnique('vote','one'),'existing')
+  await assert.rejects(store.reserveUnique('vote','two'),/Conflicting durable reservation/)
+  assert.equal(new TextDecoder().decode(await store.get('vote')),'one')
+})

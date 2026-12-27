@@ -51,6 +51,19 @@ export default class LeofcoinStorage {
     return !isBrowser
   }
 
+  /** A consensus signer may use this only with a storage implementation that
+   * guarantees a serialized, non-overwriting, synced reservation. Browser
+   * storage has no reviewed equivalent yet and is explicitly not supported. */
+  get supportsDurableReservations(): boolean {
+    return !isBrowser && typeof (this.db as Store)?.reserveUnique === 'function'
+  }
+
+  async reserveUnique(key: KeyInput,value: ValueInput): Promise<'new'|'existing'> {
+    if (!this.supportsDurableReservations) throw new Error('Durable reservations unavailable for this store')
+    return (this.db as Store).reserveUnique(new Path(key).uint8Array,new KeyValue(value).uint8Array)
+  }
+
+
   get(key: KeyInput): Promise<Uint8Array>
   get(keys: KeyInput[]): Promise<Uint8Array[]>
   async get(key: KeyInput | KeyInput[]): Promise<Uint8Array | Uint8Array[]> {

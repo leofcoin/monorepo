@@ -3,7 +3,7 @@ import Chain from '@leofcoin/chain/chain'
 import nodeConfig from '@leofcoin/lib/node-config'
 import WSClient from '@leofcoin/endpoint-clients/ws'
 import HttpClient from '@leofcoin/endpoint-clients/http'
-import networks from '@leofcoin/networks'
+import networks, { assertPrelaunchNetwork } from '@leofcoin/networks'
 
 type launchMode = 'direct' | 'remote' | 'server'
 
@@ -129,6 +129,7 @@ const hasClient = async (httpURL: string, wsURL: string, networkVersion: string)
  */
 const launch = async (input: launchOptions = {}, password?: string): Promise<launchReturn> => {
   const options: resolvedLaunchOptions = { ...defaultOptions, ...input }
+  assertPrelaunchNetwork(options.network, options.networkVersion)
 
   const clients: clientReturns = {
     http: [],

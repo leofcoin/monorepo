@@ -257,7 +257,7 @@ test('uses Peernet archive mode for signed inbox requests, delivery and receipts
     },
     stop() {}
   }
-  peer.binaryArchiveVersion = 1
+  peer.binaryArchiveVersion = 2
   peer.createArchiveMode = (options) => {
     archiveOptions = options
     assert.equal(typeof options.verifyEnvelope, 'function')
@@ -609,7 +609,7 @@ test('routes encrypted DMs through opt-in archives and deletes them after a sign
   assert.equal(archiveTransport.archiveCount, 0)
   assert.equal(senderTransport.pendingCount, 0)
   assert.equal(
-    JSON.parse(archiveStorage.getItem(`${network}:leofcoin-chat-transport:v1`)).receipts[envelope.id].messageId,
+    JSON.parse(archiveStorage.getItem(`${network}::leofcoin-chat-transport:v2`)).receipts[envelope.id].messageId,
     envelope.id
   )
 })

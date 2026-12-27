@@ -4,7 +4,7 @@ import generateAccount from '@leofcoin/generate-account'
 import IdentityController from '../src/controllers/identity.ts'
 import { encodeWire, decodeWire } from '@leofcoin/binary'
 import { ChatSpaces, parseSpaceInvitation, spaceInvitationLink, canReceiveSpaceMessage, canSendToSpace, spaceChannels, spaceRole } from '../src/controllers/chat-spaces.js'
-import { createDeviceKeys, createDeviceCertificate, openDirectMessage, sealSpaceMessage, openSpaceMessage } from '../src/controllers/chat-security.js'
+import { createDeviceKeys, createDeviceCertificate, openDirectMessage, sealSpaceMessage, openSpaceMessage, signChatBytes, MAX_CHAT_PACKET_BYTES } from '../src/controllers/chat-security.js'
 import { loadManagedChatSpaces, saveManagedChatSpaces } from '../src/controllers/chat-device-store.js'
 import { createChatTransport } from '../src/controllers/chat-transport.js'
 
@@ -257,7 +257,7 @@ test('a delayed leave cannot remove a newly approved membership, and the maximum
     const member = await participant()
     await member.manager.requestJoin(invite); await deliver(member, owner)
     await owner.manager.approve(id, owner.manager.spaces[0].requests[0].requestId)
-    assert.ok(owner.outgoing.every(packet => packet.byteLength < 30000), 'bounded roster fits encrypted chat envelopes')
+    assert.ok(owner.outgoing.every(packet => packet.byteLength < MAX_CHAT_PACKET_BYTES - 2048), 'bounded roster fits encrypted chat envelopes')
     owner.outgoing.length = 0
   }
   assert.equal(owner.manager.spaces[0].manifest.members.length, 8)
@@ -265,7 +265,7 @@ test('a delayed leave cannot remove a newly approved membership, and the maximum
     await owner.manager.setModerator(id, member.account, true)
   for (let index = 0; index < 11; index++) {
     await owner.manager.changeChannel(id, {action:'create',name:`channel-${index}`.padEnd(32,'x'),topic:'T'.repeat(120)})
-    assert.ok(owner.outgoing.every(packet => packet.byteLength < 30000), 'maximum roster, roles and channels fit encrypted packet bounds')
+    assert.ok(owner.outgoing.every(packet => packet.byteLength < MAX_CHAT_PACKET_BYTES - 2048), 'maximum roster, roles and channels fit encrypted packet bounds')
     owner.outgoing.length = 0
   }
   await assert.rejects(owner.manager.changeChannel(id, {action:'create',name:'excess'}), /12 channels/)
@@ -347,8 +347,7 @@ test('signed pre-channel Space documents keep implicit general history and upgra
   delete state.manifest.channels; delete state.manifest.roles; delete state.manifest.signature
   const sorted = value => Array.isArray(value) ? value.map(sorted) : value && typeof value === 'object'
     ? Object.fromEntries(Object.keys(value).sort().map(key=>[key,sorted(value[key])])) : value
-  const signature = new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},owner.device.keys.signing.privateKey,
-    encodeWire('space-document',sorted(state.manifest))))
+  const signature = signChatBytes(encodeWire('space-document',sorted(state.manifest)), owner.device.keys.signing.privateKey, 'space-document')
   state.manifest.signature = btoa(String.fromCharCode(...signature)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')
   await owner.options.save([state])
   const upgraded = new ChatSpaces(owner.options); await upgraded.refresh()

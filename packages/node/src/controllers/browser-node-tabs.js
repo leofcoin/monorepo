@@ -1,6 +1,8 @@
 import { encodeWire, decodeWire } from '@leofcoin/binary'
+import { verifyChainIdentity } from '@leofcoin/lib/chain-identity'
+import { chatTopic, requiresPqChatAccount, MAX_CHAT_PACKET_BYTES } from './chat-protocol.js'
 
-const LIMIT = 1_048_576
+const LIMIT = MAX_CHAT_PACKET_BYTES + 32 * 1024 // Allow bounded chat plus cross-tab envelope metadata.
 const topic = 'browser-node-tabs:v1'
 const functions = new Set(['balanceOf', 'staticCall', 'lookup', 'getNonce', 'getBlock', 'getBlocks', 'getChainIdentity',
   'createTransaction', 'hasTransactionToHandle', 'createContractAddress'])
@@ -20,7 +22,7 @@ export function createBrowserNodeTabs({ network, start, onFollower = () => {}, o
     throw new Error('Shared browser nodes require Web Locks and BroadcastChannel')
   const channel = new Channel(`leofcoin:node-tabs:v1:${network}`)
   const tab = randomId(), abort = new AbortController(), pending = new Map(), completions = new Map(), activeRequests = new Set(), waiting = new Map()
-  let runtime, role = 'follower', leader = '', sequence = 0, latest = 0, lastSeen = 0, current, stopped = false, progress
+  let runtime, activeChatTopic, chatChainId, role = 'follower', leader = '', sequence = 0, latest = 0, lastSeen = 0, current, stopped = false, progress
   let release, readyResolve, readyReject, publishing = false, reportedStale = false
   const ready = new Promise((resolve, reject) => { readyResolve = resolve; readyReject = reject })
   ready.catch(() => {})
@@ -42,7 +44,7 @@ export function createBrowserNodeTabs({ network, start, onFollower = () => {}, o
   const snapshot = async () => {
     const tip = await runtime.chain.lastBlock
     return {
-    network, account: runtime.peernet.selectedAccount, walletPeer: runtime.peernet.peerId, routingPeer: runtime.peernet.id,
+    network, chatChainId, chatTopic: activeChatTopic, account: runtime.peernet.selectedAccount, walletPeer: runtime.peernet.peerId, routingPeer: runtime.peernet.id,
     version: runtime.chain.version, nativeToken: runtime.chain.nativeToken,
     state: { ...runtime.chain.state }, syncProgress: progress,
     lastBlock: { index: tip?.index, hash: tip?.hash, previousHash: tip?.previousHash },
@@ -103,7 +105,7 @@ export function createBrowserNodeTabs({ network, start, onFollower = () => {}, o
         return true
       } finally { clearTimeout(timer); waiting.delete(timer) }
     }
-    if (operation === 'chat' && args[0] === `leofcoin:chat:v1:${network}` && args[1] instanceof Uint8Array && args[1].byteLength <= 32000)
+    if (operation === 'chat' && activeChatTopic && args[0] === activeChatTopic && args[1] instanceof Uint8Array && args[1].byteLength <= MAX_CHAT_PACKET_BYTES)
       return (await runtime.peernet.publish(args[0], args[1])) ?? true
     // No signing, account selection, private stores, arbitrary methods or
     // validator participation through cross-tab RPC.
@@ -201,14 +203,25 @@ export function createBrowserNodeTabs({ network, start, onFollower = () => {}, o
       runtime.pubsub?.subscribe('sync-progress', value => {
         if (value) progress = { startIndex: value.startIndex, localIndex: value.localIndex, targetIndex: value.targetIndex }
       })
-      await runtime.peernet.subscribe?.(`leofcoin:chat:v1:${network}`, bytes => {
-        if (bytes instanceof Uint8Array && bytes.byteLength <= 32000) {
-          send({ type: 'event', topic: `leofcoin:chat:v1:${network}`, value: bytes })
-          // Components created while following may retain their facade when
-          // this tab becomes the main tab. Keep their subscriptions alive.
-          onEvent?.(`leofcoin:chat:v1:${network}`, bytes)
+      try {
+        if (requiresPqChatAccount(network)) {
+          const local = await verifyChainIdentity(await runtime.chain.getChainIdentity())
+          if (local.network !== network) throw Error('Local chat chain identity does not match the runtime.')
+          chatChainId = local.chainId
         }
-      })
+        activeChatTopic = chatTopic(network, chatChainId)
+        await runtime.peernet.subscribe?.(activeChatTopic, bytes => {
+          if (bytes instanceof Uint8Array && bytes.byteLength <= MAX_CHAT_PACKET_BYTES) {
+            send({ type: 'event', topic: activeChatTopic, value: bytes })
+            // Components created while following keep their subscriptions on promotion.
+            onEvent?.(activeChatTopic, bytes)
+          }
+        })
+      } catch {
+        // Missing validated PQ context disables chat only, not the existing
+        // read-only/shared runtime. No classical topic fallback is permitted.
+        activeChatTopic = undefined; chatChainId = undefined
+      }
       await publish()
       readyResolve(api)
       await new Promise(resolve => { release = resolve })

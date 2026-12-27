@@ -10,6 +10,7 @@ type RecoveryTransport<P extends RecoveryPeer = RecoveryPeer> = {
   connections?: Record<string, P>
   id?: string
   stars?: string[]
+  nativePqTransport?: boolean
 }
 
 export function startRecoveryTransport(peernet: RecoveryTransport | undefined): Promise<void> {
@@ -34,7 +35,7 @@ export function requestRecoveryContent<T, P extends RecoveryPeer>(
     let active = 0
     const attempted = new Set<object>()
     const errors: unknown[] = []
-    const discovering = typeof peernet.start === 'function' && peernet.stars?.length !== 0
+    const discovering = typeof peernet.start === 'function' && (peernet.stars?.length !== 0 || peernet.nativePqTransport === true)
     const stop = () => { done = true; clearTimeout(deadline); clearTimeout(poll) }
     const unavailable = () => {
       const reason = attempted.size === 0 ? 'No connected peers became available for content recovery' :

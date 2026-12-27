@@ -74,6 +74,14 @@
     </style>
 
     <app-shell></app-shell>
-    <script src="./shell.js" type="module"></script>
+    <section id="pq-workspace" hidden>
+      <nav class="pq-navigation" aria-label="Leofcoin network">
+        <span id="pq-mode-label">Leofcoin · PQ private test wallet (offline)</span>
+        <button id="return-to-peach" type="button">Switch to Peach testnet</button>
+        <span id="pq-mode-error" role="alert"></span>
+      </nav>
+      <template id="pq-wallet-template"><!-- pq-wallet-workspace --></template>
+    </section>
+    <script src="./browser-bootstrap.js" type="module"></script>
   </body>
 </html>

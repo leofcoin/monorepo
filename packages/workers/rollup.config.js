@@ -18,6 +18,19 @@ try {
   await Promise.allSettled(promises)
 } catch (error) {}
 
+// State-machine workers must never embed classical wallet packages. Unlike
+// the mixed Node/Chain runtime, workers have no convenience-wallet branch.
+const assertNoLegacyWalletInWorkers = () => ({
+  name: 'assert-no-legacy-wallet-in-workers',
+  generateBundle(_output,bundle){
+    const forbidden=id=>/(?:^|\/)(?:@leofcoin\/(?:multi-wallet|generate-account|identity-utils)|multi-signature)(?:\/|$)/.test(id)
+    const chunks=Object.values(bundle).filter(chunk=>chunk.type==='chunk')
+    if(!chunks.some(chunk=>chunk.isEntry&&chunk.facadeModuleId?.endsWith('/src/machine-worker.ts')))this.error('Missing machine worker for wallet isolation check')
+    for(const chunk of chunks)for(const id of [...Object.keys(chunk.modules),...chunk.imports,...chunk.dynamicImports])
+      if(forbidden(id))this.error('Classical wallet module in state-machine worker: '+id)
+  }
+})
+
 export default [
   {
     input: ['./src/binary-worker.ts', './src/machine-worker.ts', './src/block-worker.js', './src/execution-meter.ts', './src/deterministic-crypto.ts'],
@@ -34,7 +47,8 @@ export default [
       commonjs(),
       modify({
         '@leofcoin/workers/block-worker.js': 'block-worker.js'
-      })
+      }),
+      assertNoLegacyWalletInWorkers()
     ]
   },
 
@@ -53,7 +67,8 @@ export default [
       commonjs(),
       modify({
         '@leofcoin/workers/block-worker.js': './block-worker.js'
-      })
+      }),
+      assertNoLegacyWalletInWorkers()
     ]
   }
 ]

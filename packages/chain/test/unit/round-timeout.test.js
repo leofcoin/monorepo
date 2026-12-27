@@ -45,7 +45,7 @@ test('an old height timeout cannot advance the round after a canonical commit', 
   assert.equal(round.runs, 0)
 })
 
-const activationMethods = methods('../../src/chain.ts', 'Chain', ['#runEpoch', 'participate'])
+const activationMethods = methods('../../src/chain.ts', 'Chain', ['#runEpoch', 'participate', '#pqVoteJournal'])
 function activationFixture(stage) {
   const failure = new DOMException('File snapshot is unreadable', 'NotReadableError')
   const boundary = { stage, failure }

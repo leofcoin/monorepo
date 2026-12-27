@@ -19,18 +19,105 @@ wallet or starting a browser node.
 
 ## Wallet
 
-Use the **Network** selector in the header to switch between Leofcoin Mainnet
-and Peach testnet. Switching confirms and reloads the browser node. The wallet
-key is shared between networks; chain, account-marker, and transaction-history
-stores are isolated per network. The browser keeps the selected network locally.
-Mainnet is currently marked experimental; verify its chain ID and connection
-before sending funds.
+The normal application supports the classical Peach testnet during development.
+**Mainnet has not launched and cannot be selected or started.** An existing
+saved mainnet selection remains visible and blocked; the app does not silently
+switch networks or open the wallet for mainnet. Select Peach explicitly to
+continue. Network-specific chain, account-marker and transaction-history store
+metadata remain separate. The private PQ wallet described below uses no
+classical wallet records.
 
 The browser runs its own selected-network node and stores its encrypted identity locally.
 Wallet, Identity, Chat, Validator and Faucet automatically open the existing
 create/import/unlock dialog when no wallet is loaded, without an intermediate
 card. After unlocking, the original route, including its subview, is restored.
 Public views do not force a login on every app load.
+
+### Integrated PQ-only private wallet (pre-launch)
+
+The **Network** selector in the normal browser app includes **PQ private
+test wallet (offline)**. Selecting it reloads into a fresh PQ-only workspace
+within the normal app entry, with a way back to Peach. The bootstrap freezes
+the selected network for each document, so another tab changing a shared
+preference cannot switch a running signer, and never imports the classical
+shell, login, wallet storage, or remote endpoints for PQ. Saved mainnet and
+unrecognized preferences are blocked instead of silently switching to Peach.
+The old Peach wallet and classical passkeys are neither loaded nor migrated.
+
+This mode is intentionally limited to a **top-level trusted loopback HTTP
+origin**. It needs the already-built, exact `@leofcoin/multi-wallet` **v8.0.0**
+package from the wallet project (LFR2, ML-DSA-87, encrypted v1 profiles). The
+normal Peach application still uses its existing classical package. A normal
+build without an explicit candidate emits a fail-closed PQ stub; no hidden
+fallback to v4, v5, BIP39 or MultiWIF. Once that version is released, it still
+needs reproducible dependency/lockfile integration and the other mainnet
+readiness gates. No package-lock or registry release is fabricated here.
+
+From the monorepo root, build core first, then use an already-built, trusted
+v8 wallet package directory (run `npm run build` in the wallet project first):
+
+```sh
+npm run build:core
+LEOFCOIN_PQ_WALLET_PACKAGE_DIR=/absolute/path/to/built/multi-wallet \
+  npm run build -w @leofcoin/node
+LEOFCOIN_PQ_WALLET_PACKAGE_DIR=/absolute/path/to/built/multi-wallet \
+  npm run validate:static -w @leofcoin/node
+LEOFCOIN_TEST_INTEGRATED_PQ_MODE=v8 \
+  npm run test -w @leofcoin/node -- test/browser-bootstrap.test.js test/pq-profile-catalog.test.js
+```
+
+Open the locally served **normal browser app**, choose the PQ private test
+wallet from its network selector and confirm the reload. An ordinary build
+without `LEOFCOIN_PQ_WALLET_PACKAGE_DIR` remains usable for Peach; selecting PQ
+shows the precise missing-candidate status. Do not enter a production wallet
+or use real funds. The trusted local source is required; this development app
+is not an audited browser security boundary against malicious extensions or
+same-origin scripts. The PQ document tightens its CSP before loading the
+wallet bundle and disallows embedded/non-loopback contexts.
+
+Create a 30-word LFR2 recovery phrase or recover from it; download an encrypted
+v8 profile or select an existing encrypted profile file using its password.
+In the normal PQ workspace you may explicitly save verified encrypted profiles
+in a dedicated browser catalog and unlock a selected account with its password
+on a later visit. No password, recovery phrase, plaintext seed, or classical
+wallet record is persisted by that catalog. Saving is serialized using Web
+Locks; duplicate identities do not overwrite existing backups, and malformed
+catalog records are not silently cleared. The v8 provider authenticates the
+encrypted backup's public identity before replacing the previous signer. Keep
+an independent offline recovery phrase and encrypted profile; browser storage
+is not a backup. Closing/reloading destroys the live key best-effort.
+
+Import an explicit public PQ genesis JSON and independently obtain and enter
+its full chain ID. Locally reconstruct and validate it before binding the
+signer. An optional offline observer starts the matching experimental browser
+Node/Chain with `stars: []`, a separate genesis/account-specific root and
+physically scoped OPFS directory names (the browser store ignores its root
+argument), plus a document-lifetime Web Lock. Existing Swarm browser ICE
+defaults may use external STUN/TURN when peers connect; loopback discovery
+alone is not enough. This mode therefore rejects all discovery endpoints. A
+started or failed realm must be reloaded before selecting a different wallet.
+The signer can export an explicit native-token transfer JSON using positive
+integer base units, a canonical PQ recipient, and an explicitly entered nonce
+and timestamp. It signs only against its validated chain ID. **No automatic
+broadcast, remote discovery, validator activation, chat, passkey recovery or
+mainnet support is implied.** Real browser OPFS/worker lifecycle and PQ peer
+transport still require integration tests and security review. Chain protocol
+versions are selected by the matching Chain build, not by this wallet UI.
+
+The separate, standalone test page still uses the same PQ wallet/session code:
+
+```sh
+LEOFCOIN_PQ_WALLET_PACKAGE_DIR=/absolute/path/to/built/multi-wallet \
+  npm run build:pq-wallet -w @leofcoin/node
+LEOFCOIN_PQ_WALLET_PACKAGE_DIR=/absolute/path/to/built/multi-wallet \
+  LEOFCOIN_TEST_PQ_BROWSER_BUILD=1 npm run test:pq-wallet -w @leofcoin/node
+npm run serve:pq-wallet -w @leofcoin/node
+```
+
+Open `http://127.0.0.1:9655/` manually. The standalone page uses file-based
+encrypted profiles only; its dedicated server binds loopback and does not
+open a browser automatically. No promise of full network quantum resistance
+or production key safety is made by either entry.
 
 ### Multiple wallets
 

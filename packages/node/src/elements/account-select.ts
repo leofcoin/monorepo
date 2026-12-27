@@ -5,7 +5,7 @@ import '@vandeurenglenn/lite-elements/icon.js'
 import { SUPPORTED_NETWORKS } from '../network-selection.js'
 
 type Account = [name: string, externalAddress: string, internalAddress?: string]
-type Network = { key: string; label: string }
+type Network = { key: string; label: string; unavailableReason?: string; mode?: 'pq-private' }
 
 const shortAddress = (address = '') => (address.length > 14 ? `${address.slice(0, 6)}…${address.slice(-4)}` : address)
 const networkName = (network?: Network) => network?.label.replace(/\s*\(.*\)\s*$/, '') ?? 'Unknown network'
@@ -61,11 +61,13 @@ export class AccountSelect extends LiteElement {
     const options = this.shadowRoot
     ;(
       options.querySelector<HTMLElement>('.account .option[aria-checked="true"]') ??
-      options.querySelector<HTMLElement>('.option[aria-checked="true"]')
+      options.querySelector<HTMLElement>('.option[aria-checked="true"]:not(:disabled)') ??
+      options.querySelector<HTMLElement>('.option:not(:disabled)')
     )?.focus()
   }
 
   #selectNetwork(key: string) {
+    if (!SUPPORTED_NETWORKS[key] || SUPPORTED_NETWORKS[key].unavailableReason) return
     if (key === this.networkKey) return this.#close(true)
     this.#close(true)
     this.dispatchEvent(new CustomEvent('network-change', { detail: { key }, bubbles: true, composed: true }))
@@ -99,7 +101,7 @@ export class AccountSelect extends LiteElement {
       return this.#close(true)
     }
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
-    const options = [...this.shadowRoot.querySelectorAll<HTMLElement>('.option')]
+    const options = [...this.shadowRoot.querySelectorAll<HTMLElement>('.option:not(:disabled)')]
     const current = options.indexOf(this.shadowRoot.activeElement as HTMLElement)
     let next = 0
     if (event.key === 'ArrowDown') next = (current + 1) % options.length
@@ -239,7 +241,8 @@ export class AccountSelect extends LiteElement {
         text-align: left;
         transition: background 140ms ease, border-color 140ms ease;
       }
-      .network:hover { background: var(--md-sys-color-surface-container-high, #252d3c); }
+      .network:disabled { opacity: 0.7; cursor: not-allowed; }
+      .network:not(:disabled):hover { background: var(--md-sys-color-surface-container-high, #252d3c); }
       .network[aria-checked='true'] {
         border-color: color-mix(in srgb, var(--md-sys-color-primary, #8bbcff) 70%, transparent);
         background: color-mix(in srgb, var(--md-sys-color-primary, #8bbcff) 12%, transparent);
@@ -360,17 +363,19 @@ export class AccountSelect extends LiteElement {
                       class="network option"
                       role="menuitemradio"
                       aria-checked=${String(item.key === this.networkKey)}
+                      ?disabled=${Boolean(item.unavailableReason)}
+                      title=${item.unavailableReason || item.label}
                       @click=${() => this.#selectNetwork(item.key)}>
                       <span class="dot ${isTestnet(item) ? 'testnet' : ''}" aria-hidden="true"></span>
                       <span>
                         <strong>${networkName(item)}</strong>
-                        <small>${isTestnet(item) ? 'Testnet' : /experimental/i.test(item.label) ? 'Experimental' : 'Mainnet'}</small>
+                        <small>${item.unavailableReason ? 'Not launched · PQ readiness pending' : item.mode === 'pq-private' ? 'Private · offline only' : isTestnet(item) ? 'Testnet' : 'Mainnet'}</small>
                       </span>
                     </button>
                   `
                 )}
               </div>
-              <p class="hint">Switching restarts the browser node. Your wallet stays the same.</p>
+              <p class="hint">Switching reloads the app. PQ uses separate wallet profiles; Peach wallets are not migrated.</p>
               <hr />
               <div class="section-label" id="accounts-label">
                 <span>Accounts</span>

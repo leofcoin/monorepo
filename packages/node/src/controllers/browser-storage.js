@@ -9,7 +9,8 @@ let failure = ''
 let nodeLease
 
 export function storageOperation(action, networkKey) {
-  if (!Object.hasOwn(SUPPORTED_NETWORKS, networkKey)) throw new Error('Unsupported storage network')
+  if (!Object.hasOwn(SUPPORTED_NETWORKS, networkKey) || SUPPORTED_NETWORKS[networkKey].mode === 'pq-private')
+    throw new Error('Unsupported storage network for classical storage maintenance')
   if (!['chain', 'pool'].includes(action)) throw new Error('Unsupported storage operation')
   const network = SUPPORTED_NETWORKS[networkKey]
   const names = action === 'chain' ? genesisStateStores.map(name => name.slice(0, -5)) : ['transactionPool']

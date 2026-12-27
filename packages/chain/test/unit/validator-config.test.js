@@ -28,8 +28,8 @@ test('explicit password sources and informational commands bypass automatic cred
 test('custom genesis credentials resolve from the repository without borrowing another network identity', () => {
   assert.equal(validatorPasswordFile([], { LFC_GENESIS_CREDENTIALS_DIR: '/private/custom' }), '/private/custom/genesis-password.txt')
   assert.equal(validatorPasswordFile([], { LFC_GENESIS_CREDENTIALS_DIR: 'custom' }, '/repo'), '/repo/custom/genesis-password.txt')
-  assert.throws(() => validatorPasswordFile(['--network', 'leofcoin:mainnet'], {}), /non-Peach/)
-  assert.throws(() => validatorPasswordFile([], { LEOFCOIN_NETWORK: 'leofcoin:mainnet' }), /non-Peach/)
+  assert.throws(() => validatorPasswordFile(['--network', 'leofcoin:mainnet'], {}), /mainnet is not launched/)
+  assert.throws(() => validatorPasswordFile([], { LEOFCOIN_NETWORK: 'leofcoin:mainnet' }), /mainnet is not launched/)
   assert.equal(validatorPasswordFile(['--network', 'leofcoin:peach'], { LEOFCOIN_NETWORK: 'leofcoin:mainnet' }), validatorPasswordFile([], {}))
 })
 
@@ -55,4 +55,10 @@ test('missing automatic password file fails before opening an identity or prompt
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
+})
+
+test('validator credentials are irrelevant before mainnet launch is approved', () => {
+  assert.throws(() => validatorPasswordFile(['--network','leofcoin:mainnet','--password-file','/synthetic/missing'], {}), /mainnet is not launched/)
+  assert.throws(() => validatorPasswordFile([], {LEOFCOIN_NETWORK:'leofcoin:mainnet',LEOFCOIN_PASSWORD_FILE:'/synthetic/missing'}), /mainnet is not launched/)
+  assert.equal(validatorPasswordFile(['--help','--network','leofcoin:mainnet'], {}), undefined)
 })

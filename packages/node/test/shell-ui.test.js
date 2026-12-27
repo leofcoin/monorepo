@@ -236,7 +236,7 @@ test('Spaces UI joins, manages moderator channels, keeps histories separate and 
 }, async t => {
   const { default: generateAccount } = await import('@leofcoin/generate-account')
   const { default: IdentityController } = await import('../src/controllers/identity.ts')
-  const { createDeviceCertificate } = await import('../src/controllers/chat-security.js')
+  const { createDeviceCertificate, createDeviceKeys, CHAT_SUITE } = await import('../src/controllers/chat-security.js')
   const network = 'leofcoin:peach'
   async function testDevice() {
     const password = 'isolated-spaces-browser-test'
@@ -244,15 +244,12 @@ test('Spaces UI joins, manages moderator channels, keeps histories separate and 
     globalThis.walletStore = { has: async () => false, get: async () => new TextEncoder().encode(JSON.stringify(wallet.accounts)) }
     const identity = new IdentityController(network, wallet); await identity.unlock(password)
     const account = wallet.accounts[0][1], deviceId = crypto.randomUUID(), peerId = `test-${deviceId}`
-    // Extractable keys exist only in this synthetic fixture, never a real wallet or saved device.
-    const encryption = await crypto.subtle.generateKey({name:'ECDH',namedCurve:'P-256'},true,['deriveKey'])
-    const signing = await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify'])
-    const keys = {encryption:{privateKey:encryption.privateKey,publicKey:new Uint8Array(await crypto.subtle.exportKey('raw',encryption.publicKey))},
-      signing:{privateKey:signing.privateKey,publicKey:new Uint8Array(await crypto.subtle.exportKey('raw',signing.publicKey))}}
+    // These are synthetic disposable PQ test keys, not wallet or browser data.
+    const keys = await createDeviceKeys()
     const signer = await identity.signer(account)
     const certificate = await createDeviceCertificate({account,network,deviceId,peerId,keys,signWithAccount:signer.sign})
     return {account,network,deviceId,peerId,certificate,
-      encryption:await crypto.subtle.exportKey('jwk',encryption.privateKey),signing:await crypto.subtle.exportKey('jwk',signing.privateKey),
+      encryptionPrivate:[...keys.encryption.privateKey],signingPrivate:[...keys.signing.privateKey],
       encryptionPublic:[...keys.encryption.publicKey],signingPublic:[...keys.signing.publicKey]}
   }
   const ownerDevice = await testDevice(), memberDevice = await testDevice()
@@ -264,14 +261,22 @@ test('Spaces UI joins, manages moderator channels, keeps histories separate and 
     await evaluate(`
       await import('/chat.js'); shell.style.display='none';
       const fixtureDevice = ${JSON.stringify(device)};
-      fixtureDevice.keys = {encryption:{privateKey:await crypto.subtle.importKey('jwk',fixtureDevice.encryption,{name:'ECDH',namedCurve:'P-256'},false,['deriveKey']),publicKey:new Uint8Array(fixtureDevice.encryptionPublic)},
-        signing:{privateKey:await crypto.subtle.importKey('jwk',fixtureDevice.signing,{name:'ECDSA',namedCurve:'P-256'},false,['sign']),publicKey:new Uint8Array(fixtureDevice.signingPublic)}};
+      const storageKey=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+      const wrappingKey=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+      const wrappedKeys={storageKey,wrappingKey};
+      for(const role of ['encryption','signing']){
+        const iv=crypto.getRandomValues(new Uint8Array(12));
+        const additionalData=new TextEncoder().encode(JSON.stringify([${JSON.stringify(CHAT_SUITE)},fixtureDevice.network,'',fixtureDevice.account,fixtureDevice.deviceId,role]));
+        const ciphertext=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData},wrappingKey,new Uint8Array(fixtureDevice[role+'Private'])));
+        wrappedKeys[role]={publicKey:new Uint8Array(fixtureDevice[role+'Public']),iv,ciphertext};
+      }
       await new Promise((resolve,reject)=>{
-        const request=indexedDB.open('leofcoin-chat-devices',2);
-        request.onupgradeneeded=()=>{request.result.createObjectStore('devices',{keyPath:'id'});request.result.createObjectStore('spaces',{keyPath:'id'})};
+        const request=indexedDB.open('leofcoin-chat-devices-pq-v2',3);
+        request.onupgradeneeded=()=>{request.result.createObjectStore('devices',{keyPath:'id'});request.result.createObjectStore('spaces',{keyPath:'id'});request.result.createObjectStore('encrypted-state',{keyPath:'id'})};
         request.onerror=()=>reject(request.error);
         request.onsuccess=()=>{const db=request.result,tx=db.transaction('devices','readwrite');
-          tx.objectStore('devices').put({id:fixtureDevice.network+':'+fixtureDevice.account,...fixtureDevice});
+          const {account,network,deviceId,peerId,certificate}=fixtureDevice;
+          tx.objectStore('devices').put({id:network+'::'+account,account,network,deviceId,peerId,certificate,keys:wrappedKeys});
           tx.oncomplete=()=>{db.close();resolve()};tx.onerror=()=>reject(tx.error)};
       });
       globalThis.fixturePackets=[]; globalThis.fixtureHeldPackets=[];globalThis.fixtureHoldPackets=false;
@@ -297,10 +302,10 @@ test('Spaces UI joins, manages moderator channels, keeps histories separate and 
     await chat.updateComplete;chat.shadowRoot.querySelector('dialog form').requestSubmit();true`)
   await fixture.waitFor(`chat.shadowRoot.querySelector('dialog')?.textContent.includes('Generate invitation')`)
   await fixture.evaluate(`[...chat.shadowRoot.querySelectorAll('dialog button')].find(button=>button.textContent.trim()==='Generate invitation').click();true`)
-  await fixture.waitFor(`chat.generatedInvite && chat.inviteQr`)
+  await fixture.waitFor(`chat.generatedInvite && !chat.busy`)
   const link = await fixture.evaluate('chat.generatedInvite')
   assert.match(link, /#!\/chat\?invite=/)
-  assert.equal(await fixture.evaluate(`chat.shadowRoot.querySelector('img.invite-qr').src.startsWith('data:image/png')`), true)
+  assert.equal(await fixture.evaluate(`chat.shadowRoot.querySelector('img.invite-qr') === null && chat.shadowRoot.querySelector('textarea.invite-link').value === chat.generatedInvite`), true)
   await member.evaluate(`chat.applyRouteParameters({invite:${JSON.stringify(new URLSearchParams(new URL(link).hash.split('?')[1]).get('invite'))}});true`)
   await memberWait('chat.invitePreview')
   assert.equal(await member.evaluate(`chat.spaces.length`), 0, 'a valid link only opens a preview')
@@ -1016,7 +1021,21 @@ test('responsive shell, wallet navigation and notification lifecycle', {
     shell.shadowRoot.querySelector('account-select').dispatchEvent(new CustomEvent('network-change', { detail: { key: 'mainnet' }, bubbles: true, composed: true }));
     window.confirm = originalConfirm`)
   assert.equal(await evaluate(`shell.shadowRoot.querySelector('account-select').networkKey`), 'peach')
-  assert.equal(await evaluate(`window.networkSwitchPrompt.includes('pending transactions')`), true)
+  assert.equal(await evaluate(`window.networkSwitchPrompt === undefined`), true)
+  assert.equal(await evaluate(`shell.notificationController.entries.some(entry => entry.message.includes('Mainnet is not launched'))`), true)
+  await waitFor(`shell.notificationController.shadowRoot.querySelector('.recents notification-child')`)
+  await evaluate(`shell.notificationController.shadowRoot.querySelector('.recents notification-child').shadowRoot.querySelector('button').click()`)
+  await waitFor(`!shell.notificationController.entries.some(entry => entry.message.includes('Mainnet is not launched'))`)
+  await evaluate(`globalThis.networkSelector = shell.shadowRoot.querySelector('account-select');
+    networkSelector.shadowRoot.querySelector('.trigger').click()`)
+  await waitFor(`networkSelector.selecting`)
+  assert.equal(await evaluate(`Array.from(networkSelector.shadowRoot.querySelectorAll('.network.option')).some(button =>
+    !button.disabled && button.textContent.includes('PQ private test wallet'))`), true)
+  await evaluate(`window.confirm = message => { window.pqSwitchPrompt = message; return false };
+    Array.from(networkSelector.shadowRoot.querySelectorAll('.network.option')).find(button =>
+      button.textContent.includes('PQ private test wallet')).click(); window.confirm = originalConfirm`)
+  assert.equal(await evaluate(`window.pqSwitchPrompt.includes('Peach wallet data is neither loaded nor migrated')`), true)
+  assert.equal(await evaluate(`networkSelector.networkKey`), 'peach')
   assert.equal(await evaluate(`shell.shadowRoot.querySelector('a[aria-current="page"]').dataset.route`), 'wallet')
   assert.equal(await evaluate(`!shell.shadowRoot.querySelector('login-screen')`), true)
   assert.equal(await evaluate(`!shell.shadowRoot.querySelector('export-screen')`), true)

@@ -1,13 +1,26 @@
 import addresses from '@leofcoin/addresses'
 import { createChainIdentity } from '@leofcoin/lib/chain-identity'
-import { DEFAULT_NODE_OPTIONS, CHAIN_APP_ID, PROTOCOL_VERSION, type NodeOptions } from './constants.js'
+import { DEFAULT_NODE_OPTIONS, CHAIN_APP_ID, PROTOCOL_VERSION, PQ_FINALITY_PROTOCOL_VERSION, type NodeOptions } from './constants.js'
 import { nodeDataRoot } from './routing-identity.js'
 import { PQ_NETWORK } from '@leofcoin/lib/pq'
+import { assertResearchH2Inactive } from '@leofcoin/networks'
 import { validatePqGenesis } from '@leofcoin/lib/pq-genesis'
 import { assertPrelaunchTransportNetwork } from './pq-runtime.js'
 export { chainNetwork } from './ledger-network.js'
 
 type DiscoveryOptions = NodeOptions & { network: string }
+
+function assertPrivateNativeTransport(config: NodeOptions) {
+  const transport = config.transport
+  if (transport?.kind !== 'pq-tls') {
+    if (transport?.pqTls !== undefined||config.pqDiscoveryDirectory!==undefined) throw new Error('Explicit pq-tls transport kind required')
+    return
+  }
+  if (config.network !== PQ_NETWORK) throw new Error('Pinned PQ TLS is limited to the private PQ network')
+  if (!Array.isArray(config.stars) || config.stars.length !== 0 || !config.routingId || !transport.pqTls ||
+    Object.keys(transport).some(key => !['kind','pqTls'].includes(key)))
+    throw new Error('Pinned PQ TLS requires a fixed routing ID, explicit empty stars, pinned peer configuration and no fallback')
+}
 
 /** Pin discovery to bundled genesis before starting the transport; never derive it from an untrusted peer. */
 export async function chainDiscoveryOptions(options: NodeOptions = {}): Promise<DiscoveryOptions> {
@@ -16,7 +29,10 @@ export async function chainDiscoveryOptions(options: NodeOptions = {}): Promise<
   const {networkVersion,version,...input} = options as NodeOptions & {networkVersion?:string;version?:string}
   const config = {...DEFAULT_NODE_OPTIONS,...input}
   if (typeof config.network !== 'string' || !config.network) throw new Error('Chain discovery requires a network')
+  assertResearchH2Inactive(config.network,networkVersion)
+  assertResearchH2Inactive(config.genesis?.network)
   assertPrelaunchTransportNetwork(config.network)
+  assertPrivateNativeTransport({...config, stars: options.stars})
   if (config.network === PQ_NETWORK) {
     if (!config.genesis) throw new Error('PQ discovery requires a genesis bundle')
     config.genesis = await validatePqGenesis(config.genesis)
@@ -39,18 +55,26 @@ export async function chainDiscoveryOptions(options: NodeOptions = {}): Promise<
   } else if (config.genesis) throw new Error('PQ genesis forbidden on classical networks')
   if (networkVersion !== undefined && networkVersion !== (config.network.split(':')[1] ?? 'mainnet'))
     throw new Error('Use the full network name; legacy networkVersion conflicts with network')
-  if (version !== undefined && version !== config.protocolVersion) throw new Error('Chain discovery version mismatch')
   const identity = await createChainIdentity(config.network, config.genesis?.addresses ?? addresses)
   if (config.chainId !== undefined && config.chainId !== identity.chainId) throw new Error('Discovery chainId does not match bundled genesis')
   if (Object.hasOwn(options,'protocol') || Object.hasOwn(options,'discoveryNetwork')) throw new Error('Use network and protocolVersion for discovery')
-  if (config.protocolVersion !== PROTOCOL_VERSION) throw new Error('Chain discovery version mismatch')
+  const requiredVersion = config.network === PQ_NETWORK ? PQ_FINALITY_PROTOCOL_VERSION : PROTOCOL_VERSION
+  if (input.protocolVersion === undefined) config.protocolVersion = requiredVersion
+  if (config.protocolVersion !== requiredVersion || (version !== undefined && version !== requiredVersion)) throw new Error('Chain discovery version mismatch')
+  if(config.pqDiscoveryDirectory!==undefined){
+    const directory=config.pqDiscoveryDirectory as {namespace?:{network?:string;protocolVersion?:string;chainId?:string};assertCurrentCertificate?:unknown}|null
+    if(!directory||typeof directory.assertCurrentCertificate!=='function'||directory.namespace?.network!==`${CHAIN_APP_ID}:pq`||
+      directory.namespace.protocolVersion!==requiredVersion||directory.namespace.chainId!==identity.chainId)throw new Error('PQ lease directory must match the validated private chain namespace')
+  }
   return {...config,chainId:identity.chainId}
 }
 
 /** Adapt chain wallet/ledger configuration; never pass its legacy aliases to Peernet. */
 export function chainPeernetOptions(config: DiscoveryOptions) {
   const {network,protocolVersion,chainId,...options} = config
+  assertResearchH2Inactive(network,options.genesis?.network)
   assertPrelaunchTransportNetwork(network)
+  assertPrivateNativeTransport(config)
   delete options.genesis
   delete options.identity
   const name = network.split(':')[1] ?? 'mainnet'

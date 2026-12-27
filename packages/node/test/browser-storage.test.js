@@ -33,6 +33,7 @@ function fixture(action = 'chain', networkKey = 'peach') {
 test('storage management only exposes whitelisted network-scoped actions and schedules a reload', () => {
   assert.throws(() => storageOperation('wallet', 'peach'), /Unsupported storage operation/)
   assert.throws(() => storageOperation('chain', '__proto__'), /Unsupported storage network/)
+  assert.throws(() => storageOperation('chain', 'pq'), /Unsupported storage network/)
   const session = storage(); let reloads = 0
   scheduleStorageMaintenance({ action: 'pool', networkKey: 'mainnet', storage: session, location: { reload() { reloads++ } } })
   assert.equal(reloads, 1)

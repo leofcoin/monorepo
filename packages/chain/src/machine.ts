@@ -289,6 +289,9 @@ export default class Machine {
     execution?: { randomness?: string; seed?: string; timestamp?: number }
   ): Promise<any> {
     if (this.#closed) throw new Error('State machine is closed')
+    // Until a finalized PQ beacon is part of canonical state, reject caller
+    // supplied randomness before contract deployment, worker IPC or mutation.
+    if (this.genesis && execution?.randomness !== undefined) throw new Error('PQ contract randomness requires finalized beacon integration')
     try {
       if (contract === (this.genesis?.addresses.contractFactory ?? contractFactory) && method === 'registerContract') {
         if (typeof parameters[0] !== 'string') throw new Error('contract hash required')
