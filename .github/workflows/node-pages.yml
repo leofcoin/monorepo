@@ -56,7 +56,10 @@ jobs:
         run: npm run build:pq-h3-wallet -w @leofcoin/node
 
       - name: Test wallet signing and transaction flow
-        run: npm test -w @leofcoin/node
+        timeout-minutes: 5
+        env:
+          CHROME_BIN: ''
+        run: npm test -w @leofcoin/node -- --test-concurrency=2
 
       - name: Build Monaco editor
         run: npm run build:monaco -w @leofcoin/node

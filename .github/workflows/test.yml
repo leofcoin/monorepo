@@ -66,7 +66,12 @@ jobs:
         run: npm run build:pq-h3-wallet -w @leofcoin/node
 
       - name: Test shared genesis planner and browser controllers
-        run: npm test -w @leofcoin/lib -w @leofcoin/node
+        timeout-minutes: 6
+        env:
+          CHROME_BIN: ''
+        run: |
+          npm test -w @leofcoin/lib
+          npm test -w @leofcoin/node -- --test-concurrency=2
 
       - name: Test packed launcher with registry transports and real genesis
         run: npm run test:package -w @leofcoin/launch-chain
@@ -97,3 +102,5 @@ jobs:
           export CHROME_BIN="$(command -v google-chrome)"
           test -n "$CHROME_BIN"
           node --test test/shell-ui.test.js
+          node scripts/build-pq-h3-peer.js
+          H3_PEER_BROWSER_TEST=1 node --test test/pq-h3-peer-browser.test.js

@@ -12,7 +12,7 @@ import {makeFixture} from './pq-h3-peer-fixture.js'
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
 async function until(fn,label){for(let i=0;i<200;i++){try{const v=await fn();if(v)return v}catch{}await sleep(100)}throw new Error('Timed out: '+label)}
 const dir=process.env.LEOFCOIN_PQ_H3_WALLET_PACKAGE_DIR
-test('two actual H3 browser peers independently execute, re-serve and send through real SPQ Swarm sessions; HTTP serves only static files',{skip:!dir||!process.env.CHROME_BIN,timeout:90000},async t=>{
+test('two actual H3 browser peers independently execute, re-serve and send through real SPQ Swarm sessions; HTTP serves only static files',{skip:!dir||!process.env.CHROME_BIN||process.env.H3_PEER_BROWSER_TEST!=='1',timeout:90000},async t=>{
  const fixture=await makeFixture(dir),tmp=await mkdtemp(join(tmpdir(),'h3-p2p-browser-')),file=join(tmp,'fixture.json'),wire=x=>Buffer.from(x).toString('base64')
  const genesisFile=join(tmp,'genesis.bin'),transferFile=join(tmp,'transfer.bin')
  await writeFile(file,JSON.stringify({...fixture,genesisBytes:wire(fixture.genesisBytes),records:fixture.records.map(wire),next:wire(fixture.next),invalid:wire(fixture.invalid)}))
