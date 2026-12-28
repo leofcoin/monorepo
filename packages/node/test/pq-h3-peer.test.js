@@ -17,7 +17,7 @@ test('actual Swarm SPQ peers independently execute H3 history and re-serve it wi
  const children=[],starURL='ws://127.0.0.1:'+star.address().port
  t.after(async()=>{for(const child of children){if(child.exitCode===null){const p=once(child,'exit');child.kill();await p}}})
  async function peer(seed=false){
-  const child=fork(new URL('./pq-h3-peer-child.js',import.meta.url),[],{env:{...process.env,H3_PEER_FIXTURE:file,H3_PEER_STAR:starURL,H3_PEER_SEED:seed?'1':'0'},stdio:['ignore','pipe','pipe','ipc']})
+  const child=fork(new URL('../scripts/fixtures/pq-h3-peer-child.mjs',import.meta.url),[],{env:{...process.env,H3_PEER_FIXTURE:file,H3_PEER_STAR:starURL,H3_PEER_SEED:seed?'1':'0'},stdio:['ignore','pipe','pipe','ipc']})
   children.push(child);let errors='';child.stderr.on('data',d=>errors=(errors+d).slice(-2000));let id=0;const tasks=new Map()
   const ready=new Promise((r,j)=>{child.on('message',m=>{if(m.ready)r(m.peerId);else if(tasks.has(m.id)){const p=tasks.get(m.id);tasks.delete(m.id);m.error?p.reject(Error(m.error)):p.resolve(m.result)}});child.on('exit',c=>{j(Error('peer exited '+c+' '+errors));for(const p of tasks.values())p.reject(Error('peer exited'))})})
   const call=(op,args={})=>new Promise((resolve,reject)=>{const n=++id;tasks.set(n,{resolve,reject});child.send({id:n,op,...args})})

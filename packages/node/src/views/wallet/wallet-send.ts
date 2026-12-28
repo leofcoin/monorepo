@@ -1,6 +1,6 @@
 import { LitElement, html, css } from 'lit'
 import { customElement, property, state } from 'lit/decorators.js'
-import { formatUnits, parseUnits } from '@leofcoin/utils'
+import { formatWalletUnits as formatUnits, parseWalletUnits as parseUnits } from '../../controllers/transfer.js'
 import { previewTransfer, prepareTransfer, submitTransfer, networkStatus, errorMessage } from '../../controllers/transfer.js'
 import { formatShareableAddress } from '@leofcoin/lib/pq'
 import { listContacts } from '../../controllers/address-book.js'

@@ -753,7 +753,8 @@ test('H3 and unknown network profiles cannot fall through to classical chat or w
     assert.throws(() => new ChatSpaces({ device, send: touched }), unavailable)
     await assert.rejects(sealDirectMessage({ recipient: device }), unavailable)
     await assert.rejects(sealSpaceMessage({ certificate }), unavailable)
-    assert.throws(() => new IdentityController(network), /Unsupported wallet network/)
+    if(network==='leofcoin:pq-research-h3')await assert.rejects(new IdentityController(network,{identity:{format:'leofcoin:pq-wallet-profile'}}).unlock('synthetic-password'), /Check your password/)
+    else assert.throws(() => new IdentityController(network), /Unsupported wallet network/)
   }
   for (const network of [PQ_NETWORK, 'leofcoin:peach', 'leofcoin:mainnet']) {
     assert.equal(isSupportedChatNetwork(network), true)

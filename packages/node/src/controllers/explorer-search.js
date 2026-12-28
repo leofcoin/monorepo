@@ -8,6 +8,7 @@ export function parseExplorerSearch(input) {
   const value = String(input ?? '').trim()
   if (!value || value.length > 160) throw invalidQuery()
   if (/^\d+n?$/.test(value)) return { kind: 'index', index: BigInt(value.replace(/n$/, '')) }
+  if(/^lfc-pq-research-h3:(block|transaction):[0-9a-f]{128}$/.test(value))return {kind:value.split(':')[1],hash:value}
   const hash = value.toUpperCase()
   if (!/^[A-Z2-7]+$/.test(hash)) throw invalidQuery()
   try {

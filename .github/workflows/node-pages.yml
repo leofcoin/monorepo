@@ -46,6 +46,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Verify the H3 wallet release dependency
+        run: bash scripts/prepare-h3-wallet-provider.sh
+
       - name: Build browser-node dependencies
         run: npm run build
 
@@ -61,14 +64,10 @@ jobs:
       - name: Validate static site
         run: npm run validate:static -w @leofcoin/node
 
-      - name: Verify and include isolated H3 research browsernode
+      - name: Preserve the previous public H3 link
         run: |
-          cd research/h3-peer/site
-          sha256sum --strict -c ../site.sha256
-          test "$(find . -type f | wc -l)" -eq "$(wc -l < ../site.sha256)"
-          cd ../../..
-          test ! -e packages/node/www/h3
-          cp -a research/h3-peer/site packages/node/www/h3
+          mkdir -p packages/node/www/h3
+          printf '%s\n' '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=/"><title>Leofcoin node</title><a href="/">Open the Leofcoin node</a>' > packages/node/www/h3/index.html
 
       - name: Upload GitHub Pages artifact
         if: github.event_name != 'pull_request'

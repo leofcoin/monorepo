@@ -1,7 +1,7 @@
 import {readFile} from 'node:fs/promises'
 import {fileURLToPath} from 'node:url'
-import {H3PeerReplica} from '../src/pq-h3-peer/replica.js'
-import {openH3PeerLink} from '../src/pq-h3-peer/link-native.js'
+import {H3PeerReplica} from '../../src/pq-h3-peer/replica.js'
+import {openH3PeerLink} from '../../src/pq-h3-peer/link-native.js'
 const f=JSON.parse(await readFile(process.env.H3_PEER_FIXTURE,'utf8')),bytes=x=>new Uint8Array(Buffer.from(x,'base64'))
 const genesisBytes=bytes(f.genesisBytes),expectedChainId=f.chainId
 const replica=await H3PeerReplica.open({genesisBytes,expectedChainId,workerURL:fileURLToPath(import.meta.resolve('@leofcoin/workers/machine-worker'))})

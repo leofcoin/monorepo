@@ -8,7 +8,7 @@ export function blockHeight(value) {
 export function nodeStatus({ started = false, error = '', sync, local, target, start,
   connections = {}, version, resolved = 0, loaded = 0 }) {
   const peers = Object.entries(connections).filter(([, peer]) => peer?.connected === true)
-  const protocol = value => typeof value === 'string' && /^\d+\.\d+\.\d+(?:[-+].*)?$/.test(value)
+  const protocol = value => value === 'h3-peer-v1' ? value : typeof value === 'string' && /^\d+\.\d+\.\d+(?:[-+].*)?$/.test(value)
     ? value.split('.').slice(0, 2).join('.') : null
   const localProtocol = protocol(version)
   const compatible = peers.filter(([, peer]) => localProtocol && protocol(peer.version) === localProtocol).length

@@ -9,6 +9,7 @@ export const stringify = value => JSON.stringify(value, (_, item) => typeof item
 export function formatLfc(units) {
   if (!/^(0|[1-9]\d*)$/.test(String(units)) || (typeof units === 'number' && !Number.isSafeInteger(units))) return '—'
   const value = BigInt(units)
+  if(globalThis.chain?.h3)return value.toLocaleString('en-US')
   const fraction = (value % 10n ** 18n).toString().padStart(18, '0').replace(/0+$/, '')
   return `${(value / 10n ** 18n).toLocaleString('en-US')}${fraction ? `.${fraction}` : ''}`
 }
@@ -131,6 +132,7 @@ export function transactionReferences(blocks) {
 
 export async function readTransaction(reference, stores = {}) {
   const input = reference.input ?? reference.hash
+  if(stores.chain?.h3){const result=stores.chain.readH3Transaction(input);if(!result||reference.hash&&reference.hash!==result.hash)throw new Error('Certified H3 transaction not found');return {...reference,...result}}
   let raw = input
   if (typeof input === 'string') {
     if (stores.transactionReader) raw = await boundedRead(() => stores.transactionReader(input))
@@ -165,6 +167,7 @@ export async function readPoolReferences(store) {
 }
 
 export async function readBlockContent(hash, peernet) {
+  if(peernet?.ledgerNetwork==='leofcoin:pq-research-h3'){const result=globalThis.chain?.h3&&globalThis.chain.readH3Block(hash);if(!result)throw new Error('Certified H3 block not found');return result}
   if (!hash) throw new Error('A block hash is required.')
   const raw = await boundedRead(() => peernet?.get(hash, 'block'))
   if (!raw) throw new Error('Block not found.')

@@ -17,7 +17,7 @@ const cancelled = signal => { if (signal?.aborted) throw new DOMException('Passk
 
 export async function walletIdentityFingerprint(identity, crypto = globalThis.crypto) {
   const legacyIdentity = identity && typeof identity.multiWIF === 'string'
-  const walletProfile = identity && typeof identity.walletId === 'string' && identity.walletId.length > 0
+  const walletProfile = identity && ((typeof identity.walletId === 'string' && identity.walletId.length > 0) || (identity.format === 'leofcoin:pq-h3-research-wallet-profile' && typeof identity.chainId === 'string' && typeof identity.address === 'string' && typeof identity.encryptedBackup === 'string'))
   if (!legacyIdentity && !walletProfile) fail('Create or import a wallet first.')
   return encode(await crypto.subtle.digest('SHA-256', encoder.encode(JSON.stringify(identity))))
 }

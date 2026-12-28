@@ -17,8 +17,11 @@ const memoryStorage = (initial = {}) => {
   }
 }
 
-test('defaults to the pinned PQ chain and preserves explicit classical networks', () => {
-  assert.equal(getSelectedNetwork(memoryStorage()).key, 'pq')
+test('defaults to the pinned H3 chain and preserves explicit older networks', () => {
+  assert.equal(getSelectedNetwork(memoryStorage()).key, 'h3')
+  assert.match(getNetwork('h3').chainId, /^lfc-pq-research-h3:chain:[0-9a-f]{128}$/)
+  assert.notEqual(getNetwork('h3').storageRoot,getNetwork('pq').storageRoot)
+  assert.equal(getSelectedNetwork(memoryStorage({'leofcoin:selected-network:v1':'pq'})).key,'h3')
   assert.match(getNetwork('pq').chainId, /^lfc:[0-9a-f]{64}$/)
   assert.equal(getNetwork('mainnet').network, 'leofcoin:mainnet')
   assert.equal(getNetwork('peach').network, 'leofcoin:peach')
@@ -91,8 +94,10 @@ test('preserves distinct routing IDs while sharing the wallet identity and scopi
   }
 })
 
-test('unknown or H3-specific saved network selections never load the governed PQ wallet', () => {
-  for (const key of ['pq-h3', 'h3', 'leofcoin:pq-research-h3', '', '__proto__']) {
+test('unknown saved network selections fail closed and H3 is separate from the governed PQ wallet', () => {
+  assert.equal(getSelectedNetwork(memoryStorage({[NETWORK_STORAGE_KEY]:'h3'})).network,'leofcoin:pq-research-h3')
+  assert.throws(()=>installNetworkStoreScope('h3',{}),/Unsupported network/)
+  for (const key of ['pq-h3', 'leofcoin:pq-research-h3', '', '__proto__']) {
     const storage = memoryStorage({ [NETWORK_STORAGE_KEY]: key })
     assert.throws(() => getSelectedNetwork(storage), /Unsupported saved network/)
     assert.equal(storage.getItem(NETWORK_STORAGE_KEY), key)

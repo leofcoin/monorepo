@@ -189,6 +189,7 @@ export async function discoverLocalNode(network = getSelectedNetwork(), fetcher 
 
 /** System contracts are protocol identities, not mutable name-registry entries. */
 export async function explorerSystemContracts(source, network = getSelectedNetwork()) {
+  if(source.chain?.h3){const identity=await source.chain.getChainIdentity();if(identity.network!==network.network||identity.chainId!==network.chainId)throw new Error('H3 explorer chain mismatch');return identity.genesisContracts}
   const identity = await verifyChainIdentity(source.identity || await source.chain.getChainIdentity())
   if (identity.network !== network.network || (network.chainId && identity.chainId !== network.chainId))
     throw new Error('Explorer source belongs to a different chain or network')
@@ -201,6 +202,7 @@ export async function getExplorerSource() {
   const browserSource = () => globalThis.chain ? { kind: 'local', label: 'Your browser node', chain: globalThis.chain, client: globalThis.client,
     peernet: globalThis.peernet, transactionStore: globalThis.transactionStore, transactionPoolStore: globalThis.transactionPoolStore } : undefined
   const browser = browserSource()
+  if(network.network==='leofcoin:pq-research-h3'){if(browser?.chain.h3)return browser;throw new Error('Wait for the local H3 browser node to start.')}
   if (preference === 'browser' && browser) return browser
   const key = `${network.key}:${network.explorerEndpoint}:${network.chainId}:${preference}`
   if (!sources.has(key)) sources.set(key, (async () => {

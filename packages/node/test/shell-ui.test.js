@@ -146,7 +146,7 @@ test('browser login unlocks a workspace v8 PQ profile without forwarding its pas
   }
   const { evaluate, waitFor, errors } = await createShellFixture(t)
   await evaluate(`
-    localStorage.setItem('leofcoin:selected-network:v1', 'pq')
+    localStorage.setItem('leofcoin:selected-network:v2', 'pq')
     globalThis.pqLoginData = new Map(Object.entries({
       identity: JSON.stringify(${JSON.stringify(profile)}),
       accounts: JSON.stringify([['PQ account', ${JSON.stringify(profile.address)}, ${JSON.stringify(profile.address)}]]),
@@ -1430,7 +1430,7 @@ test('faucet has its own testnet-only route and never mounts on mainnet', {
   const { pqAddress, encodePqPaymentAddress } = await import('@leofcoin/lib/pq')
   const first = new Uint8Array(2592).fill(1)
   const second = new Uint8Array(2592).fill(2)
-  await evaluate(`localStorage.setItem('leofcoin:selected-network:v1', 'pq');
+  await evaluate(`localStorage.setItem('leofcoin:selected-network:v2', 'pq');
     shell.selectedNetworkKey = 'pq';
     globalThis.unlocked = shell.wallet;
     shell.wallet = undefined; await shell.rendered;
@@ -1461,7 +1461,7 @@ test('faucet has its own testnet-only route and never mounts on mainnet', {
   await evaluate(`const view = shell.shadowRoot.querySelector('faucet-view'); view.wallet = undefined; await view.updateComplete`)
   assert.equal(await evaluate(`shell.shadowRoot.querySelector('faucet-view').shadowRoot.querySelector('testnet-faucet') === null`), true)
   await evaluate(`await shell.select('wallet');
-    localStorage.setItem('leofcoin:selected-network:v1', 'mainnet');
+    localStorage.setItem('leofcoin:selected-network:v2', 'mainnet');
     shell.selectedNetworkKey = 'mainnet'; await shell.rendered;
     globalThis.readsBeforeMainnet = faucetReads;
     location.hash = '#!/faucet'`)

@@ -1,5 +1,6 @@
 import { cp, readdir, unlink } from 'fs/promises'
-import { join } from 'path'
+import { join, dirname } from 'path'
+import { fileURLToPath } from 'node:url'
 import resolve from '@rollup/plugin-node-resolve'
 import commonjs from '@rollup/plugin-commonjs'
 import alias from '@rollup/plugin-alias'
@@ -11,6 +12,8 @@ import polyfill from 'rollup-plugin-polyfill-node'
 import esbuild from 'rollup-plugin-esbuild'
 import { readFile, writeFile } from 'fs/promises'
 import { env } from 'process'
+import { resolvePqWalletEntry } from './scripts/pq-wallet-bundle.js'
+const h3WalletEntry = await resolvePqWalletEntry({ required: true })
 const date = new Date()
 const rootNodeModules = join(process.cwd(), '..', '..', 'node_modules')
 const chainBrowserExports = join(process.cwd(), '..', 'chain', 'exports', 'browser')
@@ -104,20 +107,25 @@ await Promise.all([
 ])
 await cp(chainBrowserExports, 'www/chain', { recursive: true })
 await cp('../launch-chain/pq-genesis.json', 'www/chain/pq-genesis.json')
+// Reuse the qualified browser transport bundle, not its Node/native graph.
+await cp(dirname(fileURLToPath(import.meta.resolve('@netpeer/swarm/browser'))), 'www/h3-swarm', { recursive: true })
 
 export default [
   {
     input: ['./src/shell.ts', './src/controllers/browser-node-tabs.js', './src/controllers/browser-node-follower.js', ...views, join(storageExports, 'storage.js')],
     output: {
       dir: './www',
-      format: 'es'
+      format: 'es',
+      paths: { '@netpeer/swarm/browser': './h3-swarm/client.js', '@netpeer/swarm/browser/pq-session': './h3-swarm/pq-session-provider.js' }
     },
     external: [
+      '@netpeer/swarm/browser', '@netpeer/swarm/browser/pq-session',
       './identity.js'
     ],
     plugins: [
       alias({
         entries: [
+          { find: '@leofcoin/multi-wallet/pq-h3', replacement: h3WalletEntry },
           {
             find: 'crypto',
             replacement: join(process.cwd(), 'src/shims/crypto.ts')
@@ -154,7 +162,8 @@ export default [
     input: [join(storageExports, 'browser-store.js')],
     output: {
       dir: './www',
-      format: 'es'
+      format: 'es',
+      paths: { '@netpeer/swarm/browser': './h3-swarm/client.js', '@netpeer/swarm/browser/pq-session': './h3-swarm/pq-session-provider.js' }
     },
     plugins: [
       json(),

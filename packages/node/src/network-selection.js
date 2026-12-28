@@ -1,15 +1,17 @@
 import { PQ_CHAIN_ID } from '@leofcoin/launch-chain/pq-defaults'
+import { publicChainId } from './pq-h3-peer/public-profile.js'
 
-export const NETWORK_STORAGE_KEY = 'leofcoin:selected-network:v1'
+export const NETWORK_STORAGE_KEY = 'leofcoin:selected-network:v2'
 export const EXPLORER_SOURCE_STORAGE_KEY = 'leofcoin:explorer-source:v1'
 export const EXPLORER_SOURCE_PREFERENCES = Object.freeze(['local-first', 'browser'])
 
 export const SUPPORTED_NETWORKS = Object.freeze({
+  h3: Object.freeze({ key: 'h3', network: 'leofcoin:pq-research-h3', networkVersion: 'h3', label: 'H3 PQ testnet', chainId: publicChainId, storageRoot: '.leofcoin/pq-h3' }),
   pq: Object.freeze({
     key: 'pq',
     network: 'leofcoin:pq',
     networkVersion: 'pq',
-    label: 'PQ testnet',
+    label: 'Legacy PQ testnet',
     chainId: PQ_CHAIN_ID,
     storageRoot: '.leofcoin/pq'
   }),
@@ -36,7 +38,9 @@ export function getNetwork(key) {
 }
 
 export function getSelectedNetwork(storage = globalThis.localStorage) {
-  return getNetwork(storage?.getItem(NETWORK_STORAGE_KEY) ?? 'pq')
+  const explicit = storage?.getItem(NETWORK_STORAGE_KEY)
+  const previous = storage?.getItem('leofcoin:selected-network:v1')
+  return getNetwork(explicit ?? (previous === 'peach' || previous === 'mainnet' ? previous : 'h3'))
 }
 
 export function setSelectedNetwork(key, storage = globalThis.localStorage) {
@@ -58,6 +62,7 @@ export function setExplorerSourcePreference(preference, storage = globalThis.loc
 }
 
 export function installNetworkStoreScope(key, global = globalThis) {
+  if(key==='h3')throw new Error('Unsupported network for legacy store scope: H3 uses its own independently verified replica')
   const network = Object.hasOwn(SUPPORTED_NETWORKS, key) && SUPPORTED_NETWORKS[key]
   if (!network) throw new Error(`Unsupported network: ${key}`)
   const Peernet = global.Peernet

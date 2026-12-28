@@ -67,7 +67,7 @@ function runtime(t) {
   const originalLocalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
   Object.defineProperty(globalThis, 'localStorage', {
     configurable: true,
-    value: { getItem: key => key === 'leofcoin:explorer-source:v1' ? 'browser' : null }
+    value: { getItem: key => key === 'leofcoin:explorer-source:v1' ? 'browser' : key === 'leofcoin:selected-network:v2' ? 'pq' : null }
   })
   t.after(() => {
     for (const key of keys) original[key] === undefined ? delete globalThis[key] : globalThis[key] = original[key]

@@ -1,6 +1,6 @@
 import { LitElement, html, css } from 'lit'
 import { property, customElement, state } from 'lit/decorators.js'
-import { parseUnits } from '@leofcoin/utils'
+import { parseWalletUnits as parseUnits } from '../../controllers/transfer.js'
 import { createTransferPreview, prepareTransfer, submitTransfer, errorMessage, networkStatus } from '../../controllers/transfer.js'
 import { saveActivity } from '../../controllers/activity.js'
 import { getSelectedNetwork } from '../../network-selection.js'
