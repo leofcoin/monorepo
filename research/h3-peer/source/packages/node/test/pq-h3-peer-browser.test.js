@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import {spawn,fork} from 'node:child_process'
 import {once} from 'node:events'
 import {createServer} from 'node:http'
-import {mkdtemp,readFile,writeFile,rm,realpath} from 'node:fs/promises'
-import {join,resolve,sep,extname} from 'node:path'
+import {mkdtemp,readFile,writeFile,rm,realpath,readdir} from 'node:fs/promises'
+import {join,extname} from 'node:path'
 import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
 import Server from '@netpeer/swarm/server'
@@ -26,15 +26,25 @@ test('two actual H3 browser peers independently execute, re-serve and send throu
  const nativeId=await ready
  const command=op=>new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});child.send({id,op})})
  const root=await realpath(fileURLToPath(new URL('../dist/pq-h3-peer/',import.meta.url)))
- // Same as a static Pages host. No API paths: only exact regular files.
- const http=createServer(async(req,res)=>{try{
-   if(req.method!=='GET'||!/^\/[A-Za-z0-9._/-]*$/.test(req.url))return res.writeHead(404).end()
-   const path=await realpath(resolve(root,'.'+(req.url==='/'?'/index.html':req.url)))
-   if(!path.startsWith(root+sep))return res.writeHead(404).end()
-   const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css'}[extname(path)]
-   if(!mime)return res.writeHead(404).end()
-   res.writeHead(200,{'Content-Type':mime,'Cache-Control':'no-store'});res.end(await readFile(path))
-  }catch{res.writeHead(404).end()}}).listen(0,'127.0.0.1')
+ // Preload a trusted, fixed static file table before listening. The request URL
+ // is only a Map key, never a path passed to the filesystem.
+ const staticFiles=new Map()
+ const load=async(dir,prefix='')=>{
+  for(const entry of await readdir(dir,{withFileTypes:true})){
+   const key=prefix+'/'+entry.name
+   if(entry.isDirectory())await load(join(dir,entry.name),key)
+   else if(entry.isFile()){
+    const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css'}[extname(entry.name)]
+    if(mime)staticFiles.set(key,{mime,bytes:await readFile(join(dir,entry.name))})
+   }
+  }
+ }
+ await load(root)
+ const http=createServer((req,res)=>{
+   const file=req.method==='GET'?staticFiles.get(req.url==='/'?'/index.html':req.url):undefined
+   if(!file)return res.writeHead(404).end()
+   res.writeHead(200,{'Content-Type':file.mime,'Cache-Control':'no-store'});res.end(file.bytes)
+ }).listen(0,'127.0.0.1')
  await once(http,'listening')
  const origin='http://127.0.0.1:'+http.address().port
  const chrome=spawn(process.env.CHROME_BIN,['--headless','--no-sandbox','--disable-dev-shm-usage','--no-first-run','--disable-background-networking','--remote-debugging-port=0','--user-data-dir='+join(tmp,'chrome'),'about:blank'],{stdio:'ignore'})
