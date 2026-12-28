@@ -9,6 +9,7 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - 'packages/**'
+      - 'research/h3-peer/**'
   pull_request:
     branches: [main]
     paths:
@@ -16,6 +17,7 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - 'packages/**'
+      - 'research/h3-peer/**'
 
 permissions:
   contents: read
@@ -58,6 +60,15 @@ jobs:
 
       - name: Validate static site
         run: npm run validate:static -w @leofcoin/node
+
+      - name: Verify and include isolated H3 research browsernode
+        run: |
+          cd research/h3-peer/site
+          sha256sum --strict -c ../site.sha256
+          test "$(find . -type f | wc -l)" -eq "$(wc -l < ../site.sha256)"
+          cd ../../..
+          test ! -e packages/node/www/h3
+          cp -a research/h3-peer/site packages/node/www/h3
 
       - name: Upload GitHub Pages artifact
         if: github.event_name != 'pull_request'
