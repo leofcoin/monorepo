@@ -1,0 +1,324 @@
+/** Restricted native H3 ledger for isolated private testnet integration.
+ * Only real verified certificates and executable native transfers; never a
+ * legacy root or caller-provided checkpoint. No network or signing authority. */
+import { mkdir, lstat, realpath, readdir } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { encodeValue, decodeValue } from '@leofcoin/binary'
+import { hexToBytes } from '@noble/hashes/utils.js'
+import { sha3_512 } from '@noble/hashes/sha3.js'
+import Store from '@leofcoin/storage/store'
+import BinaryWorker from '@leofcoin/workers/binary-worker'
+import { validatePqH3Genesis, type PqH3Genesis } from '@leofcoin/lib/pq-h3-genesis'
+import { PQ_H3_PROFILE, PQ_H3_ID_PREFIX, PQ_H3_MAX_TRANSACTION_BYTES, assertPqH3Id } from '@leofcoin/lib/pq-h3-profile'
+import { H3_MAX_BLOCK_BYTES, H3_MAX_CERTIFICATE_BYTES, H3_MAX_BLOCK_TRANSACTIONS, H3_MAX_ROUND_PROPOSAL_BYTES, inspectH3Block } from '@leofcoin/lib/pq-h3-consensus'
+
+export type PqH3LedgerBody={block:Uint8Array;round:bigint;transactions:Uint8Array[]}
+export type PqH3LedgerCommit=PqH3LedgerBody & {certificate:Uint8Array}
+export type PqH3LedgerPreview=PqH3LedgerBody & {proposal:Uint8Array}
+export type PqH3LedgerTip={index:bigint;id:string}
+export type PqH3LedgerResult=PqH3LedgerTip & {transactions:number}
+export type PqH3LedgerPreviewResult=PqH3LedgerResult & {round:bigint;parent:string;preview:true}
+export type PqH3LedgerSnapshot={
+  profile:typeof PQ_H3_PROFILE;chainId:string;tip:string;nonces:[string,number][];committed:string[]
+  snapshot:{lastBlock:{index:number|bigint;hash:string;previousHash:string};states:Record<string,unknown>;info:Record<string,bigint>}
+}
+const DB_NAME='h3-ledger'
+const GENESIS_KEY='genesis'
+const MAX_BLOCKS=1024
+export const MAX_H3_RECORD_BYTES=256*1024
+const limits={maxBytes:MAX_H3_RECORD_BYTES,maxDepth:8,maxNodes:64}
+const same=(a:Uint8Array,b:Uint8Array)=>a.length===b.length&&a.every((v,i)=>v===b[i])
+const check=(condition:unknown,message:string)=>{if(!condition)throw new Error(message)}
+const exact=(value:unknown,keys:readonly string[])=>!!value&&typeof value==='object'&&!Array.isArray(value)&&
+  Object.keys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key))
+function bounded(value:unknown,limit:number):Uint8Array {
+  if(!(value instanceof Uint8Array)||!value.length||value.length>limit)throw new TypeError('Invalid bounded H3 ledger bytes')
+  return Uint8Array.from(value)
+}
+function bodySnapshot(input:PqH3LedgerBody) {
+  check(input&&typeof input.round==='bigint'&&input.round>=0n&&input.round<=0xffffffffffffffffn&&
+    Array.isArray(input.transactions)&&input.transactions.length<=H3_MAX_BLOCK_TRANSACTIONS,'Invalid H3 ledger body or round')
+  return {block:bounded(input.block,H3_MAX_BLOCK_BYTES),round:input.round,
+    transactions:input.transactions.map(tx=>bounded(tx,PQ_H3_MAX_TRANSACTION_BYTES))}
+}
+function commitSnapshot(input:PqH3LedgerCommit):PqH3LedgerCommit {
+  check(exact(input,['block','round','transactions','certificate']),'Invalid H3 ledger commit request')
+  return {...bodySnapshot(input),certificate:bounded(input.certificate,H3_MAX_CERTIFICATE_BYTES)}
+}
+function previewSnapshot(input:PqH3LedgerPreview):PqH3LedgerPreview {
+  check(exact(input,['block','round','transactions','proposal']),'Invalid H3 ledger preview request')
+  return {...bodySnapshot(input),proposal:bounded(input.proposal,H3_MAX_ROUND_PROPOSAL_BYTES)}
+}
+function blockIdentity(genesis:PqH3Genesis,block:Uint8Array):PqH3LedgerTip {
+  const d=inspectH3Block(genesis,block)
+  check(d.index>=0n&&d.index<BigInt(MAX_BLOCKS),'Invalid bounded H3 ledger block position')
+  return {index:d.index,id:d.id}
+}
+function keyAt(kind:'block'|'receipt',index:bigint) {
+  check(typeof index==='bigint'&&index>=0n&&index<BigInt(MAX_BLOCKS),'Invalid H3 ledger slot')
+  return `${kind}:${String(index).padStart(4,'0')}`
+}
+const chainBytes=(id:string)=>hexToBytes(assertPqH3Id(id,'chain').slice((PQ_H3_ID_PREFIX+'chain:').length))
+function makeRecord(genesis:PqH3Genesis,request:PqH3LedgerCommit) {
+  const input=commitSnapshot(request),tip=blockIdentity(genesis,input.block)
+  // Block position/id are derived from exact canonical block; no duplicate text
+  // ID or scope in receipt. The record carries its full chain digest once.
+  const bytes=encodeValue(['h3-ledger-block:v1',chainBytes(genesis.chainId),input.block,input.round,input.certificate,input.transactions],limits)
+  const receipt=encodeValue(['h3-ledger-receipt:v1',sha3_512(bytes)],limits)
+  return {tip,input,bytes,receipt}
+}
+function readRecord(genesis:PqH3Genesis,index:bigint,raw:Uint8Array) {
+  const bytes=bounded(raw,MAX_H3_RECORD_BYTES),d=decodeValue(bytes,limits)
+  if(!Array.isArray(d)||d.length!==6||d[0]!=='h3-ledger-block:v1'||!(d[1] instanceof Uint8Array)||!same(d[1],chainBytes(genesis.chainId)))
+    throw new Error('Invalid H3 ledger record scope')
+  const result=makeRecord(genesis,{block:d[2],round:d[3],certificate:d[4],transactions:d[5]})
+  check(result.tip.index===index&&same(result.bytes,bytes),'Noncanonical H3 ledger record or position')
+  return result
+}
+/** Structural portable encoding only; finality requires independent execution. */
+export function encodeH3LedgerRecord(genesis:PqH3Genesis,request:PqH3LedgerCommit):Uint8Array{return makeRecord(genesis,request).bytes}
+export function decodeH3LedgerRecord(genesis:PqH3Genesis,index:bigint,raw:Uint8Array){const result=readRecord(genesis,index,raw);return {tip:result.tip,input:result.input}}
+function matchResult(value:unknown,tip:PqH3LedgerTip,count:number):PqH3LedgerResult {
+  const v=value as PqH3LedgerResult
+  check(exact(v,['id','index','transactions'])&&v.id===tip.id&&v.index===tip.index&&v.transactions===count,'Unexpected H3 worker execution acknowledgement')
+  return {id:v.id,index:v.index,transactions:v.transactions}
+}
+function validAnchor(anchor:PqH3LedgerTip|undefined) {
+  if(anchor===undefined)return
+  check(exact(anchor,['index','id'])&&typeof anchor.index==='bigint'&&anchor.index>=0n&&anchor.index<BigInt(MAX_BLOCKS),'Invalid independently supplied H3 ledger anchor')
+  assertPqH3Id(anchor.id,'block')
+}
+async function dedicatedRoot(input:string,create:boolean) {
+  const root=resolve(input)
+  check(root===input&&await realpath(dirname(root))===dirname(root),'H3 requires a canonical separate absolute data root')
+  if(create)await mkdir(root,{mode:0o700})
+  const stat=await lstat(root)
+  check(stat.isDirectory()&&!stat.isSymbolicLink()&&(stat.mode&0o077)===0&&
+    (process.getuid===undefined||stat.uid===process.getuid())&&await realpath(root)===root,'Invalid private H3 data root')
+  const entries=await readdir(root)
+  if(create)check(entries.length===0,'H3 creation requires a fresh root')
+  else {
+    check(entries.length===1&&entries[0]===DB_NAME,'Missing or unexpected H3 data directory')
+    const db=join(root,DB_NAME),dbStat=await lstat(db)
+    check(dbStat.isDirectory()&&!dbStat.isSymbolicLink()&&await realpath(db)===db,'Invalid H3 database directory')
+    const files=await readdir(db,{withFileTypes:true})
+    check(files.some(f=>f.name==='CURRENT'&&f.isFile())&&files.every(f=>f.isFile()&&!f.isSymbolicLink()),'Missing or unsafe H3 database files')
+  }
+  return root
+}
+/** Worker client always targets the installed actual Machine worker; never
+ * accepts an injected command runner, caller snapshot, or external code. */
+class H3Worker {
+  #worker:BinaryWorker
+  #closed=false
+  #pending?:{id:string;resolve:(value:unknown)=>void;reject:(reason:Error)=>void;timer:ReturnType<typeof setTimeout>}
+  #sequence=0
+  private constructor(worker:BinaryWorker) {
+    this.#worker=worker
+    const fail=(reason:unknown)=>{
+      this.#closed=true
+      if(this.#pending){const p=this.#pending;this.#pending=undefined;clearTimeout(p.timer);p.reject(reason instanceof Error?reason:new Error('H3 worker transport closed'))}
+      try{worker.terminate()}catch{}
+    }
+    worker.worker.on('error',fail)
+    worker.worker.on('exit',()=>fail(new Error('H3 worker exited')))
+    worker.onerror(fail)
+    worker.onmessage((message:any)=>{
+      if(message.type==='ask'){fail(new Error('Unexpected H3 worker external question'));return}
+      if(message.type==='debug'||message.type==='contractError')return
+      const p=this.#pending
+      if(!p||message.id!==p.id){fail(new Error('Unexpected H3 worker response'));return}
+      this.#pending=undefined;clearTimeout(p.timer)
+      if(message.type==='response')p.resolve(message.value)
+      else if(typeof message.type==='string'&&message.type.endsWith('Error'))p.reject(new Error(String(message.message)))
+      else {p.reject(new Error('Invalid H3 worker response'));fail(new Error('Invalid H3 worker response'))}
+    })
+  }
+  static async start(genesis:Uint8Array,chainId:string) {
+    const path=fileURLToPath(import.meta.resolve('@leofcoin/workers/machine-worker'))
+    const client=new H3Worker(await new BinaryWorker(path))
+    try {check(await client.request('initH3',{genesis,expectedChainId:chainId})===true,'H3 worker initialization failed');return client}
+    catch(error){client.close();throw error}
+  }
+  request(type:'initH3'|'applyH3'|'previewH3'|'snapshotH3',input?:unknown):Promise<unknown> {
+    if(this.#closed||this.#pending)return Promise.reject(new Error('H3 worker unavailable or busy'))
+    return new Promise((resolve,reject)=>{
+      const id=String(++this.#sequence)
+      const timer=setTimeout(()=>{this.#pending=undefined;this.close();reject(new Error('H3 worker response timeout'))},30000)
+      this.#pending={id,resolve,reject,timer}
+      try{this.#worker.postMessage({id,type,input})}catch(error){clearTimeout(timer);this.#pending=undefined;this.close();reject(error)}
+    })
+  }
+  close() {
+    this.#closed=true
+    if(this.#pending){const p=this.#pending;this.#pending=undefined;clearTimeout(p.timer);p.reject(new Error('H3 worker closed'))}
+    try{this.#worker.terminate()}catch{}
+  }
+}
+/** Exclusive native LevelDB lock and synced non-overwriting block/receipt
+ * records; the actual worker is disposable and rebuilt from the exact prefix.
+ * Independent anchor protects against known-prefix rollback; a malicious
+ * deletion of all tail evidence cannot be detected without an outside pin. */
+export class PqH3Ledger {
+  #chainId:string
+  #genesis:PqH3Genesis
+  #store:Store
+  #worker:H3Worker
+  #records:(PqH3LedgerTip & {receipt:Uint8Array})[]=[]
+  #queue:Promise<unknown>=Promise.resolve()
+  #closed=false
+  #poisoned=false
+  private constructor(genesis:PqH3Genesis,store:Store,worker:H3Worker){this.#genesis=genesis;this.#chainId=genesis.chainId;this.#store=store;this.#worker=worker}
+  static create(root:string,genesisBytes:Uint8Array,expectedChainId:string) {
+    return PqH3Ledger.#start(root,genesisBytes,expectedChainId,true)
+  }
+  static open(root:string,genesisBytes:Uint8Array,expectedChainId:string,minimumTip?:PqH3LedgerTip){
+    return PqH3Ledger.#start(root,genesisBytes,expectedChainId,false,minimumTip)
+  }
+  static async #start(root:string,genesisBytes:Uint8Array,expectedChainId:string,create:boolean,minimumTip?:PqH3LedgerTip){
+    const artifact=bounded(genesisBytes,4*1024*1024),pinned=validatePqH3Genesis(artifact,expectedChainId)
+    validAnchor(minimumTip)
+    const anchor=minimumTip?{...minimumTip}:undefined
+    const marker=encodeValue(['h3-ledger-genesis:v1',artifact],{maxBytes:4*1024*1024+1024})
+    const directory=await dedicatedRoot(root,create)
+    const store=new Store()
+    let worker:H3Worker|undefined
+    try{
+      await store.init(DB_NAME,directory,1,false,false)
+      await store.db.open()
+      if(create){
+        check((await store.keys(1)).length===0,'H3 creation requires empty native store')
+        check(await store.reserveUnique(GENESIS_KEY,marker)==='new','H3 genesis marker already exists')
+      }else check(same(await store.get(GENESIS_KEY),marker),'H3 durable genesis pin mismatch')
+      worker=await H3Worker.start(artifact,pinned.chainId)
+      const ledger=new PqH3Ledger(pinned,store,worker)
+      await ledger.#recover(anchor)
+      return ledger
+    }catch(error){worker?.close();try{await store.db?.close()}catch{};throw error}
+  }
+  async #recover(anchor?:PqH3LedgerTip){
+    const keys=new Set(await this.#store.keys(MAX_BLOCKS*2+2))
+    check(keys.delete(GENESIS_KEY)&&keys.size<=MAX_BLOCKS*2,'Invalid bounded H3 durable key set')
+    const blocks=[...keys].filter(k=>/^block:[0-9]{4}$/.test(k)).sort()
+    let missingReceipt:{key:string;bytes:Uint8Array}|undefined
+    for(let i=0;i<blocks.length;i++){
+      const index=BigInt(i),blockKey=keyAt('block',index),receiptKey=keyAt('receipt',index)
+      check(blocks[i]===blockKey&&keys.delete(blockKey),'Missing or noncontiguous H3 durable block')
+      const record=readRecord(this.#genesis,index,await this.#store.get(blockKey))
+      const receiptPresent=keys.delete(receiptKey)
+      if(receiptPresent)check(same(await this.#store.get(receiptKey),record.receipt),'Corrupt H3 durable receipt')
+      else check(i===blocks.length-1,'Missing H3 durable receipt before later block')
+      matchResult(await this.#worker.request('applyH3',record.input),record.tip,record.input.transactions.length)
+      if(!receiptPresent)missingReceipt={key:receiptKey,bytes:record.receipt}
+      this.#records.push({...record.tip,receipt:Uint8Array.from(record.receipt)})
+    }
+    check(keys.size===0,'Unknown H3 durable key or orphan receipt')
+    if(anchor)check(this.#records[Number(anchor.index)]?.id===anchor.id,'H3 durable prefix does not contain independently pinned tip')
+    if(missingReceipt)await this.#store.reserveUnique(missingReceipt.key,missingReceipt.bytes)
+  }
+  get chainId(){return this.#chainId}
+  #run<T>(fn:()=>Promise<T>):Promise<T>{
+    const operation=this.#queue.then(async()=>{if(this.#closed||this.#poisoned)throw new Error('H3 ledger closed or must be reopened');return fn()})
+    this.#queue=operation.then(()=>{},()=>{})
+    return operation
+  }
+  #poison(){this.#poisoned=true;this.#worker.close()}
+  #tip():PqH3LedgerTip{
+    const tip=this.#records.at(-1)
+    return tip?{index:tip.index,id:tip.id}:{index:-1n,id:'0x0'}
+  }
+  async #snapshot():Promise<PqH3LedgerSnapshot>{
+    const snapshot=await this.#worker.request('snapshotH3') as PqH3LedgerSnapshot
+    const tip=this.#tip()
+    check(snapshot?.profile===PQ_H3_PROFILE&&snapshot.chainId===this.#chainId&&snapshot.tip===tip.id&&
+      snapshot.snapshot?.lastBlock?.hash===tip.id&&BigInt(snapshot.snapshot.lastBlock.index)===tip.index&&
+      snapshot.snapshot?.info?.totalBlocks===BigInt(this.#records.length)&&Array.isArray(snapshot.nonces)&&
+      Array.isArray(snapshot.committed),'H3 worker state does not match durable tip')
+    return snapshot
+  }
+  snapshot(){return this.#run(async()=>{try{return await this.#snapshot()}catch(error){this.#poison();throw error}})}
+  tip(){return this.#run(async()=>this.#tip())}
+  async #readStored(index:bigint){
+    const cached=this.#records[Number(index)]
+    if(!cached)throw new Error('H3 durable record unavailable')
+    try{
+      const record=readRecord(this.#genesis,index,await this.#store.get(keyAt('block',index)))
+      check(record.tip.id===cached.id&&same(record.receipt,cached.receipt)&&
+        same(record.receipt,await this.#store.get(keyAt('receipt',index))),'H3 durable record changed')
+      return record
+    }catch(error){this.#poison();throw error}
+  }
+  /** Returns fresh exact canonical committed bytes for a bounded sync path. */
+  record(index:bigint):Promise<PqH3LedgerCommit>{
+    return this.#run(async()=>{
+      keyAt('block',index)
+      return (await this.#readStored(index)).input
+    })
+  }
+  async #preview(request:PqH3LedgerPreview,expected:PqH3LedgerTip):Promise<PqH3LedgerPreviewResult>{
+      let before:Uint8Array
+      try{before=encodeValue(await this.#snapshot())}catch(error){this.#poison();throw error}
+      let result:unknown,failed:unknown
+      try{result=await this.#worker.request('previewH3',request)}catch(error){failed=error}
+      try{check(same(before,encodeValue(await this.#snapshot())),'H3 preview altered durable execution state')}
+      catch(error){this.#poison();throw error}
+      if(failed)throw failed
+      try{
+        const v=result as PqH3LedgerPreviewResult
+        check(exact(v,['id','index','round','parent','transactions','preview'])&&v.id===expected.id&&v.index===expected.index&&
+          v.round===request.round&&v.parent===this.#tip().id&&v.transactions===request.transactions.length&&v.preview===true,'Invalid H3 preview acknowledgement')
+        return {...v}
+      }catch(error){this.#poison();throw error}
+  }
+  async preview(input:PqH3LedgerPreview):Promise<PqH3LedgerPreviewResult>{
+    return PqH3Ledger.withVerifiedPreview(this,input,async result=>result)
+  }
+  /** Trusted local validator integration, not peer-facing callbacks. Hold
+   * the ledger queue through the action, so a commit cannot race signing. */
+  static async withCurrentTip<T>(ledger:PqH3Ledger,action:(tip:Readonly<PqH3LedgerTip>)=>Promise<T>):Promise<T>{
+    return ledger.#run(async()=>{
+      try{await ledger.#snapshot()}catch(error){ledger.#poison();throw error}
+      return action(Object.freeze(ledger.#tip()))
+    })
+  }
+  static async withVerifiedPreview<T>(ledger:PqH3Ledger,input:PqH3LedgerPreview,
+    action:(preview:Readonly<PqH3LedgerPreviewResult>,tip:Readonly<PqH3LedgerTip>)=>Promise<T>):Promise<T>{
+    const request=previewSnapshot(input),expected=blockIdentity(ledger.#genesis,request.block)
+    return ledger.#run(async()=>action(Object.freeze(await ledger.#preview(request,expected)),Object.freeze(ledger.#tip())))
+  }
+  async commit(input:PqH3LedgerCommit):Promise<PqH3LedgerResult>{
+    const record=makeRecord(this.#genesis,input)
+    return this.#run(async()=>{
+      const index=record.tip.index,key=keyAt('block',index),receipt=keyAt('receipt',index)
+      if(index<BigInt(this.#records.length)){
+        const existing=await this.#readStored(index)
+        check(same(record.bytes,existing.bytes)&&same(record.receipt,existing.receipt),'Conflicting H3 durable block retry')
+        return {...record.tip,transactions:record.input.transactions.length}
+      }
+      check(index===BigInt(this.#records.length),'H3 durable block must extend contiguous tip')
+      let before:Uint8Array
+      try{before=encodeValue(await this.#snapshot())}catch(error){this.#poison();throw error}
+      let result:PqH3LedgerResult
+      try{result=matchResult(await this.#worker.request('applyH3',record.input),record.tip,record.input.transactions.length)}
+      catch(error){
+        try{check(same(before,encodeValue(await this.#snapshot())),'Failed H3 apply changed durable state')}catch{this.#poison()}
+        throw error
+      }
+      // Never publish the worker's advanced state before BOTH sync writes.
+      // If either fails, discard the worker; on restart exact records replay.
+      try{
+        await this.#store.reserveUnique(key,record.bytes)
+        await this.#store.reserveUnique(receipt,record.receipt)
+        this.#records.push({...record.tip,receipt:Uint8Array.from(record.receipt)})
+        await this.#snapshot()
+        return result
+      }catch(error){this.#poison();throw error}
+    })
+  }
+  close():Promise<void>{
+    const operation=this.#queue.then(async()=>{if(this.#closed)return;this.#closed=true;this.#worker.close();await this.#store.db.close()})
+    this.#queue=operation.then(()=>{},()=>{})
+    return operation
+  }
+}

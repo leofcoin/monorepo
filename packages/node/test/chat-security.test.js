@@ -3,6 +3,7 @@ import test from 'node:test'
 import { PqIdentity, PQ_NETWORK } from '@leofcoin/lib/pq'
 import { PQ_CHAIN_ID } from '@leofcoin/launch-chain/pq-defaults'
 import { decodeWire } from '@leofcoin/binary'
+import { signChat, verifyChat, isSupportedChatNetwork } from '../src/controllers/chat-crypto.js'
 import { chatPayload } from '../src/controllers/chat-references.js'
 import { ChatSpaces, parseSpaceInvitation, encodeSpaceInvitation } from '../src/controllers/chat-spaces.js'
 import generateAccount from '@leofcoin/generate-account'
@@ -10,6 +11,8 @@ import IdentityController from '../src/controllers/identity.ts'
 import { createChatTransport } from '../src/controllers/chat-transport.js'
 import {
   addChatFriend,
+  loadOrCreateChatDevice,
+  loadManagedChatSpaces,
   listChatMessages,
   listChatFriends,
   listKnownChatDevices,
@@ -163,7 +166,7 @@ async function setupDevice(wallet, deviceId, peerId) {
   globalThis.walletStore = {
     get: async () => new TextEncoder().encode(JSON.stringify(wallet.accounts))
   }
-  const keys = await createDeviceKeys()
+  const keys = await createDeviceKeys(network)
   const identity = new IdentityController(network, wallet)
   await identity.unlock('chat-security-test-password')
   const account = wallet.accounts[0][1]
@@ -237,7 +240,7 @@ test('remembers verified chat devices for offline addressing without marking the
   await assert.rejects(rememberChatDevice(device, { ...unsafe, signingKey: {} }, storage), /public chat certificate/)
   assert.ok(!storage.serialized().includes(device.certificate.signingKey))
   assert.ok(!storage.serialized().includes('not-public'))
-  const wrongKey = { ...device, keys: await createDeviceKeys() }
+  const wrongKey = { ...device, keys: await createDeviceKeys(network) }
   await assert.rejects(listKnownChatDevices(wrongKey, storage))
   await assert.rejects(listTrustedChatDevices(wrongKey, storage))
   assert.deepEqual(await listKnownChatDevices({ ...device, account: 'different' }, storage), [])
@@ -301,7 +304,7 @@ test('stores local chat history encrypted and restores it only with the device k
 
   const otherDevice = {
     ...device,
-    keys: await createDeviceKeys()
+    keys: await createDeviceKeys(network)
   }
   await assert.rejects(listChatMessages(otherDevice, storage))
   assert.deepEqual(await listChatMessages({ ...device, network: 'leofcoin:mainnet' }, storage), [])
@@ -720,4 +723,39 @@ test('routes encrypted DMs through opt-in archives and deletes them after a sign
     JSON.parse(archiveStorage.getItem(`${network}:leofcoin-chat-transport:v1`)).receipts[envelope.id].messageId,
     envelope.id
   )
+})
+
+test('H3 and unknown network profiles cannot fall through to classical chat or wallet identity', async () => {
+  const account = 'synthetic-account'
+  const candidates = ['leofcoin:pq-research-h3', 'leofcoin:pq-future', 'unknown']
+  const touched = () => { throw new Error('Unexpected browser storage or account signer access') }
+  const storage = { getItem: touched, setItem: touched }
+  const peernet = { publish: touched, subscribe: touched, binaryArchiveVersion: 1, createArchiveMode: touched }
+  const bytes = new Uint8Array(65)
+  const unavailable = /Chat is unavailable/
+  for (const network of candidates) {
+    const device = { account, network, deviceId: 'test-device' }
+    const certificate = { ...device, version: 1, encryptionKey: 'key', signingKey: 'key', signature: 'sig' }
+    assert.equal(isSupportedChatNetwork(network), false)
+    await assert.rejects(createDeviceKeys(network), unavailable)
+    await assert.rejects(createDeviceCertificate({ ...device, keys: {
+      encryption: { publicKey: bytes }, signing: { publicKey: bytes }
+    }, signWithAccount: touched }), unavailable)
+    await assert.rejects(signChat(network, undefined, bytes, 'direct'), unavailable)
+    assert.equal(await verifyChat(network, bytes, bytes, bytes, 'direct'), false)
+    assert.equal(await verifyDeviceCertificate(certificate, network), false)
+    await assert.rejects(loadOrCreateChatDevice({ ...device, signWithAccount: touched,
+      indexedDB: { open: touched } }), unavailable)
+    await assert.rejects(listChatMessages(device, storage), unavailable)
+    await assert.rejects(loadManagedChatSpaces(device, storage), unavailable)
+    assert.throws(() => listChatFriends(network, account, storage), unavailable)
+    assert.throws(() => createChatTransport({ network, peernet, storage, identityProvider: touched }), unavailable)
+    assert.throws(() => new ChatSpaces({ device, send: touched }), unavailable)
+    await assert.rejects(sealDirectMessage({ recipient: device }), unavailable)
+    await assert.rejects(sealSpaceMessage({ certificate }), unavailable)
+    assert.throws(() => new IdentityController(network), /Unsupported wallet network/)
+  }
+  for (const network of [PQ_NETWORK, 'leofcoin:peach', 'leofcoin:mainnet']) {
+    assert.equal(isSupportedChatNetwork(network), true)
+  }
 })

@@ -56,7 +56,19 @@
       "import": "./exports/browser/chain.js",
       "types": "./exports/chain.d.ts"
     },
-    "./workers/machine-worker": "./exports/workers/machine-worker.js"
+    "./workers/machine-worker": "./exports/workers/machine-worker.js",
+    "./pq-h3-ledger": {
+      "import": "./exports/pq-h3-ledger.js",
+      "types": "./types/pq-h3-ledger.d.ts"
+    },
+    "./pq-h3-validator-journal": {
+      "import": "./exports/pq-h3-validator-journal.js",
+      "types": "./types/pq-h3-validator-journal.d.ts"
+    },
+    "./pq-h3-private-consensus": {
+      "import": "./exports/pq-h3-private-consensus.js",
+      "types": "./types/pq-h3-private-consensus.d.ts"
+    }
   },
   "type": "module",
   "engines": {

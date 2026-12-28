@@ -22,7 +22,7 @@ test('defaults to the pinned PQ chain and preserves explicit classical networks'
   assert.match(getNetwork('pq').chainId, /^lfc:[0-9a-f]{64}$/)
   assert.equal(getNetwork('mainnet').network, 'leofcoin:mainnet')
   assert.equal(getNetwork('peach').network, 'leofcoin:peach')
-  assert.equal(getNetwork('invalid').key, 'pq')
+  assert.throws(() => getNetwork('invalid'), /Unsupported saved network/)
 })
 
 test('persists only supported network selections', () => {
@@ -88,5 +88,14 @@ test('preserves distinct routing IDs while sharing the wallet identity and scopi
     delete nodeGlobal.blockStore
     delete nodeGlobal['block-mainnetStore']
     delete nodeGlobal.walletStore
+  }
+})
+
+test('unknown or H3-specific saved network selections never load the governed PQ wallet', () => {
+  for (const key of ['pq-h3', 'h3', 'leofcoin:pq-research-h3', '', '__proto__']) {
+    const storage = memoryStorage({ [NETWORK_STORAGE_KEY]: key })
+    assert.throws(() => getSelectedNetwork(storage), /Unsupported saved network/)
+    assert.equal(storage.getItem(NETWORK_STORAGE_KEY), key)
+    assert.throws(() => installNetworkStoreScope(key, {}), /Unsupported network/)
   }
 })

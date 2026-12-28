@@ -11,7 +11,10 @@
     "build": "cross-env NODE_ENV=production rollup -c",
     "validate:static": "node ./scripts/validate-static-build.js",
     "test:ui": "node ./scripts/serve-ui-fixture.js",
-    "test": "node --test"
+    "test": "node --test",
+    "build:pq-h3-wallet": "node ./scripts/build-pq-wallet.js",
+    "serve:pq-h3-wallet": "node ./scripts/serve-pq-wallet.js",
+    "serve:pq-h3-chat": "node ./scripts/serve-pq-h3-chat.js"
   },
   "keywords": [],
   "author": "Leofcoin",
@@ -28,7 +31,6 @@
     "@rollup/plugin-json": "^6.1.0",
     "@rollup/plugin-node-resolve": "^16.0.3",
     "@rollup/plugin-typescript": "^12.3.0",
-    "@web/rollup-plugin-html": "^3.1.0",
     "chokidar": "^5.0.0",
     "cross-env": "^10.1.0",
     "esbuild": "^0.28.0",
@@ -39,10 +41,10 @@
     "rollup-plugin-material-symbols": "^2.1.7",
     "rollup-plugin-modify": "^3.0.0",
     "rollup-plugin-polyfill-node": "^0.13.0",
-    "rollup-plugin-postcss": "^4.0.2",
     "tslib": "^2.8.1",
     "typescript": "^6.0.3",
-    "websocket": "^1.0.35"
+    "websocket": "^1.0.35",
+    "postcss": "8.5.32"
   },
   "dependencies": {
     "@noble/post-quantum": "0.7.1",

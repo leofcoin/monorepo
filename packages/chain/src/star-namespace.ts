@@ -3,6 +3,7 @@ import { createChainIdentity } from '@leofcoin/lib/chain-identity'
 import { DEFAULT_NODE_OPTIONS, CHAIN_APP_ID, PROTOCOL_VERSION, type NodeOptions } from './constants.js'
 import { nodeDataRoot } from './routing-identity.js'
 import { PQ_NETWORK } from '@leofcoin/lib/pq'
+import { PQ_H3_NETWORK,PQ_H3_VERSION } from '@leofcoin/lib/pq-h3-profile'
 import { validatePqGenesis } from '@leofcoin/lib/pq-genesis'
 import { pqStars } from './pq-transport.js'
 export { chainNetwork } from './ledger-network.js'
@@ -15,6 +16,7 @@ export async function chainDiscoveryOptions(options: NodeOptions = {}): Promise<
   // them as competing SDK options, and never accept contradictory labels.
   const {networkVersion,version,...input} = options as NodeOptions & {networkVersion?:string;version?:string}
   const config = {...DEFAULT_NODE_OPTIONS,...input}
+  if(config.network===PQ_H3_NETWORK||config.protocolVersion===PQ_H3_VERSION||networkVersion===PQ_H3_VERSION||version===PQ_H3_VERSION)throw new Error('H3 requires the dedicated independently pinned controlled runtime')
   if (Object.hasOwn(input, 'security')) throw new Error('Use a local pqSession, not raw security options')
   if (input.pqSession !== undefined && (!input.pqSession || config.network !== PQ_NETWORK))
     throw new Error('A PQ session requires leofcoin:pq')

@@ -95,6 +95,8 @@ export default class IdentityController {
   #walletRevision = 0
 
   constructor(network, walletInput) {
+    if (network !== PQ_NETWORK && network !== 'leofcoin:peach' && network !== 'leofcoin:mainnet')
+      throw new Error('Unsupported wallet network; use the dedicated wallet for this profile.')
     this.network = network
     this.#walletInput = walletInput
   }

@@ -9,6 +9,11 @@ import EasyWorker from './binary-worker.js'
 import { validatePqGenesis, type PqGenesis } from '@leofcoin/lib/pq-genesis'
 import { verifyDeployment, resolveContractSource, libraryHash, linkedParts } from '@leofcoin/lib/contract-linker'
 import { checkBallot, electorate, recordVote, requireApproval, validImplementation, type Upgrades } from '@leofcoin/lib/contract-linker'
+import { validatePqH3Genesis,pqH3GenesisContractBytes,type PqH3Genesis,type PqH3GenesisName } from '@leofcoin/lib/pq-h3-genesis'
+import { PQ_H3_PROFILE,PQ_H3_VERSION,pqH3ContentId } from '@leofcoin/lib/pq-h3-profile'
+import { assertPqH3Address } from '@leofcoin/lib/pq-h3-address'
+import { verifyH3Transfer } from '@leofcoin/lib/pq-h3-transactions'
+import { verifyH3Block,verifyH3Certificate,verifyH3RoundProposal,H3_MAX_BLOCK_TRANSACTIONS,type VerifiedH3Certificate } from '@leofcoin/lib/pq-h3-consensus'
 import LittlePubSub from '@vandeurenglenn/little-pubsub'
 import { DEFAULT_CONTRACT_EXECUTION_UNITS, ExecutionMeter, instrumentContractSource } from './execution-meter.js'
 import { createCryptoBridge, DeterministicCrypto } from './deterministic-crypto.js'
@@ -25,6 +30,29 @@ let addresses = bundledAddresses
 let nativeToken = addresses.nativeToken
 let pqGenesis: PqGenesis | undefined
 let genesisInitialized = false
+
+// H3 is an independently pinned, separate restricted execution mode.
+let legacyRequested=false
+let h3Requested=false
+let h3Ready=false
+let h3Failed=false
+let h3Genesis:PqH3Genesis|undefined
+let h3Parent:VerifiedH3Certificate|null=null
+let h3Nonces=new Map<string,number>()
+let h3Committed=new Set<string>()
+let h3Accounts=new Set<string>()
+const H3_MAX_BLOCKS=1024,H3_MAX_ACCOUNTS=256,H3_MAX_TRANSACTIONS=H3_MAX_BLOCKS*H3_MAX_BLOCK_TRANSACTIONS
+type H3Body={block:Uint8Array;round:bigint;transactions:Uint8Array[]}
+type H3Apply=H3Body&{certificate:Uint8Array}
+type H3Preview=H3Body&{proposal:Uint8Array}
+const requireH3=():PqH3Genesis=>{
+ if(!h3Requested||!h3Ready||h3Failed||!h3Genesis)throw new Error('H3 worker is not initialized or must be discarded')
+ return h3Genesis
+}
+
+const H3_MAX_AMOUNT=(1n<<256n)-1n
+const h3Equal=(a:Uint8Array,b:Uint8Array)=>a.length===b.length&&a.every((v,i)=>v===b[i])
+const h3Exact=(input:unknown,keys:readonly string[])=>!!input&&typeof input==='object'&&!Array.isArray(input)&&Object.keys(input).length===keys.length&&keys.every(key=>Object.hasOwn(input,key))
 
 const latestTransactions = []
 
@@ -86,7 +114,7 @@ const meterBridge = Object.freeze({
 const dateBridge = Object.freeze({ now: () => activeTimestamp })
 const cryptoBridge = createCryptoBridge(() => activeCrypto)
 
-let lastBlock = { index: -1, hash: '0x0', previousHash: '0x0' }
+let lastBlock: {index:number|bigint;hash:string;previousHash:string;timestamp?:number} = { index: -1, hash: '0x0', previousHash: '0x0' }
 
 const createMessage = (sender = globalThis.peerid, contract) => {
   return {
@@ -109,6 +137,7 @@ const createMessage = (sender = globalThis.peerid, contract) => {
       }
     },
     staticCall: async (target, method, params = []) => {
+      if(h3Genesis)throw new Error('H3 native execution has no external static-call IPC')
       if (!readOnly) return askFor('staticCall', { snapshot: await _.snapshot(), contract: target, method, params, sender: contract })
       const previousMessage = globalThis.msg
       globalThis.msg = createMessage(contract, target)
@@ -123,7 +152,7 @@ const createMessage = (sender = globalThis.peerid, contract) => {
 
 const createState = async () => ({
   // Local routing and connection objects are never consensus inputs.
-  peers: pqGenesis ? [] : await askFor('peers'),
+  peers: (pqGenesis||h3Genesis) ? [] : await askFor('peers'),
   lastBlock
 })
 
@@ -145,7 +174,7 @@ const has = (address) => {
 }
 
 const beginExecution = (seed: string, timestamp = Number(lastBlock.timestamp ?? 0), randomness?: string) => {
-  if (pqGenesis && randomness !== undefined) throw new Error('PQ execution has no randomness beacon')
+  if ((pqGenesis||h3Genesis) && randomness !== undefined) throw new Error('PQ execution has no randomness beacon')
   if (!Number.isSafeInteger(timestamp) || timestamp < 0) throw new Error('invalid deterministic execution timestamp')
   activeMeter = new ExecutionMeter(DEFAULT_CONTRACT_EXECUTION_UNITS)
   activeTimestamp = timestamp
@@ -157,7 +186,7 @@ const cloneState = (value) => structuredClone(value)
 // Only this worker realm is locked down. Never import endowed application
 // modules into a guest, or share a mutable global object across implementations.
 function evaluateContract(address: string, source: string) {
-  if (!pqGenesis) {
+  if (!pqGenesis&&!h3Genesis) {
     const legacy = new Function('__lfcMeter', 'Date', 'crypto', source)
     return legacy(meterBridge, dateBridge, cryptoBridge)
   }
@@ -210,7 +239,7 @@ const instantiateContract = async (hash: string, state?) => {
   globalThis.msg = createMessage(definition.creator, hash)
   globalThis.state = await createState()
   const instance = await new definition.Contract(...params)
-  if (pqGenesis) activeMeter.assertWithinLimit()
+  if (pqGenesis||h3Genesis) activeMeter.assertWithinLimit()
   contracts[hash] = instance
   return contracts[hash]
 }
@@ -249,7 +278,7 @@ const runAtomicMutation = async (seed: string, contract: string, callback) => {
   try {
     snapshotContract(contract)
     const result = await callback()
-    if (pqGenesis) activeMeter.assertWithinLimit()
+    if (pqGenesis||h3Genesis) activeMeter.assertWithinLimit()
     return result
   } catch (error) {
     await rollbackExecution()
@@ -266,7 +295,7 @@ const get = async ({ contract, method, params }) => {
   try {
     const member = contracts[contract][method]
     const result = await (typeof member === 'function' ? member.apply(contracts[contract], params ?? []) : member)
-    if (pqGenesis) activeMeter.assertWithinLimit()
+    if (pqGenesis||h3Genesis) activeMeter.assertWithinLimit()
     return result
   } finally {
     if (topLevelRead) {
@@ -461,12 +490,16 @@ const _ = {
   runContract: async ({ decoded, hash, encoded }, state?) => {
     const topLevelDeployment = !activeExecution
     try {
+      if(h3Genesis){
+        if(!(encoded instanceof Uint8Array)||!Object.values(h3Genesis.addresses).includes(hash)||pqH3ContentId('contract',encoded)!==hash)throw new Error('Invalid H3 pinned contract identity')
+        const canonical=new ContractMessage(Uint8Array.from(encoded));if(!h3Equal(encoded,canonical.encode()))throw new Error('Noncanonical H3 contract bytes');decoded=canonical.decoded
+      }
       if (topLevelDeployment) beginExecution(`deploy:${hash}`, Number(lastBlock.timestamp ?? 0))
       const codeHash = implementation(hash)
       const cached = readOnly ? readCodeCache.get(codeHash) : undefined
       const source = cached?.source ?? instrumentContractSource(pqGenesis
         ? resolveContractSource(decoded.contract, { ...pqGenesis.libraries, ...libraries })
-        : new TextDecoder().decode(decoded.contract), Boolean(pqGenesis))
+        : new TextDecoder().decode(decoded.contract), Boolean(pqGenesis||h3Genesis))
       if (readOnly && !cached) {
         const size = encoded.byteLength + source.length * 2
         if (size <= 8 * 1024 * 1024) {
@@ -549,7 +582,7 @@ const _ = {
       } else {
         result = await contracts[contract][method](...params)
       }
-      if (pqGenesis) activeMeter.assertWithinLimit()
+      if (pqGenesis||h3Genesis) activeMeter.assertWithinLimit()
       if (contract === nativeToken) {
         nativeCalls += 1n
         if (method === 'burn') {
@@ -682,6 +715,90 @@ const _ = {
       }
       return minted
     })
+  },
+  initH3: async (message:{genesis:Uint8Array;expectedChainId:string})=>{
+    if(!h3Requested||legacyRequested||genesisInitialized||h3Genesis||h3Failed)throw new Error('H3 worker requires a fresh dedicated process')
+    if(!h3Exact(message,['genesis','expectedChainId']))throw new Error('H3 worker requires exact genesis bytes and separate pin')
+    try{
+      const verified=validatePqH3Genesis(message.genesis,message.expectedChainId)
+      lockdown()
+      h3Genesis=verified;addresses=verified.addresses;nativeToken=addresses.nativeToken;genesisInitialized=true
+      const globals=globalThis as typeof globalThis & {peerid:string;blocks:unknown[]}
+      globals.peerid='leofcoin:research:h3:worker'
+      nativeCalls=nativeMints=nativeBurns=nativeTransfers=totalTransactions=0n
+      totalBurnAmount=totalMintAmount=totalTransferAmount=totalBlocks=protocolMintAmount=0n
+      blocks=[];globals.blocks=blocks
+      for(const name of Object.keys(verified.addresses) as PqH3GenesisName[]){
+        const encoded=pqH3GenesisContractBytes(verified,name)
+        await _.runContract({hash:verified.addresses[name],encoded,decoded:undefined})
+      }
+      const native=await get({contract:nativeToken,method:'state',params:[]})
+      h3Accounts=new Set(Object.keys(native.balances))
+      if(h3Accounts.size>H3_MAX_ACCOUNTS)throw new Error('H3 account capacity exceeded')
+      h3Ready=true;return true
+    }catch(error){h3Failed=true;throw error}
+  },
+  snapshotH3:async()=>{
+    const genesis=requireH3(),snapshot=await _.snapshot()
+    return {profile:PQ_H3_PROFILE,chainId:genesis.chainId,tip:h3Parent?.block.id??'0x0',
+      nonces:[...h3Nonces.entries()].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0),committed:[...h3Committed].sort(),snapshot}
+  },
+  applyH3:async(input:H3Apply)=>_.executeH3(input,false),
+  previewH3:async(input:H3Preview)=>_.executeH3(input,true),
+  executeH3:async(input:H3Apply|H3Preview,preview:boolean)=>{
+    const genesis=requireH3()
+    if(!h3Exact(input,['block','round',preview?'proposal':'certificate','transactions'])||!Array.isArray(input.transactions)||
+      input.transactions.length>H3_MAX_BLOCK_TRANSACTIONS||blocks.length>=H3_MAX_BLOCKS||
+      h3Committed.size+input.transactions.length>H3_MAX_TRANSACTIONS)throw new Error('Invalid bounded H3 block execution request')
+    const transactions=input.transactions.map(raw=>verifyH3Transfer(genesis,raw))
+    const block=verifyH3Block(genesis,input.block,h3Parent,transactions)
+    let certificate:VerifiedH3Certificate|undefined
+    if(preview&&'proposal' in input){
+      const proposal=verifyH3RoundProposal(genesis,{index:block.index,round:input.round,blockId:block.id},input.proposal)
+      if(proposal.validRound===null&&proposal.from!==block.producer)throw new Error('H3 preview requires block from designated proposer')
+    }else if(!preview&&'certificate' in input)certificate=verifyH3Certificate(genesis,block,input.round,input.certificate)
+    else throw new Error('Invalid H3 proof purpose')
+    const nonces=new Map(h3Nonces),committed=new Set(h3Committed),accounts=new Set(h3Accounts)
+    for(const tx of transactions){
+      if(tx.to!==genesis.addresses.nativeToken||tx.method!=='transfer'||tx.amount<=0n||tx.amount>H3_MAX_AMOUNT||tx.timestamp>block.timestamp)
+        throw new Error('H3 execution candidate accepts only bounded native transfers')
+      assertPqH3Address(tx.from);assertPqH3Address(tx.recipient);accounts.add(tx.from);accounts.add(tx.recipient)
+      if(accounts.size>H3_MAX_ACCOUNTS)throw new Error('H3 account capacity exceeded')
+      if(tx.nonce!==(nonces.get(tx.from)??0)+1||committed.has(tx.id)||!tx.dependsOn.every(dep=>committed.has(dep)))
+        throw new Error('Invalid authoritative H3 nonce or dependency')
+      nonces.set(tx.from,tx.nonce);committed.add(tx.id)
+    }
+    const before=encodeValue(await _.snapshot()),previewDone=new Error('H3 preview rollback marker')
+    const previewResult={id:block.id,index:block.index,round:input.round,parent:block.previousHash,transactions:transactions.length,preview:true}
+    try{
+      if(transactions.length)await runAtomicMutation('h3:block:'+block.id,nativeToken,async()=>{
+        for(const tx of transactions){
+          activeTimestamp=tx.timestamp
+          await _.execute({contract:genesis.addresses.nativeToken,method:'transfer',params:[tx.recipient,tx.amount],sender:tx.from,
+            executionSeed:tx.id,executionTimestamp:tx.timestamp,executionRandomness:undefined})
+        }
+        if(preview)throw previewDone
+      })
+    }catch(error){
+      try{if(!h3Equal(before,encodeValue(await _.snapshot())))h3Failed=true}catch{h3Failed=true}
+      if(h3Failed)throw new Error('H3 rollback could not be verified; discard worker and replay')
+      if(preview&&error===previewDone)return previewResult
+      throw error
+    }
+    if(preview){
+      if(transactions.length||!h3Equal(before,encodeValue(await _.snapshot()))){h3Failed=true;throw new Error('H3 preview rollback could not be verified')}
+      return previewResult
+    }
+    if(!certificate){h3Failed=true;throw new Error('Missing H3 certificate')}
+    try{
+      // Fixed research economics: zero fee, reward and issuance. This state
+      // metadata is derived, never caller supplied or encoded on H3 wire.
+      const loaded={index:block.index,previousHash:block.previousHash,timestamp:block.timestamp,producer:block.producer,
+        transactions:[...block.transactionIds],protocolVersion:PQ_H3_VERSION,reward:0n,fees:0n,hash:block.id}
+      blocks.push(loaded);lastBlock=loaded;totalBlocks+=1n
+      h3Nonces=nonces;h3Committed=committed;h3Parent=certificate;h3Accounts=accounts
+      return {id:block.id,index:block.index,transactions:transactions.length}
+    }catch(error){h3Failed=true;throw error}
   },
   init: async (message) => {
     if (message.genesis) {
@@ -897,6 +1014,17 @@ worker.onmessage(({ id, type, input, error }) => {
     pubsub.publish(id, { input, error })
     return
   }
+  if(type==='initH3'){
+    if(h3Requested||legacyRequested){worker.postMessage({type:'initH3Error',id,message:'H3 worker requires a fresh dedicated process'});return}
+    h3Requested=true;queueTask(id,'initH3',input);return
+  }
+  if(h3Requested){
+    if(type==='applyH3'||type==='previewH3'||type==='snapshotH3')queueTask(id,type,input)
+    else worker.postMessage({type:type+'Error',id,message:'Raw IPC unavailable in H3 execution worker'})
+    return
+  }
+  if(type==='applyH3'||type==='previewH3'||type==='snapshotH3'){worker.postMessage({type:type+'Error',id,message:'H3 worker is not initialized'});return}
+  legacyRequested=true
   switch (type) {
     case 'init':
       queueTask(id, 'init', input)
