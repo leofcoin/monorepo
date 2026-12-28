@@ -52,6 +52,9 @@ jobs:
       - name: Build browser-node dependencies
         run: npm run build
 
+      - name: Build offline wallet test fixture (not deployed)
+        run: npm run build:pq-h3-wallet -w @leofcoin/node
+
       - name: Test wallet signing and transaction flow
         run: npm test -w @leofcoin/node
 

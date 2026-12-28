@@ -62,6 +62,9 @@ jobs:
           CHROME_BIN: ''
         run: npm test
 
+      - name: Build offline wallet test fixture (not deployed)
+        run: npm run build:pq-h3-wallet -w @leofcoin/node
+
       - name: Test shared genesis planner and browser controllers
         run: npm test -w @leofcoin/lib -w @leofcoin/node
 
