@@ -456,7 +456,7 @@ test('chat has compact safe messages, conversation drafts, accessible settings a
   assert.deepEqual(errors, [])
 })
 
-test('default browser wallet negotiates SPQ and syncs the pinned ledger with a native observer', {
+test('legacy PQ browser wallet negotiates SPQ and syncs its pinned ledger with a native observer', {
   skip: !runShellUiTests, timeout: 120000
 }, async t => {
   const { default: Server } = await import('@netpeer/swarm/server')
@@ -536,6 +536,7 @@ async function createShellFixture(t, pqPort) {
         // Use the real app in a clean browser profile. Redirect discovery only
         // in this test document; never contact the public Star from CI.
         content = `<!doctype html><body><app-shell></app-shell><script>
+          localStorage.setItem('leofcoin:selected-network:v2','pq')
           const NativeSocket = WebSocket
           window.WebSocket = class extends NativeSocket {
             constructor(url, ...args) {
