@@ -1,0 +1,17 @@
+[Unit]
+Description=Leofcoin H3 bounded local signed-transfer and certified-record relay
+After=leofcoin-h3-validator@h3-a.service leofcoin-h3-observer.service leofcoin-h3-peer.service
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /opt/leofcoin-h3-rc2/p2p/h3-local-relay.py
+TimeoutStartSec=45
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
+PrivateTmp=true
+ReadWritePaths=/var/lib/leofcoin-h3/peer-admission /var/lib/leofcoin-h3/control /var/lib/leofcoin-h3-observer/import /var/lib/leofcoin-h3-observer/control /var/lib/leofcoin-h3-peer/inbox /var/lib/leofcoin-h3-relay /opt/leofcoin-h3-rc2/public/records
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictAddressFamilies=AF_UNIX AF_INET
+MemoryMax=128M
+TasksMax=32

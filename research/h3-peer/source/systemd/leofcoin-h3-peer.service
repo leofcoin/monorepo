@@ -1,0 +1,28 @@
+[Unit]
+Description=Leofcoin H3 authenticated full-record P2P node
+After=network.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=leofcoin-h3-peer
+Group=leofcoin-h3-peer
+Environment=HOME=/var/lib/leofcoin-h3-peer
+Environment=PATH=/opt/leofcoin-h3-rc2/bin:/usr/bin:/bin
+ExecStart=/opt/leofcoin-h3-rc2/bin/node /opt/leofcoin-h3-rc2/p2p/packages/node/scripts/serve-pq-h3-peer.js /opt/leofcoin-h3-rc2/p2p/peer-config.json
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/leofcoin-h3-peer
+PrivateTmp=true
+MemoryMax=512M
+TasksMax=256
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

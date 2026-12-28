@@ -1,0 +1,8 @@
+[Unit]
+Description=Leofcoin H3 local peer relay schedule
+[Timer]
+OnBootSec=15
+OnUnitInactiveSec=6
+AccuracySec=1
+[Install]
+WantedBy=timers.target

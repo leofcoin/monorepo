@@ -83,10 +83,10 @@ def sync():
     if status.get('peerId')!='h3-a' or status.get('fatal') is not None: raise ValueError('validator unhealthy')
     v=int(status['tip']['index'])
     if not n<=v<1024: raise ValueError('validator/observer height mismatch')
-    # Recover exact independently certified records after any relay interruption.
-    for i in range(max(0,n-8),n+1):
-        path=BASE/'records'/f'block-{i:04}.bin'
-        if not path.exists(): publish(i)
+    # Recover missing exact certified records after any relay interruption.
+    missing=[i for i in range(n+1) if not (BASE/'records'/f'block-{i:04}.bin').exists()]
+    for i in missing[:8]: publish(i)
+    if len(missing)>8: raise TimeoutError('recovering certified prefix; retry next tick')
     for i in range(n+1,min(v,n+8)+1):
         name=f'block-{i:04}.bin'; src=V/'exports'/name
         if not src.exists(): command(f'export {i} {V}/exports',{'exported','command-error'})
@@ -100,37 +100,50 @@ def sync():
         if publish(i)!=b: raise ValueError('observer exported different bytes')
         print('Independently certified and published block',i,flush=True)
     return tip()
+def process_pending(pending,height):
+    info=json.loads(read(pending,0,4096)); name=info['name']
+    if not TX.fullmatch(name): raise ValueError('bad pending state')
+    dest=V/'peer-admission'/name; b=read(dest,VP.pw_uid,16384)
+    src=P/name
+    # Crash between persisting the pending state and removing the spool item.
+    # Do not remove a changed file or let its contents replace the pending copy.
+    if src.exists() and read(src,PP.pw_uid,16384)==b: src.unlink()
+    def finish():
+        pending.unlink();dest.unlink(missing_ok=True)
+    for i in range(max(0,int(info['height'])+1),height+1):
+        if b in read(BASE/'records'/f'block-{i:04}.bin',0,MAX_RECORD):
+            print('Confirmed',name,'in independently certified block',i,flush=True)
+            finish();return
+    now=time.time();attempts=int(info.get('attempts',0))
+    if now-info['at']>=180:
+        print('Not finalized within relay window; client must check chain before resubmitting',name,flush=True)
+        finish();return
+    if attempts>=3 or now-info.get('lastAttempt',0)<45:return
+    # Persist attempted state before sending to the local validator. Following a
+    # restart the exact same signed nonce may be retried, never re-signed.
+    info.update(attempts=attempts+1,lastAttempt=now)
+    atomic(pending,json.dumps(info).encode())
+    event=command('submit '+str(dest),{'admitted','command-error'})
+    if event.get('type')=='admitted' and event.get('id','').endswith(name[3:-4]):
+        print('Admitted, awaiting independently certified block',name,flush=True)
+    elif event.get('type')=='command-error':
+        if attempts==0:
+            print('Validator rejected',name,flush=True);finish()
+        else:
+            print('Retry not admitted, retaining pending until finality or expiry',name,flush=True)
+    else: raise ValueError('unexpected validator admission response')
 def main():
     height=sync()
-    if height>=1023: return
     pending=R/'pending.json'
     if pending.exists():
-        info=json.loads(read(pending,0,4096)); name=info['name']
-        if not TX.fullmatch(name): raise ValueError('bad pending state')
-        dest=V/'peer-admission'/name; b=read(dest,VP.pw_uid,16384)
-        # Exact signed binary is contained in the observer-certified record only
-        # after ledger verification; do not treat a transport ACK as finality.
-        for i in range(max(0,int(info['height'])+1),height+1):
-            if b in read(BASE/'records'/f'block-{i:04}.bin',0,MAX_RECORD):
-                print('Confirmed',name,'in independently certified block',i,flush=True)
-                dest.unlink(missing_ok=True);pending.unlink();return
-        if time.time()-info['at']<180: return
-        print('Not finalized within relay window; client must check chain before resubmitting',name,flush=True)
-        dest.unlink(missing_ok=True);pending.unlink()
-        return
+        process_pending(pending,height);return
+    if height>=1023: return
     files=[p for p in P.iterdir() if TX.fullmatch(p.name) and not p.is_symlink()]
     files.sort(key=lambda p:p.stat().st_mtime)
     for src in files[:1]:
         if time.time()-src.stat().st_mtime<2: return
         b=read(src,PP.pw_uid,16384); dest=V/'peer-admission'/src.name
         atomic(dest,b,VP.pw_uid,VP.pw_gid)
-        # Persistence precedes admission. No secrets or attacker-chosen commands.
-        atomic(pending,json.dumps({'name':src.name,'height':height,'at':time.time()}).encode())
-        src.unlink()
-        event=command('submit '+str(dest),{'admitted','command-error'})
-        if event.get('type')=='admitted' and event.get('id','').endswith(src.name[3:-4]):
-            print('Admitted, awaiting independently certified block',src.name,flush=True)
-        elif event.get('type')=='command-error':
-            print('Validator rejected',src.name,flush=True);dest.unlink(missing_ok=True);pending.unlink()
-        else: raise ValueError('unexpected validator admission response')
+        atomic(pending,json.dumps({'name':src.name,'height':height,'at':time.time(),'attempts':0}).encode())
+        process_pending(pending,height)
 if __name__=='__main__':main()
