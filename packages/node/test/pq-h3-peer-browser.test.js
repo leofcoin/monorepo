@@ -20,7 +20,7 @@ test('two actual H3 browser peers independently execute, re-serve and send throu
  const star=new Server(0);await star.ready
  const starURL='ws://127.0.0.1:'+star.address().port
  const child=fork(new URL('../scripts/fixtures/pq-h3-peer-child.mjs',import.meta.url),[],{env:{...process.env,H3_PEER_FIXTURE:file,H3_PEER_STAR:starURL,H3_PEER_SEED:'1'},stdio:['ignore','pipe','pipe','ipc']})
- let childErrors='';child.stderr.on('data',d=>childErrors=(childErrors+d).slice(-2000))
+ child.stdout.resume();let childErrors='';child.stderr.on('data',d=>childErrors=(childErrors+d).slice(-2000))
  let seq=0,pending=new Map()
  const ready=new Promise((r,j)=>{child.on('message',m=>{if(m.ready)r(m.peerId);else if(pending.has(m.id)){const p=pending.get(m.id);pending.delete(m.id);m.error?p.reject(Error(m.error)):p.resolve(m.result)}});child.on('exit',c=>{j(Error('peer exited '+c+' '+childErrors));for(const p of pending.values())p.reject(Error('peer exited'))})})
  const nativeId=await ready

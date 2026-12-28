@@ -11,14 +11,26 @@ const dir=process.env.LEOFCOIN_PQ_H3_WALLET_PACKAGE_DIR
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
 test('actual Swarm SPQ peers independently execute H3 history and re-serve it without HTTP backend',{skip:!dir,timeout:60000},async t=>{
  const fixture=await makeFixture(dir),tmp=await mkdtemp(join(tmpdir(),'h3-p2p-')),file=join(tmp,'fixture.json'),wire=x=>Buffer.from(x).toString('base64')
- t.after(()=>rm(tmp,{force:true,recursive:true}))
+ const children=[]
+ let star
+ t.after(async()=>{
+  // Close the clients first: waiting on a WebSocket listener while clients
+  // are still alive can hang CI, particularly on Linux. Never leave a child.
+  await Promise.all(children.map(async child=>{
+   if(child.exitCode!==null||child.signalCode!==null)return
+   const exited=once(child,'exit')
+   child.kill('SIGTERM')
+   const force=setTimeout(()=>child.kill('SIGKILL'),3000)
+   try{await exited}finally{clearTimeout(force)}
+  }))
+  try{await star?.close()}finally{await rm(tmp,{force:true,recursive:true})}
+ })
  await writeFile(file,JSON.stringify({...fixture,genesisBytes:wire(fixture.genesisBytes),records:fixture.records.map(wire),next:wire(fixture.next),invalid:wire(fixture.invalid)}))
- const star=new Server(0);await star.ready;t.after(()=>star.close())
- const children=[],starURL='ws://127.0.0.1:'+star.address().port
- t.after(async()=>{for(const child of children){if(child.exitCode===null){const p=once(child,'exit');child.kill();await p}}})
+ star=new Server(0);await star.ready
+ const starURL='ws://127.0.0.1:'+star.address().port
  async function peer(seed=false){
   const child=fork(new URL('../scripts/fixtures/pq-h3-peer-child.mjs',import.meta.url),[],{env:{...process.env,H3_PEER_FIXTURE:file,H3_PEER_STAR:starURL,H3_PEER_SEED:seed?'1':'0'},stdio:['ignore','pipe','pipe','ipc']})
-  children.push(child);let errors='';child.stderr.on('data',d=>errors=(errors+d).slice(-2000));let id=0;const tasks=new Map()
+  children.push(child);child.stdout.resume();let errors='';child.stderr.on('data',d=>errors=(errors+d).slice(-2000));let id=0;const tasks=new Map()
   const ready=new Promise((r,j)=>{child.on('message',m=>{if(m.ready)r(m.peerId);else if(tasks.has(m.id)){const p=tasks.get(m.id);tasks.delete(m.id);m.error?p.reject(Error(m.error)):p.resolve(m.result)}});child.on('exit',c=>{j(Error('peer exited '+c+' '+errors));for(const p of tasks.values())p.reject(Error('peer exited'))})})
   const call=(op,args={})=>new Promise((resolve,reject)=>{const n=++id;tasks.set(n,{resolve,reject});child.send({id:n,op,...args})})
   return {id:await ready,call}
