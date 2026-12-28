@@ -42,6 +42,6 @@ test('public H3 plan retains raw roster keys once and verifies independent pins 
   assert.throws(()=>prepareH3PublicTestnet({...input,target:'2000'}),/Zero-issuance/);assert.throws(()=>prepareH3PublicTestnet({...input,privateKey:'not public'}),/fields/)
   const planPath=join(dir,'plan.json'),bundlePath=join(dir,'bundle.json');await writeFile(planPath,JSON.stringify(input));const script=resolve('scripts/prepare-pq-h3-testnet.js')
   const cli=JSON.parse(execFileSync(process.execPath,[script,'prepare',planPath],{encoding:'utf8'}));assert.deepEqual(cli,p);await writeFile(bundlePath,JSON.stringify(cli));const v=JSON.parse(execFileSync(process.execPath,[script,'verify',bundlePath,p.bundle.chainId,p.bundleSha512],{encoding:'utf8'}));assert.equal(v.valid,true);assert.equal(v.publicActivation,false)
-  await writeFile(planPath,JSON.stringify(input).replace('{','{"schema":"duplicate",'));assert.throws(()=>execFileSync(process.execPath,[script,'prepare',planPath],{stdio:'pipe'}))
+  await writeFile(planPath,'{"schema":"duplicate",'+JSON.stringify(input).slice(1));assert.throws(()=>execFileSync(process.execPath,[script,'prepare',planPath],{stdio:'pipe'}))
  }finally{await rm(dir,{recursive:true,force:true})}
 })

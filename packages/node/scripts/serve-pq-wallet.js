@@ -1,8 +1,7 @@
 import { createH3ChatRelay } from './pq-h3-chat-relay.js'
 import { createServer } from 'node:http'
-import { createReadStream } from 'node:fs'
-import { access, realpath, stat } from 'node:fs/promises'
-import { join, resolve, sep } from 'node:path'
+import { access, realpath, stat, readFile } from 'node:fs/promises'
+import { join, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const root = fileURLToPath(new URL('../dist/pq-h3-wallet/', import.meta.url))
@@ -17,6 +16,17 @@ export async function servePqWallet({ directory = root, port = 9655, chatChainId
   if (!Number.isSafeInteger(port) || port < 0 || port > 65535) throw new Error('Invalid loopback port')
   const resolvedRoot = await realpath(directory)
   await access(join(resolvedRoot, '.generated-pq-h3-wallet-v1'))
+  // Only the three exact build outputs are served. A request can select
+  // a preloaded asset, but never provide a filesystem path.
+  const assets = new Map()
+  for (const name of ['index.html','wallet.js','wallet.css']) {
+    const target = await realpath(join(resolvedRoot,name))
+    if (!target.startsWith(resolvedRoot+sep) || !(await stat(target)).isFile()) throw new Error('Invalid bounded wallet asset')
+    const bytes=await readFile(target)
+    if(bytes.length>8*1024*1024)throw new Error('Wallet asset exceeds bound')
+    assets.set('/'+name,{bytes,type:mime[name.slice(name.lastIndexOf('.'))]})
+  }
+
   if(chatBridge && chatBridge.chainId!==chatChainId)throw new Error('Chat bridge chain mismatch')
   const relay=chatChainId===undefined?undefined:createH3ChatRelay(chatChainId,chatBridge)
   const server = createServer(async (request, response) => {
@@ -29,21 +39,9 @@ export async function servePqWallet({ directory = root, port = 9655, chatChainId
     if (relay && request.url?.startsWith('/h3-chat/')) return relay(request,reply,localHost)
     if (!['GET', 'HEAD'].includes(request.method))
       return reply(403, 'text/plain', 'Forbidden')
-    try {
-      const pathname = request.url === '/' ? '/index.html' : request.url
-      if (!/^\/[A-Za-z0-9._/-]+$/.test(pathname) || pathname.split('/').some(part => part.startsWith('.')))
-        return reply(404, 'text/plain', 'Not found')
-      const target = await realpath(resolve(resolvedRoot, `.${pathname}`))
-      if (!target.startsWith(resolvedRoot + sep) || !(await stat(target)).isFile()) return reply(404, 'text/plain', 'Not found')
-      const type = mime[target.slice(target.lastIndexOf('.'))]
-      if (!type) return reply(404, 'text/plain', 'Not found')
-      const headers = { ...policies, 'Content-Type': type }
-      response.writeHead(200, headers)
-      if (request.method === 'HEAD') return response.end()
-      const stream = createReadStream(target)
-      stream.on('error', () => response.destroy())
-      stream.pipe(response)
-    } catch { reply(404, 'text/plain', 'Not found') }
+    const asset=assets.get(request.url==='/'?'/index.html':request.url)
+    if(!asset)return reply(404,'text/plain','Not found')
+    return reply(200,asset.type,asset.bytes)
   })
   server.requestTimeout=15000
   server.headersTimeout=10000
