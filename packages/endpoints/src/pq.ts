@@ -2,7 +2,7 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { createHash } from 'node:crypto'
 import { encodeWire } from '@leofcoin/binary'
-import Koa from 'koa'
+import {createRpcHttpServer} from './http-rpc-adapter.js'
 import { verifyChainIdentity } from '@leofcoin/lib/chain-identity'
 import { PQ_NETWORK, pqAddress, pqPublicKey, decodePqPaymentAddress } from '@leofcoin/lib/pq'
 import { validateTransactionResourceLimits } from '@leofcoin/lib'
@@ -142,14 +142,12 @@ export async function pqApi(chain, chainId: string, options: { httpPort?: number
   }
   try {
     if (typeof options.httpPort === 'number') {
-      const api = new Koa()
-      api.use(binaryHttp)
-      api.use(async ctx => {
-        if (ctx.get('origin') || ctx.path === '/') fail(403, 'Local RPC only')
+      const api=createRpcHttpServer([binaryHttp,async ctx => {
+        if (ctx.req.headers.origin !== undefined || ctx.path === '/') fail(403, 'Local RPC only')
         ctx.set('Cache-Control', 'no-store')
         ctx.body = await dispatch(ctx.path.slice(1), ctx.state.rpcParams)
-      })
-      await listen(createServer(api.callback()), options.httpPort, 'http')
+      }],{cors:false,loopbackOnly:true})
+      await listen(api, options.httpPort, 'http')
     }
     if (typeof options.wsPort === 'number') {
       const server = createServer((_req, res) => { res.writeHead(404); res.end() })

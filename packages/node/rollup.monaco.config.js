@@ -2,10 +2,8 @@ import json from '@rollup/plugin-json'
 import commonjs from '@rollup/plugin-commonjs'
 import { nodeResolve } from '@rollup/plugin-node-resolve'
 import { readdir, unlink } from 'fs/promises'
-import postcss from 'rollup-plugin-postcss'
-import postcssUrl from 'postcss-url'
-import { join, relative } from 'path'
-import fs from 'fs-extra'
+import { monacoCss } from './scripts/monaco-css.js'
+import { join } from 'path'
 import { patchedMonacoSanitizer } from './scripts/monaco-sanitizer.js'
 
 const rootNodeModules = join(process.cwd(), '..', '..', 'node_modules')
@@ -31,24 +29,7 @@ export default [
     plugins: [
       patchedMonacoSanitizer(),
       json(),
-      postcss({
-        plugins: [
-          postcssUrl({
-            url: (asset) => {
-              if (!/\.ttf$/.test(asset.url)) return asset.url
-              const distPath = join(process.cwd(), 'www')
-              const distFontsPath = join(distPath, 'fonts')
-              fs.ensureDirSync(distFontsPath)
-              const targetFontPath = join(distFontsPath, asset.pathname)
-              fs.copySync(asset.absolutePath, targetFontPath)
-              const relativePath = relative(process.cwd(), targetFontPath)
-              const publicPath = './'
-              console.log(relativePath)
-              return `${publicPath}${relativePath.replace('www/', '')}`
-            }
-          })
-        ]
-      }),
+      monacoCss(),
 
       nodeResolve({
         mainFields: ['exports', 'browser:module', 'browser', 'module', 'main'],

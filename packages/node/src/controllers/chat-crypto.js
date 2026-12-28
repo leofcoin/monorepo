@@ -8,7 +8,17 @@ const domain = purpose => encoder.encode('leofcoin:chat:v2:' + PQ_CHAIN_ID + ':'
 const aes = { name: 'AES-GCM', length: 256 }
 const localKey = () => crypto.subtle.generateKey(aes, false, ['encrypt', 'decrypt'])
 const ecdsa = { name: 'ECDSA', hash: 'SHA-256' }
+// Only these existing certificate/chain profiles have a chat implementation.
+// In particular, H3 compact accounts do not carry the v2 account public key.
+// A new/unknown network must not inherit classical ECDSA/ECDH.
 export const isPqChat = network => network === PQ_NETWORK
+export const isSupportedChatNetwork = network =>
+  isPqChat(network) || network === 'leofcoin:peach' || network === 'leofcoin:mainnet'
+
+export function assertSupportedChatNetwork(network) {
+  if (!isSupportedChatNetwork(network))
+    throw new Error('Chat is unavailable for this network: no compatible device certificate and encryption profile.')
+}
 
 async function wrap(pair, purpose) {
   try {
@@ -37,12 +47,14 @@ export async function createPqDeviceKeys() {
 }
 
 export async function signChat(network, key, bytes, purpose) {
+  assertSupportedChatNetwork(network)
   if (isPqChat(network)) return usingSecret(key, 'signing',
     secret => ml_dsa87.sign(bytes, secret, { context: domain(purpose) }))
   return new Uint8Array(await crypto.subtle.sign(ecdsa, key, bytes))
 }
 
 export async function verifyChat(network, publicKey, signature, bytes, purpose) {
+  if (!isSupportedChatNetwork(network)) return false
   if (isPqChat(network))
     return ml_dsa87.verify(signature, bytes, publicKey, { context: domain(purpose) })
   const key = await crypto.subtle.importKey('raw', publicKey,

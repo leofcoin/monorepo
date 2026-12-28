@@ -1,4 +1,4 @@
-import { createPqDeviceKeys, isPqChat, signChat, verifyChat, encapsulate, decapsulate } from './chat-crypto.js'
+import { createPqDeviceKeys, isPqChat, isSupportedChatNetwork, assertSupportedChatNetwork, signChat, verifyChat, encapsulate, decapsulate } from './chat-crypto.js'
 import { verifyPqDigest } from '@leofcoin/lib/pq'
 import { PQ_CHAIN_ID } from '@leofcoin/launch-chain/pq-defaults'
 import MultiWallet from '@leofcoin/multi-wallet-legacy'
@@ -52,6 +52,7 @@ function envelopePayload(envelope) {
 }
 
 export async function createDeviceKeys(network) {
+  assertSupportedChatNetwork(network)
   if (isPqChat(network)) return createPqDeviceKeys()
   const [encryption, signing] = await Promise.all([
     crypto.subtle.generateKey(ECDH, false, ['deriveKey']),
@@ -74,6 +75,7 @@ export async function createDeviceCertificate({ account, network, deviceId, peer
     throw new Error('Account, network, device ID and device keys are required.')
   if (peerId !== undefined && (typeof peerId !== 'string' || !peerId.trim()))
     throw new Error('Peer ID must be a non-empty string.')
+  assertSupportedChatNetwork(network)
   if (typeof signWithAccount !== 'function') throw new Error('An unlocked account signer is required.')
   const payload = {
     version: isPqChat(network) ? 2 : 1,
@@ -94,6 +96,7 @@ const certificateDigest = payload => digest(isPqChat(payload.network)
   ? ['leofcoin:chat:certificate:v2', PQ_CHAIN_ID, payload] : payload)
 
 export async function verifyDeviceCertificate(certificate, network) {
+  if (!isSupportedChatNetwork(network)) return false
   if (
     certificate?.version !== (isPqChat(network) ? 2 : 1) ||
     certificate.network !== network ||
@@ -157,6 +160,7 @@ export async function verifyDeviceApproval(approval, existingCertificate, newCer
   )
     return false
 
+  if (!isSupportedChatNetwork(existingCertificate.network) || existingCertificate.network !== newCertificate.network) return false
   const { signature, ...payload } = approval
   try {
     return await verifyChat(existingCertificate.network, decodeBase64(existingCertificate.signingKey),
@@ -263,6 +267,7 @@ export async function sealDirectMessage({
   recipientEncryptionKey,
   control
 }) {
+  assertSupportedChatNetwork(recipient?.network)
   const message = String(text ?? '').trim()
   const body = control === undefined ? encoder.encode(message) : encodeWire('space-control', control, { maxBytes: 12000 })
   if (control === undefined && !message) throw new Error('Enter a message.')
@@ -463,6 +468,7 @@ async function importSpaceKey(spaceKey, usage) {
 }
 
 export async function sealSpaceMessage({ id, spaceId, text, sender, certificate, signingKey, spaceKey, spaceEpoch, channelId }) {
+  assertSupportedChatNetwork(certificate?.network)
   const message = String(text ?? '').trim()
   if (!message) throw new Error('Enter a message.')
   if (message.length > 4000) throw new Error('Messages must be 4,000 characters or fewer.')

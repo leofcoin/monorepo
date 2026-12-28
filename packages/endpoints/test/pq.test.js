@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { encodeWire,decodeWire } from '@leofcoin/binary'
 import { createChainIdentity } from '@leofcoin/lib/chain-identity'
 import { encodePqPaymentAddress, pqAddress, PqIdentity, PQ_NETWORK } from '@leofcoin/lib/pq'
 import { createTransactionHash, signTransaction } from '@leofcoin/lib'
@@ -33,6 +34,10 @@ test('PQ HTTP and WS pin the chain, only allow public reads and reject unsigned 
   t.after(() => ws.client.close())
   assert.match(http.url, /^http:\/\/127\.0\.0\.1:/)
   assert.match(ws.url, /^ws:\/\/127\.0\.0\.1:/)
+  const local=api.endpoints.http[0]
+  const root=await fetch(local+'/');assert.equal(root.status,403);assert.equal(root.headers.get('access-control-allow-origin'),null)
+  const cross=await fetch(local+'/chainIdentity',{method:'POST',headers:{origin:'https://example.test','content-type':'application/octet-stream'},body:encodeWire('rpc',{})});assert.equal(cross.status,403);assert.equal(cross.headers.get('access-control-allow-origin'),null);assert.deepEqual(decodeWire('rpc',new Uint8Array(await cross.arrayBuffer())),{error:'Local RPC only'})
+  const valid=await fetch(local+'/network');assert.equal(valid.status,200);assert.equal(valid.headers.get('access-control-allow-origin'),null)
   const wrong = new HTTP(http.url, 'pq', 'wrong')
   await assert.rejects(wrong.lastBlock(), /chain ID mismatch/)
   const previous = globalThis.peernet

@@ -9,6 +9,7 @@ import {
   LastBlockMessage
 } from '@leofcoin/messages'
 import Storage from '@leofcoin/storage'
+import {PQ_H3_NETWORK,PQ_H3_VERSION} from './pq-h3-profile.js'
 
 declare global {
   var transactionPoolStore: Storage
@@ -25,6 +26,7 @@ export default async (
     networkVersion: 'v1.0.0'
   }
 ) => {
+  if(config.network===PQ_H3_NETWORK||config.networkVersion===PQ_H3_VERSION||(config as any).protocolVersion===PQ_H3_VERSION)throw new Error('H3 requires the dedicated independently pinned controlled runtime')
   const protos = [
     { name: 'transaction-message', handler: TransactionMessage },
     { name: 'contract-message', handler: ContractMessage },

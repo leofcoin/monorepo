@@ -31,11 +31,12 @@ export const SUPPORTED_NETWORKS = Object.freeze({
 })
 
 export function getNetwork(key) {
-  return Object.hasOwn(SUPPORTED_NETWORKS, key) ? SUPPORTED_NETWORKS[key] : SUPPORTED_NETWORKS.pq
+  if (!Object.hasOwn(SUPPORTED_NETWORKS, key)) throw new Error('Unsupported saved network; select a supported network explicitly. No wallet has been selected.')
+  return SUPPORTED_NETWORKS[key]
 }
 
 export function getSelectedNetwork(storage = globalThis.localStorage) {
-  return getNetwork(storage?.getItem(NETWORK_STORAGE_KEY) || 'pq')
+  return getNetwork(storage?.getItem(NETWORK_STORAGE_KEY) ?? 'pq')
 }
 
 export function setSelectedNetwork(key, storage = globalThis.localStorage) {

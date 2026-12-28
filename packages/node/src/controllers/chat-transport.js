@@ -1,5 +1,5 @@
 import { chatPayload } from './chat-references.js'
-import { isPqChat } from './chat-crypto.js'
+import { isPqChat, assertSupportedChatNetwork } from './chat-crypto.js'
 import { encodeWire, decodeWire } from '@leofcoin/binary'
 import {
   verifyDeliveryReceipt,
@@ -105,6 +105,7 @@ export class ChatTransport {
     if (!peernet || typeof peernet.publish !== 'function' || typeof peernet.subscribe !== 'function')
       throw new Error('Peernet chat transport is unavailable.')
     if (!network || typeof network !== 'string') throw new Error('A chat network is required.')
+    assertSupportedChatNetwork(network)
     if (!storage || typeof storage.getItem !== 'function' || typeof storage.setItem !== 'function')
       throw new Error('Persistent chat storage is unavailable.')
     if (typeof identityProvider !== 'function') throw new Error('A device identity provider is required.')

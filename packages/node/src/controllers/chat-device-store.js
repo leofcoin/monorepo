@@ -1,4 +1,4 @@
-import { isPqChat } from './chat-crypto.js'
+import { isPqChat, assertSupportedChatNetwork } from './chat-crypto.js'
 import { createDeviceCertificate, createDeviceKeys, verifyDeviceCertificate } from './chat-security.js'
 import { encodeWire, decodeWire } from '@leofcoin/binary'
 
@@ -16,10 +16,12 @@ function knownDevicesKey(network) {
 }
 
 function friendsKey(network, account) {
+  assertSupportedChatNetwork(network)
   return `${network}:chat-friends:v1:${account}`
 }
 
 function historyIndexKey(device) {
+  assertSupportedChatNetwork(device.network)
   return `${device.network}:chat-history:v1:${device.account}:${device.deviceId}:index`
 }
 
@@ -125,6 +127,7 @@ function transactionComplete(transaction, message) {
 }
 
 async function deriveLocalSpaceKey(device) {
+  assertSupportedChatNetwork(device.network)
   if (isPqChat(device.network)) return device.keys.history
   const publicKey = await crypto.subtle.importKey(
     'raw',
@@ -149,6 +152,7 @@ async function deriveLocalChatHistoryKey(device) {
 }
 
 export function managedSpacesStorageKey(device) {
+  assertSupportedChatNetwork(device.network)
   return `${device.network}:chat-managed-spaces:v1:${device.account}:${device.deviceId}`
 }
 
@@ -282,6 +286,7 @@ export async function loadOrCreateChatDevice({
 }) {
   if (!account || !network || typeof signWithAccount !== 'function')
     throw new Error('Account, network and unlocked wallet signer are required.')
+  assertSupportedChatNetwork(network)
   if (!indexedDB) throw new Error('Secure browser storage is unavailable for chat device keys.')
   const id = `${network}:${account}`
   const database = await openDatabase(indexedDB)
@@ -336,6 +341,7 @@ export async function loadOrCreateChatDevice({
 export async function saveChatDeviceCertificate(certificate, indexedDB = globalThis.indexedDB) {
   if (!certificate?.account || !certificate.network || !certificate.deviceId)
     throw new Error('A valid chat device certificate is required.')
+  assertSupportedChatNetwork(certificate.network)
   if (!indexedDB) throw new Error('Secure browser storage is unavailable for chat device keys.')
   const database = await openDatabase(indexedDB)
   try {
@@ -368,6 +374,7 @@ export async function saveChatSpace(
     device?.network !== network
   )
     throw new Error('A valid Space identity, name and key are required.')
+  assertSupportedChatNetwork(network)
   if (!indexedDB) throw new Error('Secure browser storage is unavailable for chat Spaces.')
   const id = `${network}:${account}:${spaceId}`
   const database = await openDatabase(indexedDB)
@@ -405,6 +412,7 @@ export async function saveChatSpace(
 }
 
 export async function listChatSpaces(account, network, device, indexedDB = globalThis.indexedDB) {
+  assertSupportedChatNetwork(network)
   if (!account || !network || device?.account !== account || device?.network !== network)
     throw new Error('A matching chat device is required to load Spaces.')
   if (!indexedDB) throw new Error('Secure browser storage is unavailable for chat Spaces.')
@@ -444,6 +452,7 @@ function publicFields(record, fields, version = 1) {
 }
 
 function publicCertificate(record) {
+  assertSupportedChatNetwork(record?.network)
   const result = publicFields(record, ['account', 'network', 'deviceId', 'encryptionKey', 'signingKey', 'signature'], isPqChat(record?.network) ? 2 : 1)
   if (record.peerId !== undefined) {
     if (typeof record.peerId !== 'string' || !record.peerId.trim()) throw new Error('Invalid chat peer ID.')

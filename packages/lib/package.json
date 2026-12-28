@@ -50,6 +50,26 @@
     },
     "./bytecodes.json": {
       "import": "./src/bytecodes.json"
+    },
+    "./pq-h3-address": {
+      "import": "./exports/pq-h3-address.js",
+      "types": "./exports/pq-h3-address.d.ts"
+    },
+    "./pq-h3-profile": {
+      "import": "./exports/pq-h3-profile.js",
+      "types": "./exports/pq-h3-profile.d.ts"
+    },
+    "./pq-h3-genesis": {
+      "import": "./exports/pq-h3-genesis.js",
+      "types": "./exports/pq-h3-genesis.d.ts"
+    },
+    "./pq-h3-transactions": {
+      "import": "./exports/pq-h3-transactions.js",
+      "types": "./exports/pq-h3-transactions.d.ts"
+    },
+    "./pq-h3-consensus": {
+      "import": "./exports/pq-h3-consensus.js",
+      "types": "./exports/pq-h3-consensus.d.ts"
     }
   },
   "files": [
