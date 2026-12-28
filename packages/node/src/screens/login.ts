@@ -3,7 +3,8 @@ import { render } from 'lit-html'
 import generateAccount from '@leofcoin/generate-account'
 import { PqWallet } from '@leofcoin/pq-wallet'
 import { assertPqStartup, loadPqGenesis, startPqBrowserNode } from '../controllers/pq-browser.js'
-import IdentityController from '../controllers/identity.js'
+import IdentityController, { getH3Wallet } from '../controllers/identity.js'
+import { H3_CHAIN_ID, startH3BrowserNode } from '../controllers/pq-h3-node.js'
 import { assertClassicalWalletStartup, assertPqWalletSelection, bindWalletToNode } from '../controllers/wallet-bootstrap.js'
 import { getBrowserTestnetResetFailure } from '../controllers/browser-testnet-reset.js'
 import { acquireBrowserStorageLease } from '../controllers/browser-storage.js'
@@ -88,7 +89,7 @@ export class LoginScreen extends LiteElement {
   }
 
   get #walletStore() {
-    return getSelectedNetwork().key === 'pq' ? globalThis.pqWalletStore : globalThis.walletStore
+    return ['pq','h3'].includes(getSelectedNetwork().key) ? globalThis.pqWalletStore : globalThis.walletStore
   }
 
   async _hasWallet() {
@@ -247,7 +248,9 @@ export class LoginScreen extends LiteElement {
     this.hasWallet = await this._hasWallet()
 
     if (!this.hasWallet && !this.importing) {
-      if (network === 'leofcoin:pq') {
+      if(network==='leofcoin:pq-research-h3'){
+        const Wallet=await getH3Wallet(),pq=new Wallet();try{this.decodedMnemonic=await pq.generate();pq.bindChainId(H3_CHAIN_ID);wallet={identity:await pq.exportProfile(password),accounts:[['H3 account',pq.selectedAccount,pq.selectedAccount]],selectedAccount:pq.selectedAccount,selectedAccountIndex:0}}finally{pq.destroy()}
+      } else if (network === 'leofcoin:pq') {
         const pq = new PqWallet()
         try {
           this.decodedMnemonic = await pq.generate()
@@ -261,13 +264,14 @@ export class LoginScreen extends LiteElement {
       const accounts = JSON.parse(await new TextDecoder().decode(await this.#walletStore.get('accounts')))
       const selectedAccount = await new TextDecoder().decode(await this.#walletStore.get('selectedAccount'))
       const selectedAccountIndexText = await new TextDecoder().decode(await this.#walletStore.get('selectedAccountIndex'))
-      const selectedAccountIndex = identity.format === 'leofcoin:pq-wallet-profile' && selectedAccountIndexText !== '0'
+      const selectedAccountIndex = ['leofcoin:pq-wallet-profile','leofcoin:pq-h3-research-wallet-profile'].includes(identity.format) && selectedAccountIndexText !== '0'
         ? NaN : Number(selectedAccountIndexText)
       wallet = { identity, accounts, selectedAccount, selectedAccountIndex }
     }
+    if((wallet.identity?.format==='leofcoin:pq-h3-research-wallet-profile') !== (network==='leofcoin:pq-research-h3'))throw new Error('Saved H3 wallet does not match this network')
     if ((wallet.identity?.format === 'leofcoin:pq-wallet-profile') !== (network === 'leofcoin:pq'))
       throw new Error('The saved wallet does not match this network.')
-    if (wallet.identity?.format === 'leofcoin:pq-wallet-profile') {
+    if (['leofcoin:pq-wallet-profile','leofcoin:pq-h3-research-wallet-profile'].includes(wallet.identity?.format)) {
       assertPqWalletSelection(wallet)
     } else {
       wallet.selectedAccountIndex = Number.isInteger(wallet.selectedAccountIndex) ? wallet.selectedAccountIndex : 0
@@ -313,7 +317,7 @@ export class LoginScreen extends LiteElement {
 
     try {
       await globalThis.identityController.unlock(password)
-      const pq = wallet.identity.format === 'leofcoin:pq-wallet-profile'
+      const pq = ['leofcoin:pq-wallet-profile','leofcoin:pq-h3-research-wallet-profile'].includes(wallet.identity.format)
       if (!pq) {
         this.mnemonic = wallet.identity.mnemonic
         this.decodedMnemonic = await decrypt(password, base58.decode(wallet.identity.mnemonic))
@@ -356,6 +360,17 @@ export class LoginScreen extends LiteElement {
     try {
       const identityController = new IdentityController(getSelectedNetwork().network)
 
+      if(getSelectedNetwork().key==='h3'){
+        const Wallet=await getH3Wallet(),phrase=typeof encrypted==='string'&&!encrypted.trimStart().startsWith('{')
+        const imported=phrase?new Wallet():await identityController.import(password,encrypted)
+        try{
+          if(phrase)await imported.recover(encrypted.trim())
+          imported.bindChainId(H3_CHAIN_ID)
+          const wallet={identity:await imported.exportProfile(password),accounts:[['H3 account',imported.selectedAccount,imported.selectedAccount]],selectedAccount:imported.selectedAccount,selectedAccountIndex:0}
+          await this.#storeNewWallet(wallet,identityController.network)
+        }finally{imported.destroy()}
+        this.importing=false;await this.#handleLogin(password);return
+      }
       const pq = getSelectedNetwork().key === 'pq'
       const phrase = pq && typeof encrypted === 'string' && !encrypted.trimStart().startsWith('{')
       const imported = phrase ? new PqWallet() : await identityController.import(password, encrypted)
@@ -516,6 +531,7 @@ export class LoginScreen extends LiteElement {
     try {
       const wallet = document.querySelector('app-shell').wallet
       const network = getSelectedNetwork()
+      if(network.key==='h3'){if(password!==undefined||!direct)throw new Error('H3 requires its local browser node');assertPqWalletSelection(wallet);globalThis.identityController.bindPqNode(H3_CHAIN_ID,wallet.selectedAccount);await startH3BrowserNode();return}
       if (network.key === 'pq') {
         assertPqStartup(wallet, password, direct)
         if (globalThis.chain) {
@@ -548,7 +564,7 @@ export class LoginScreen extends LiteElement {
 
       await this.#handleAfterLogin(wallet)
       this.#dismiss()
-      if (wallet.identity.format === 'leofcoin:pq-wallet-profile') {
+      if (['leofcoin:pq-wallet-profile','leofcoin:pq-h3-research-wallet-profile'].includes(wallet.identity.format)) {
         this.loadChain(undefined)
       } else {
         this.loadChain(password)
@@ -616,9 +632,9 @@ export class LoginScreen extends LiteElement {
 
   get #nodeSourceTemplate() {
     const network = getSelectedNetwork()
-    if (network.key === 'pq') return html`
+    if (['pq','h3'].includes(network.key)) return html`
       <section class="node-source" aria-label="Chain information source">
-        <p class="node-source-heading">PQ testnet · Browser node</p>
+        <p class="node-source-heading">${network.label} · Browser node</p>
         <p class="source-note">This network uses a separate PQ wallet. Switch networks to open your classical wallet.</p>
         <code title=${network.chainId}>${network.chainId.slice(0, 15)}…${network.chainId.slice(-8)}</code>
       </section>

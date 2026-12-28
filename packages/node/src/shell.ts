@@ -48,6 +48,8 @@ const navigation = [
   { route: 'faucet', label: 'Testnet faucet', icon: 'water_drop', group: 'Tools & community' },
   { route: 'settings', label: 'Settings', icon: 'settings', group: 'Preferences' }
 ]
+const h3Supported = new Set(['wallet','address-book','identity','explorer','stats','settings'])
+const routeAvailable = route => getSelectedNetwork().key !== 'h3' || h3Supported.has(route)
 const walletRoutes = ['wallet', 'dex', 'identity', 'chat', 'validator', 'faucet']
 
 interface SyncProgress {
@@ -443,7 +445,7 @@ class AppShell extends LiteElement {
       pages = this.#pages
     }
     if (!pages) throw new Error('application navigation did not render')
-    if (!navigation.some((item) => item.route === selected) || (selected === 'faucet' && getSelectedNetwork().key !== 'pq')) {
+    if (!navigation.some((item) => item.route === selected) || !routeAvailable(selected) || (selected === 'faucet' && getSelectedNetwork().key !== 'pq')) {
       this.notificationController.createNotification({
         title: 'Page unavailable',
         message: selected === 'manager' ? 'Chain manager is now a separate app.' : selected === 'faucet' ? 'The faucet is only available on testnet.' : `Unknown page: ${selected}`,
@@ -602,6 +604,7 @@ class AppShell extends LiteElement {
       void this.#refreshChainIdentity()
     }, 3000)
     void this.#refreshChainIdentity()
+    if (this.selectedNetworkKey === 'h3') void import('./controllers/pq-h3-node.js').then(m => m.startH3BrowserNode()).catch(error => { this.nodeStartError = error.message; this.#refreshNodeStatus() })
     import('./integrations/nfc.js')
     // await this.init()
     // globalThis.walletStorage = new Storage('wallet')
@@ -620,10 +623,10 @@ class AppShell extends LiteElement {
   #observePeers = () => this.#refreshNodeStatus()
 
   async #login() {
-    const pq = this.selectedNetworkKey === 'pq'
+    const pq = ['pq','h3'].includes(this.selectedNetworkKey)
     const key = pq ? 'pqWalletStore' : 'walletStore'
     if (!globalThis[key]) {
-      const name = pq ? 'pq-wallet' : 'wallet'
+      const name = this.selectedNetworkKey === 'h3' ? 'pq-h3-wallet' : pq ? 'pq-wallet' : 'wallet'
       const store = new Storage(name, `.leofcoin/${name}`)
       await store.init()
       globalThis[key] = store
@@ -1200,7 +1203,7 @@ class AppShell extends LiteElement {
             </button>
           </div>
           <nav class="primary-nav" aria-label="Workspace">
-            ${navigation.filter(item => item.route !== 'faucet' || getSelectedNetwork().key === 'pq').map(
+            ${navigation.filter(item => routeAvailable(item.route) && (item.route !== 'faucet' || getSelectedNetwork().key === 'pq')).map(
               ({ route, label, icon, group }, index, items) => html`
                 ${index === 0 || items[index - 1].group !== group ? html`<span class="nav-section">${group}</span>` : ''}
                 <a

@@ -1,6 +1,6 @@
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
-import { isPqChat } from './chat-crypto.js'
+import { isPqChat, assertSupportedChatNetwork } from './chat-crypto.js'
 
 // Wire references are content addresses, not trust decisions. Expand against
 // local public records only, then perform the normal signature checks.
@@ -16,7 +16,9 @@ function lookup(devices, id, key = certificateId) {
 }
 
 function spaceDocument(doc, devices) {
-  if (!doc || !isPqChat(doc.network)) return doc
+  if (!doc) return doc
+  assertSupportedChatNetwork(doc.network)
+  if (!isPqChat(doc.network)) return doc
   const certificate = value => devices ? lookup(devices, value) : certificateId(value)
   const account = value => devices ? lookup(devices, value, item => accountId(item.account)).account : accountId(value)
   const entries = list => list.map(item => ({ ...item, account: account(item.account) }))

@@ -76,7 +76,7 @@
   ],
   "devDependencies": {
     "electron-builder": "^26.0.12",
-    "ethers": "^6.17.0",
+    "ethers": "^6.18.0",
     "@types/node": "^26.6.6",
     "@typescript/native": "npm:typescript@^7.0.2",
     "@vandeurenglenn/rage": "^1.2.0",

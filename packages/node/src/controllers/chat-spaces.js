@@ -1,5 +1,5 @@
 import { compactDocument, expandDocument, spaceControl } from './chat-references.js'
-import { signChat, verifyChat } from './chat-crypto.js'
+import { signChat, verifyChat, assertSupportedChatNetwork } from './chat-crypto.js'
 import { encodeWire, decodeWire } from '@leofcoin/binary'
 import { verifyDeviceCertificate, sealDirectMessage, createSpaceKey } from './chat-security.js'
 import { loadManagedChatSpaces, saveManagedChatSpaces, managedSpacesStorageKey } from './chat-device-store.js'
@@ -112,6 +112,7 @@ export async function verifySpaceInvitation(invite, network, { now = Date.now(),
 export function encodeSpaceInvitation(invite) { return token(encodeWire('space-invitation', compactDocument(invite), { maxBytes: 9000 })) }
 
 export async function parseSpaceInvitation(value, network, options) {
+  assertSupportedChatNetwork(network)
   if (typeof value !== 'string' || value.length > 16000) throw new Error('Paste a valid Space invitation.')
   let data = value.trim()
   if (data.includes('#')) {
@@ -167,6 +168,7 @@ export class ChatSpaces {
   deliveryError = ''
 
   constructor({ device, send, load = () => loadManagedChatSpaces(device), save = states => saveManagedChatSpaces(device, states), locks = globalThis.navigator?.locks }) {
+    assertSupportedChatNetwork(device?.network)
     this.#device = device; this.#send = send; this.#load = load; this.#save = save; this.#locks = locks
   }
 

@@ -5,11 +5,24 @@ import MultiWallet from '@leofcoin/multi-wallet-legacy'
 import { getSelectedNetwork } from '../network-selection.js'
 import { BinaryWriter, varUintLength } from '@leofcoin/binary'
 import base58 from '@vandeurenglenn/base58'
+import { assertPqH3Address } from '@leofcoin/lib/pq-h3-address'
+import { encodeH3UnsignedTransfer, signH3Transfer, verifiedH3TransferBytes } from '@leofcoin/lib/pq-h3-transactions'
+import { PQ_H3_NETWORK as H3_NETWORK } from '@leofcoin/lib/pq-h3-profile'
+import { validatePqH3Genesis } from '@leofcoin/lib/pq-h3-genesis'
+import { publicChainId, publicGenesisBase64 } from '../pq-h3-peer/public-profile.js'
+const h3Genesis=()=>validatePqH3Genesis(Uint8Array.from(atob(publicGenesisBase64),c=>c.charCodeAt(0)),publicChainId)
+
+export const parseWalletUnits = (value, network = getSelectedNetwork().network) => network === H3_NETWORK ? (/^[0-9]+$/.test(String(value)) ? BigInt(value) : (()=>{throw new Error('Enter whole H3 test base units')})()) : parseUnits(value)
+export const formatWalletUnits = (value, network = getSelectedNetwork().network) => network === H3_NETWORK ? BigInt(value).toString() : formatUnits(value)
 
 export const errorMessage = (error) => error?.error?.message || error?.error || error?.message || String(error)
 
 export async function validateRecipientAddress(address, network = getSelectedNetwork().network) {
   address = String(address || '').trim()
+  if (network === H3_NETWORK) {
+    try { assertPqH3Address(address) } catch { throw new Error('Enter the complete compact H3 address.') }
+    return address
+  }
   if (network === PQ_NETWORK) {
     try { decodePqPaymentAddress(address) }
     catch { throw new Error('Enter a valid checksummed post-quantum Leofcoin address.') }
@@ -60,7 +73,16 @@ async function transferInput({ chain, peernet, from, to, amount }) {
 }
 
 // The all-FF body bounds the encoded signature length without signing.
+async function h3Quote(options) {
+  const {chain,peernet,from}=options
+  if(!chain?.h3||!networkStatus(chain,peernet).ready)throw new Error('Wait until your H3 node is independently synced.')
+  const to=await validateRecipientAddress(options.to,H3_NETWORK),units=parseWalletUnits(String(options.amount).trim(),H3_NETWORK)
+  if(units<=0n)throw new Error('Amount must be greater than zero.')
+  const balance=BigInt(await chain.balanceOf(from))
+  return {from,to,amount:String(units),fee:'0',total:String(units),balance:String(balance),balanceAfter:String(balance-units),affordable:balance>=units}
+}
 export async function previewTransfer(options) {
+  if(options.chain?.h3)return h3Quote(options)
   const { from, to, units, raw, network } = await transferInput(options)
   let signature
   if (network === PQ_NETWORK) {
@@ -82,6 +104,15 @@ export async function previewTransfer(options) {
 }
 
 export async function prepareTransfer(options) {
+  if(options.chain?.h3){
+    const quote=await h3Quote(options)
+    if(!quote.affordable)throw new Error('Insufficient verified H3 test balance.')
+    const existing=options.chain.pendingH3Transfer(quote.from,quote.to,BigInt(quote.amount))
+    if(existing)return {...quote,signed:existing}
+    const nonce=await options.chain.getNonce(quote.from)+1
+    const signed=await signH3Transfer(h3Genesis(),encodeH3UnsignedTransfer({from:quote.from,recipient:quote.to,amount:BigInt(quote.amount),nonce,timestamp:Date.now()}),await options.identity.signer(quote.from))
+    return {...quote,signed:{bytes:verifiedH3TransferBytes(signed),from:quote.from,id:signed.id}}
+  }
   const { chain, identity } = options
   const { from, to, units, raw } = await transferInput(options)
   const balanceValue = await chain.balanceOf(from)

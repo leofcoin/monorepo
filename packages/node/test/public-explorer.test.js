@@ -138,7 +138,7 @@ test('local source remains separate and explorer routes no longer require wallet
   const previousLocalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
   Object.defineProperty(globalThis, 'localStorage', {
     configurable: true,
-    value: { getItem: key => key === EXPLORER_SOURCE_STORAGE_KEY ? 'browser' : null }
+    value: { getItem: key => key === EXPLORER_SOURCE_STORAGE_KEY ? 'browser' : key === 'leofcoin:selected-network:v2' ? 'pq' : null }
   })
   globalThis.chain = { readOnlyFixture: true, state: { chain: 'loaded', sync: 'errored' } }
   globalThis.client = { staticCall() {} }

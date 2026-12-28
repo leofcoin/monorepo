@@ -5,6 +5,14 @@ import MultiWallet from '@leofcoin/multi-wallet-legacy'
 import * as qrcode from 'qrcode'
 import QrScanner from 'qr-scanner'
 
+import { normalizeH3Profile } from './pq-h3-wallet-session.js'
+import { publicChainId } from '../pq-h3-peer/public-profile.js'
+const H3_NETWORK='leofcoin:pq-research-h3'
+const H3_FORMAT='leofcoin:pq-h3-research-wallet-profile'
+let H3Wallet
+export async function getH3Wallet(){return H3Wallet ??= (await import('@leofcoin/multi-wallet/pq-h3')).PqH3Wallet}
+const isH3Wallet = wallet => Boolean(H3Wallet && wallet instanceof H3Wallet)
+async function restoreH3(value,password){const profile=normalizeH3Profile(value);if(profile.chainId!==publicChainId)throw new Error('Different H3 chain');const Wallet=await getH3Wallet(),w=new Wallet();try{await w.importProfile(password,profile,publicChainId);return w}catch(e){w.destroy();throw e}}
 const PQ_PROFILE_FORMAT = 'leofcoin:pq-wallet-profile'
 const PQ_PROFILE_VERSION = 1
 
@@ -95,18 +103,20 @@ export default class IdentityController {
   #walletRevision = 0
 
   constructor(network, walletInput) {
+    if (network !== H3_NETWORK && network !== PQ_NETWORK && network !== 'leofcoin:peach' && network !== 'leofcoin:mainnet')
+      throw new Error('Unsupported wallet network; use the dedicated wallet for this profile.')
     this.network = network
     this.#walletInput = walletInput
   }
 
   #replaceWallet(wallet: PqWallet | InstanceType<typeof MultiWallet> | undefined) {
-    if (this.#wallet instanceof PqWallet && this.#wallet !== wallet) this.#wallet.destroy()
+    if ((this.#wallet instanceof PqWallet || isH3Wallet(this.#wallet)) && this.#wallet !== wallet) this.#wallet.destroy()
     this.#wallet = wallet
   }
 
   #installWallet(wallet: PqWallet | InstanceType<typeof MultiWallet>, revision: number) {
     if (revision !== this.#walletRevision) {
-      if (wallet instanceof PqWallet) wallet.destroy()
+      if (wallet instanceof PqWallet || isH3Wallet(wallet)) wallet.destroy()
       throw new Error('Wallet changed while the operation was in progress.')
     }
     this.#replaceWallet(wallet)
@@ -120,6 +130,9 @@ export default class IdentityController {
   async unlock(password: string, keepUnlocked = false) {
     const revision = ++this.#walletRevision
     try {
+      if (this.network===H3_NETWORK){
+        this.#installWallet(await restoreH3(this.#walletInput?.identity,password),revision);return
+      }
       if (this.#walletInput?.identity?.format === PQ_PROFILE_FORMAT) {
         const profile = parsePqWalletProfile(this.#walletInput.identity)
         const wallet = await restorePqWallet(profile, password)
@@ -146,11 +159,13 @@ export default class IdentityController {
   }
 
   sign(hash) {
+    if(isH3Wallet(this.#wallet))throw new Error('H3 requires scoped transaction signing')
     return this.#wallet.sign(hash)
   }
 
   bindPqNode(chainId: string, address: string) {
     const wallet = this.#wallet
+    if(this.network===H3_NETWORK){if(!isH3Wallet(wallet)||wallet.selectedAccount!==address||chainId!==publicChainId)throw new Error('Unlock matching H3 account');wallet.bindChainId(chainId);return wallet}
     if (this.network !== PQ_NETWORK || !(wallet instanceof PqWallet) || wallet.selectedAccount !== address)
       throw new Error('Unlock the matching PQ account before starting the node.')
     wallet.bindChainId(chainId)
@@ -159,6 +174,10 @@ export default class IdentityController {
 
   async signer(address: string) {
     if (!this.#wallet) throw new Error('Unlock your wallet before signing.')
+    if(isH3Wallet(this.#wallet)){
+      const wallet=this.#wallet,revision=this.#walletRevision;if(address!==wallet.selectedAccount)throw new Error('Selected account does not belong to unlocked H3 wallet')
+      return {get network(){return wallet.network},get scheme(){return wallet.scheme},get chainId(){return wallet.chainId},get selectedAccount(){return wallet.selectedAccount},get publicKey(){return wallet.publicKey},get locked(){return wallet.locked},signPreimage:async(purpose,bytes,contract?)=>{if(this.#walletRevision!==revision||this.#wallet!==wallet)throw new Error('Wallet changed; review again');return wallet.signPreimage(purpose,bytes,contract)}}
+    }
     if (this.#wallet instanceof PqWallet) {
       if (address !== this.#wallet.selectedAccount)
         throw new Error('Selected account does not belong to the unlocked wallet.')
@@ -230,6 +249,7 @@ export default class IdentityController {
   }
 
   async export(password) {
+    if(isH3Wallet(this.#wallet))return JSON.stringify(await this.#wallet.exportProfile(password))
     if (this.#wallet instanceof PqWallet) {
       return JSON.stringify({
         format: PQ_PROFILE_FORMAT,
@@ -246,6 +266,7 @@ export default class IdentityController {
   }
 
   async import(password, encrypted) {
+    if(this.network===H3_NETWORK){const revision=++this.#walletRevision,w=await restoreH3(encrypted,password);this.#installWallet(w,revision);return w}
     if (typeof encrypted === 'string' && encrypted.trimStart().startsWith('{'))
       return this.importProfile(password, encrypted)
     const revision = ++this.#walletRevision

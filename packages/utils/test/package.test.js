@@ -7,6 +7,6 @@ test('declares ethers as a runtime dependency', async () => {
     await readFile(new URL('../package.json', import.meta.url), 'utf8')
   )
 
-  assert.equal(manifest.dependencies.ethers, '^6.17.0')
+  assert.equal(manifest.dependencies.ethers, '^6.18.0')
   assert.equal(manifest.devDependencies.ethers, undefined)
 })

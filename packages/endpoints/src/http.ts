@@ -1,7 +1,5 @@
 import { binaryHttp } from './binary-http.js'
-import koa from 'koa'
-import cors from '@koa/cors'
-import Router from '@koa/router'
+import {createRpcServer,RpcRouter} from './http-rpc-adapter.js'
 import { formatUnits } from '@leofcoin/utils'
 import { readFile } from 'fs/promises'
 import shared from './shared.js'
@@ -20,11 +18,10 @@ const apiFile = await readFile(join(__dirname, './api.md'), 'utf8')
  * ensure remote is set to false when serving on a server
  */
 export default (chain, port, networkVersion, remote: boolean = false) => {
-  const api = new koa()
-  const router = new Router()
+  const router = new RpcRouter()
   // api routes
   router.get('/', (ctx) => {
-    ctx.type = 'text/plain'
+    ctx.type = 'text/plain; charset=utf-8'
     ctx.set('X-Content-Type-Options', 'nosniff')
     ctx.body = apiFile
   })
@@ -234,10 +231,5 @@ export default (chain, port, networkVersion, remote: boolean = false) => {
   })
 
   // todo finish ...
-  api.use(cors({ origin: '*' }))
-  api.use(binaryHttp)
-  api.use(explorerMiddleware(chain))
-  api.use(managerMiddleware(chain))
-  api.use(router.routes())
-  return api.listen(port)
+  return createRpcServer(port,[binaryHttp,explorerMiddleware(chain),managerMiddleware(chain),router.routes()])
 }

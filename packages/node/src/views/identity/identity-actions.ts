@@ -26,7 +26,7 @@ export class IdentityActions extends LitElement {
       const password = await shell.requestWalletPassword()
       const controller = (globalThis as typeof globalThis & { identityController: { export(password: string): Promise<string> } }).identityController
       const exported = await controller.export(password)
-      const isPqProfile = exported.startsWith('{"format":"leofcoin:pq-wallet-profile"')
+      const isPqProfile = ['leofcoin:pq-wallet-profile','leofcoin:pq-h3-research-wallet-profile'].some(format=>exported.startsWith('{"format":"'+format+'"'))
       const qr = isPqProfile ? '' : await qrcode.toDataURL(exported)
       shell.showExport(qr, exported)
       this.message = 'Backup ready. Store it securely before closing the export screen.'

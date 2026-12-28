@@ -1,5 +1,5 @@
 export function assertPqWalletSelection(wallet) {
-  if (wallet?.identity?.format !== 'leofcoin:pq-wallet-profile') return
+  if (!['leofcoin:pq-wallet-profile','leofcoin:pq-h3-research-wallet-profile'].includes(wallet?.identity?.format)) return
   const address = wallet.identity.address
   if (typeof address !== 'string' || !Array.isArray(wallet.accounts) || wallet.accounts.length !== 1 ||
     !Array.isArray(wallet.accounts[0]) || wallet.accounts[0].length !== 3 ||
@@ -9,7 +9,7 @@ export function assertPqWalletSelection(wallet) {
 }
 
 export function assertClassicalWalletStartup(wallet) {
-  if (wallet?.identity?.format === 'leofcoin:pq-wallet-profile' ||
+  if (['leofcoin:pq-wallet-profile','leofcoin:pq-h3-research-wallet-profile'].includes(wallet?.identity?.format) ||
     (typeof wallet?.selectedAccount === 'string' && wallet.selectedAccount.startsWith('lfc-pq')))
     throw new Error('Switch to PQ testnet: a reviewed genesis and an isolated, chain-scoped runtime are required.')
 }

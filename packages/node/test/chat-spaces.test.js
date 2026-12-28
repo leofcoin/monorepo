@@ -22,7 +22,7 @@ async function participant() {
   globalThis.walletStore = { get: async () => new TextEncoder().encode(JSON.stringify(wallet.accounts)) }
   const identity = new IdentityController(network, wallet)
   await identity.unlock(password)
-  const account = wallet.accounts[0][1], keys = await createDeviceKeys(), deviceId = crypto.randomUUID()
+  const account = wallet.accounts[0][1], keys = await createDeviceKeys(network), deviceId = crypto.randomUUID()
   const signer = await identity.signer(account)
   const certificate = await createDeviceCertificate({ account, network, deviceId, peerId: `test-${deviceId}`, keys, signWithAccount: signer.sign })
   const device = { account, network, deviceId, certificate, keys }

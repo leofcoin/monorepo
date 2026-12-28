@@ -12,7 +12,7 @@ export async function readBinaryRequest(request, maxBytes = 1048576) {
   return decodeWire('rpc', Buffer.concat(chunks), { maxBytes })
 }
 
-/** The Koa boundary owns serialization, including errors. Domain handlers see native values. */
+/** The HTTP boundary owns serialization, including errors. Domain handlers see native values. */
 export const binaryHttp = async (ctx, next) => {
   if (ctx.path === '/' && ctx.method === 'GET') return next()
   try {
@@ -26,7 +26,7 @@ export const binaryHttp = async (ctx, next) => {
     } else if (ctx.method === 'GET' && !ctx.querystring) ctx.state.rpcParams = {}
     else throw Object.assign(new Error('Use binary POST parameters; JSON/query-string payloads are unsupported'), { status: 405 })
     await next()
-    // Koa turns a legitimate null result into HTTP 204; binary RPC must still carry its null tag.
+    // The HTTP adapter turns a legitimate null result into HTTP 204; binary RPC must still carry its null tag.
     if (ctx.status === 204 && ctx.body == null) ctx.status = 200
     else if (ctx.body == null) ctx.body = { error: ctx.message || 'RPC returned no value' }
   } catch (error) {
