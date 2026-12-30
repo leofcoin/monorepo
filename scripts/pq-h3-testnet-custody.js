@@ -1,5 +1,5 @@
 /** Operator-local two-stage identity commissioning. No network, no secret stdout.
- * Uses the exact wallet's existing scrypt/AES-GCM envelope with separate magic.
+ * Uses custody-specific LFT3 encryption, byte-compatible with v9 staging files.
  * Testnet-only; production key custody and this wrapper need independent review. */
 import {resolveH3WalletPackageDir} from '@leofcoin/launch-chain/h3-profile'
 import {createHash,X509Certificate,createPrivateKey,createPublicKey} from 'node:crypto'
@@ -11,7 +11,8 @@ import {execFileSync} from 'node:child_process'
 import {parsePublicJson,readPublicJson} from './pq-h3-public-json.js'
 import {verifyH3PublicTestnet,resolveH3PublicValidators,decodePublicBase64} from './prepare-pq-h3-testnet.js'
 import {pqH3Address,PQ_H3_ACCOUNT_KEY_BYTES} from '@leofcoin/lib/pq-h3-address'
-const magic=new TextEncoder().encode('LFT3'),schema='leofcoin:h3-operator-staging:v1'
+import {encryptCustodyStaging,decryptCustodyStaging} from './pq-h3-staging-envelope.js'
+const schema='leofcoin:h3-operator-staging:v1'
 const check=(x,m)=>{if(!x)throw Error(m)}
 const decode=b=>new TextDecoder('utf-8',{fatal:true}).decode(b)
 const fields=(x,keys)=>check(x&&Object.getPrototypeOf(x)===Object.prototype&&Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k)),'Invalid operator staging fields')
@@ -30,18 +31,17 @@ async function main(args){
   const walletDir=await resolveH3WalletPackageDir(),manifest=JSON.parse(decode(await read(join(walletDir,'package.json'),65536,false)))
   check(manifest.name==='@leofcoin/multi-wallet'&&manifest.version==='9.0.0'&&manifest.exports?.['./pq-h3']?.import==='./exports/pq-h3-wallet.js','Explicit qualified H3 provider required')
   const {PqH3Wallet,PQ_H3_SCHEME}=await import(pathToFileURL(join(walletDir,'exports/pq-h3-wallet.js')).href);check(PQ_H3_SCHEME==='ML-DSA-87:pure:h3-research:v1','Unexpected wallet scheme')
-  const {encryptBackup,decryptBackup}=await import(pathToFileURL(join(walletDir,'exports/pq-wallet.js')).href)
   wallet=new PqH3Wallet();process.umask(0o077)
   if(mode==='generate'){
    await mkdir(dir,{mode:0o700});const key=join(dir,'tls.key'),certPath=join(dir,'tls.cert.pem')
    execFileSync('openssl',['req','-x509','-newkey','ML-DSA-87','-noenc','-keyout',key,'-out',certPath,'-days','30','-subj','/CN='+peerId,'-addext','subjectAltName=DNS:localhost','-addext','basicConstraints=critical,CA:FALSE','-addext','keyUsage=critical,digitalSignature'],{stdio:'pipe'})
-   let phrase=await wallet.generate();try{const cert=new X509Certificate(decode(await read(certPath,32768,false))),fingerprint=createHash('sha512').update(cert.raw).digest('hex');const descriptor={peerId,publicKeyBase64:Buffer.from(wallet.publicKey).toString('base64'),certificate:cert.toString()};const encrypted=await encryptBackup(password,JSON.stringify({schema,peerId,account:wallet.selectedAccount,certificateSha512:fingerprint,recovery:phrase}),magic);await save(join(dir,'staging.encrypted'),encrypted+'\n');await save(join(dir,'descriptor.json'),JSON.stringify(descriptor,null,2)+'\n');console.log(JSON.stringify({type:'public-descriptor-ready',peerId,path:join(dir,'descriptor.json')}))}finally{phrase=''}
+   let phrase=await wallet.generate();try{const cert=new X509Certificate(decode(await read(certPath,32768,false))),fingerprint=createHash('sha512').update(cert.raw).digest('hex');const descriptor={peerId,publicKeyBase64:Buffer.from(wallet.publicKey).toString('base64'),certificate:cert.toString()};const encrypted=await encryptCustodyStaging(password,JSON.stringify({schema,peerId,account:wallet.selectedAccount,certificateSha512:fingerprint,recovery:phrase}));await save(join(dir,'staging.encrypted'),encrypted+'\n');await save(join(dir,'descriptor.json'),JSON.stringify(descriptor,null,2)+'\n');console.log(JSON.stringify({type:'public-descriptor-ready',peerId,path:join(dir,'descriptor.json')}))}finally{phrase=''}
   }else{
    const stat=await lstat(dir);check(stat.isDirectory()&&!stat.isSymbolicLink()&&(stat.mode&0o077)===0&&stat.uid===process.getuid()&&await realpath(dir)===dir,'Invalid protected identity directory')
    const verified=verifyH3PublicTestnet(await readPublicJson(bundlePath,8*1024*1024),chainPin,bundlePin),self=resolveH3PublicValidators(verified,chainPin,bundlePin).find(v=>v.peerId===peerId);check(self,'Operator not in pinned bundle')
    const descriptor=parsePublicJson(decode(await read(join(dir,'descriptor.json'),65536)));fields(descriptor,['peerId','publicKeyBase64','certificate']);const descriptorKey=decodePublicBase64(descriptor.publicKeyBase64,PQ_H3_ACCOUNT_KEY_BYTES,PQ_H3_ACCOUNT_KEY_BYTES);check(descriptor.peerId===self.peerId&&pqH3Address(descriptorKey)===self.account&&new X509Certificate(descriptor.certificate).raw.equals(new X509Certificate(self.certificate).raw),'Public descriptor does not match pinned bundle')
    const k=await read(join(dir,'tls.key'),32768);try{const key=createPrivateKey(k),cert=new X509Certificate(self.certificate);check(key.asymmetricKeyType==='ml-dsa-87'&&createPublicKey(key).export({format:'der',type:'spki'}).equals(cert.publicKey.export({format:'der',type:'spki'})),'Local TLS key mismatches pinned descriptor')}finally{k.fill(0)}
-   const encrypted=decode(await read(join(dir,'staging.encrypted'),24000)).trimEnd();let clear=await decryptBackup(password,encrypted,magic,true),staged
+   const encrypted=decode(await read(join(dir,'staging.encrypted'),24000)).trimEnd();let clear=await decryptCustodyStaging(password,encrypted),staged
    try{staged=parsePublicJson(clear);fields(staged,['schema','peerId','account','certificateSha512','recovery']);check(staged.schema===schema&&staged.peerId===peerId&&staged.account===self.account&&staged.certificateSha512===self.certificateSha512,'Staged recovery identity mismatch');await wallet.recover(staged.recovery);check(wallet.selectedAccount===self.account&&Buffer.from(wallet.publicKey).equals(descriptorKey),'Recovered wallet does not match pinned public account and witness');wallet.bindChainId(chainPin);await save(join(dir,'wallet.json'),JSON.stringify(await wallet.exportProfile(password),null,2)+'\n');console.log(JSON.stringify({type:'bound-encrypted-wallet-ready',peerId,chainId:chainPin,path:join(dir,'wallet.json')}))}finally{if(staged)staged.recovery='';clear=''}
   }
  }finally{wallet?.destroy();pwdBytes.fill(0)}
