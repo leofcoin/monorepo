@@ -29,7 +29,7 @@ async function main(args){
  try{
   const password=decode(pwdBytes).replace(/\r?\n$/,'');check(password.length>=16&&!/[\r\n]/.test(password),'Use a strong private wallet password file')
   const walletDir=await resolveH3WalletPackageDir(),manifest=JSON.parse(decode(await read(join(walletDir,'package.json'),65536,false)))
-  check(manifest.name==='@leofcoin/multi-wallet'&&manifest.version==='9.0.0'&&manifest.exports?.['./pq-h3']?.import==='./exports/pq-h3-wallet.js','Explicit qualified H3 provider required')
+  check(manifest.name==='@leofcoin/multi-wallet'&&manifest.version==='10.0.0'&&manifest.exports?.['./pq-h3']?.import==='./exports/pq-h3-wallet.js','Explicit qualified H3 provider required')
   const {PqH3Wallet,PQ_H3_SCHEME}=await import(pathToFileURL(join(walletDir,'exports/pq-h3-wallet.js')).href);check(PQ_H3_SCHEME==='ML-DSA-87:pure:h3-research:v1','Unexpected wallet scheme')
   wallet=new PqH3Wallet();process.umask(0o077)
   if(mode==='generate'){

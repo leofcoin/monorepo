@@ -151,7 +151,7 @@ mainnet gates.
 The legacy `leofcoin validator` still selects the separate `leofcoin:pq`
 chain and may print a long `lfc-pql:` account. It cannot participate in H3.
 Do not truncate, convert, reuse or reset that wallet or its journal. The
-following commands use the exact installed @leofcoin/multi-wallet@9.0.0,
+following commands use the exact installed @leofcoin/multi-wallet@10.0.0,
 not an environment variable or an external wallet checkout.
 
 ```sh

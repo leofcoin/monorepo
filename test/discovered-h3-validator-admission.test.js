@@ -4,7 +4,7 @@ import {randomBytes} from 'node:crypto'
 import {execFileSync,spawn} from 'node:child_process'
 import {createInterface} from 'node:readline'
 import {once} from 'node:events'
-import {mkdtemp,writeFile,rm,realpath} from 'node:fs/promises'
+import {mkdtemp,writeFile,rm,realpath,readFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join,resolve} from 'node:path'
 import {pathToFileURL} from 'node:url'
@@ -35,7 +35,17 @@ test('normal H3 operator discovers new validator via existing authenticated Swar
  let star
  t.after(async()=>{for(const child of children){if(child.exitCode!==null||child.signalCode!==null)continue;const done=once(child,'exit');child.kill();const timer=setTimeout(()=>child.kill('SIGKILL'),3000);await done;clearTimeout(timer)}await star?.close();wallets.forEach(x=>x.destroy());await rm(temp,{recursive:true,force:true})})
  const {PqH3Wallet}=await import(pathToFileURL(join(walletDir,'exports/pq-h3-wallet.js')).href)
- for(let i=0;i<5;i++){const seed=randomBytes(64);wallets.push(PqH3Wallet.fromSeed(seed,0));seed.fill(0)}
+ // Optional qualification of the exact old and new CLI packages on one real
+ // isolated network. Normal CI needs only the current provider.
+ const oldCli=process.env.LEOFCOIN_TEST_V9_CLI,oldDir=process.env.LEOFCOIN_TEST_V9_WALLET_PACKAGE_DIR
+ assert.equal(Boolean(oldCli),Boolean(oldDir),'Supply the v9 CLI and provider together')
+ let OldWallet=PqH3Wallet
+ if(oldCli){
+  assert.equal(JSON.parse(await readFile(join(oldDir,'package.json'),'utf8')).version,'9.0.0')
+  assert.equal(JSON.parse(await readFile(join(walletDir,'package.json'),'utf8')).version,'10.0.0')
+  OldWallet=(await import(pathToFileURL(join(oldDir,'exports/pq-h3-wallet.js')).href)).PqH3Wallet
+ }
+ for(let i=0;i<5;i++){const seed=randomBytes(64);wallets.push((i%2===1?OldWallet:PqH3Wallet).fromSeed(seed,0));seed.fill(0)}
  const initial=wallets.slice(0,4).sort((a,b)=>a.selectedAccount<b.selectedAccount?-1:1)
  const g0=createPqH3Genesis({creator:initial[0].selectedAccount,target:'5000',initial:'5000',allocations:wallets.map(w=>({address:w.selectedAccount,amount:'1000'})),committee:initial.map(w=>w.publicKey),dexFactory:false,validatorPolicy:{minimumStake:'100',epochBlocks:4,unbondingEpochs:2,maxCandidates:8}})
  const artifact=encodePqH3Genesis(g0),g=validatePqH3Genesis(artifact,g0.chainId),genesisFile=join(temp,'genesis.bin')
@@ -51,9 +61,10 @@ test('normal H3 operator discovers new validator via existing authenticated Swar
   const cfgPath=join(temp,i+'.json');await writeFile(cfgPath,JSON.stringify(cfg),{mode:0o600});configs.push(cfgPath)
  }
  const script=resolve('packages/launch-chain/exports/cli.js'),env={...process.env};delete env.LEOFCOIN_PQ_H3_WALLET_PACKAGE_DIR;if(override)env.LEOFCOIN_PQ_H3_WALLET_PACKAGE_DIR=walletDir
- for(const path of configs){const result=execFileSync(process.execPath,[script,'validator','--operator-config',path,'--initialize'],{env,encoding:'utf8',timeout:15000});assert(result.includes('"type":"initialized"'))}
+ const select=(path)=>oldCli&&configs.indexOf(path)%2===1?{script:oldCli,env:{...env,LEOFCOIN_PQ_H3_WALLET_PACKAGE_DIR:oldDir}}:{script,env}
+ for(const path of configs){const selected=select(path);const result=execFileSync(process.execPath,[selected.script,'validator','--operator-config',path,'--initialize'],{env:selected.env,encoding:'utf8',timeout:15000});assert(result.includes('"type":"initialized"'))}
  async function launch(path,headless=false){
-  const child=spawn(process.execPath,[script,'validator','--operator-config',path,...(headless?['--no-shell']:[])],{env,stdio:[headless?'ignore':'pipe','pipe','pipe']});children.push(child);let errors='',lines=[]
+  const selected=select(path);const child=spawn(process.execPath,[selected.script,'validator','--operator-config',path,...(headless?['--no-shell']:[])],{env:selected.env,stdio:[headless?'ignore':'pipe','pipe','pipe']});children.push(child);let errors='',lines=[]
   child.stderr.on('data',d=>errors=(errors+d).slice(-2000))
   const reader=createInterface({input:child.stdout});reader.on('line',line=>{try{lines.push(JSON.parse(line))}catch{}})
   const next=async(type,timeout=20000)=>{const end=Date.now()+timeout;while(Date.now()<end){const i=lines.findIndex(x=>x.type===type||x.type==='command-error');if(i>=0){const x=lines.splice(i,1)[0];if(x.type==='command-error')throw Error(x.message);return x}if(child.exitCode!==null)throw Error('operator exited '+errors);await delay(100)}throw Error('Operator response timeout '+type+' '+errors)}

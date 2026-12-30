@@ -57,7 +57,7 @@
     "@leofcoin/endpoints": "0.6.0-h3.1",
     "@leofcoin/lib": "1.5.0-h3.1",
     "@leofcoin/messages": "2.0.1",
-    "@leofcoin/multi-wallet": "9.0.0",
+    "@leofcoin/multi-wallet": "10.0.0",
     "@leofcoin/networks": "^1.1.30",
     "@leofcoin/workers": "1.7.0-h3.1",
     "@netpeer/swarm": "0.12.0",
