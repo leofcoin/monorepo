@@ -10,6 +10,7 @@ export type CliOptions = {
   chainId?: string
   operatorConfig?: string
   initialize?: boolean
+  newTransfer?: boolean
   outputFile?: string
   experimentalPqNetwork?: boolean
   intervalMinutes?: number
@@ -48,6 +49,7 @@ export const parseCliOptions = (args: string[]): CliOptions => {
     else if (argument === '--output') options.outputFile = value(index++, argument)
     else if (argument === '--operator-config') options.operatorConfig = value(index++, argument)
     else if (argument === '--initialize') options.initialize = true
+    else if (argument === '--new-transfer') options.newTransfer = true
     else if (argument === '--chain-id') options.chainId = value(index++, argument)
     else if (argument === '--genesis') options.genesisFile = value(index++, argument)
     else if (argument === '--experimental-pq-network') options.experimentalPqNetwork = true

@@ -12,7 +12,7 @@ import type { CliOptions } from './cli-options.js'
 
 const profileName = 'h3-wallet.json'
 const passwordName = '.h3-wallet-password'
-async function ownerRoot(root: string) {
+export async function ownerRoot(root: string) {
   if (process.platform === 'win32') throw Error('H3 wallet requires private POSIX permissions')
   const s = await lstat(root)
   if (!s.isDirectory() || s.isSymbolicLink() || (s.mode & 0o077) || s.uid !== process.getuid?.() ||

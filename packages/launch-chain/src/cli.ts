@@ -21,7 +21,7 @@ Usage:
   leofcoin account [options]                  Show the local account
   leofcoin balance [address] [options]        Show an LFC balance
   leofcoin status [options]                   Show local chain status
-  leofcoin transfer <address> <LFC> [options] Send LFC and await finalization
+  leofcoin transfer <address> <amount> [options] Send LFC (H3: whole base units) and await finalization
   leofcoin batch [options]                   Interactive testnet burst using the local wallet
   leofcoin pq-wallet-init [options]          Create an encrypted OFFLINE PQ wallet (never replaces one)
   leofcoin wallet-qr [options]               Show an encrypted H3 wallet QR (no private key/password)
@@ -32,6 +32,7 @@ Options:
   --chain-id <id>         Explicit H3 chain pin for offline wallet commands
   --operator-config <file> Optional existing private H3 operator config
   --initialize            Explicitly initialize a fresh H3 ledger and journal; never reset
+  --new-transfer          Explicitly repeat an already finalized identical H3 transfer
   --output <new.png>       Write an owner-only QR PNG instead of displaying it in a terminal
   --root <path>           Persistent data directory
   --password-file <path>  Read the identity password from a private file
@@ -190,6 +191,7 @@ export const runCli = async (args = process.argv.slice(2)) => {
   if (options.command === 'version') return void process.stdout.write(`${await packageVersion()}\n`)
   const network = options.network ?? (options.operatorConfig || ['wallet-qr','h3-genesis'].includes(options.command) ? 'leofcoin:pq-research-h3' : process.env.LEOFCOIN_NETWORK) ??
     (options.command === 'batch' ? 'leofcoin:peach' : 'leofcoin:pq-research-h3')
+  if(options.newTransfer&&(network!=='leofcoin:pq-research-h3'||options.command!=='transfer'))throw Error('--new-transfer requires H3 transfer')
   if (network === 'leofcoin:pq-research-h3') {
     if (options.command === 'validator') {
       if (options.positionals.length || (options.operatorConfig && (options.root || options.passwordFile)) || options.genesisFile || options.outputFile ||
@@ -202,7 +204,7 @@ export const runCli = async (args = process.argv.slice(2)) => {
       return runH3Operator([options.initialize ? 'init' : 'run', config], {shell: options.shell})
     }
     if ((options.operatorConfig && options.command!=='wallet-qr') || options.initialize) throw new Error('Operator configuration is only for the H3 validator or encrypted wallet QR')
-    if(['node','status','balance'].includes(options.command)){
+    if(['node','status','balance','transfer'].includes(options.command)){
       if(options.outputFile||args.includes('--http-port')||args.includes('--ws-port'))throw Error('H3 is peer-to-peer, with no public HTTP/WebSocket API')
       const {runH3ObserverCli}=await import('./h3-observer.js')
       return runH3ObserverCli(options)

@@ -13,9 +13,13 @@ import {assertPqH3Address} from '@leofcoin/lib/pq-h3-address'
 import {H3PeerReplica} from '../../../packages/node/src/pq-h3-peer/replica.js'
 import {openH3PeerLink} from '../../../packages/node/src/pq-h3-peer/link-native.js'
 import {runH3WalletCli} from './h3-profile.js'
+import {runH3Transfer} from './h3-transfer.js'
 import type {CliOptions} from './cli-options.js'
 export async function runH3ObserverCli(options:CliOptions){
- if(options.command==='balance'){
+ if(options.command==='transfer'){
+  if(options.positionals.length!==2)throw Error('Usage: leofcoin transfer <lfc:address> <whole base units>')
+  assertPqH3Address(options.positionals[0])
+ }else if(options.command==='balance'){
   if(options.positionals.length!==1)throw Error('Usage: leofcoin balance <lfc:address>')
   assertPqH3Address(options.positionals[0])
  }else if(options.positionals.length)throw Error('Unexpected H3 node arguments')
@@ -28,6 +32,7 @@ export async function runH3ObserverCli(options:CliOptions){
   bytes=await readFile(options.genesisFile)
  }else if(chainId!==publicChainId)throw Error('Use the explicit genesis for a custom chain')
  const g=validatePqH3Genesis(bytes,chainId)
+ if(options.command==='transfer'&&!stars.length)throw Error('H3 transfer requires authenticated peers')
  if(options.command==='node')await runH3WalletCli({command:'account',positionals:[],root:options.root,passwordFile:options.passwordFile,chainId,httpPort:false,wsPort:false,shell:false})
  globalThis.pubsub=new PubSub()
  const recordStorage=await openNativeCertifiedRecordStorage(join(resolve(homedir(),options.root??'.leofcoin/h3-lfc'),'certified',g.chainId.slice(-128)))
@@ -37,6 +42,7 @@ export async function runH3ObserverCli(options:CliOptions){
  process.once('SIGINT',stop);process.once('SIGTERM',stop)
  try{
   if(stars.length)link=await openH3PeerLink({replica,genesisBytes:bytes,expectedChainId:g.chainId,stars,allowLoopback:Boolean(options.genesisFile&&options.experimentalPqNetwork)})
+  if(options.command==='transfer'){await runH3Transfer({options,genesis:g,replica,link,stopped:()=>stopped});return}
   if(options.command==='node')process.stdout.write(`H3 node (read-only, required PQ peer sessions): ${g.chainId}\n`)
   let previous='',deadline=Date.now()+30000
   while(!stopped){
