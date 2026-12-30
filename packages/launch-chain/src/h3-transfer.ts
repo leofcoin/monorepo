@@ -11,8 +11,9 @@ import type {PqH3Genesis} from '@leofcoin/lib/pq-h3-genesis'
 import {readBoundedFile,privateDirectory,writePrivateExclusive} from './pq-profile.js'
 import {ownerRoot,resolveH3WalletPackageDir} from './h3-profile.js'
 import type {CliOptions} from './cli-options.js'
+import {awaitCertifiedPrefix,syncCertifiedPrefix} from './h3-transfer-sync.js'
 
-type Replica={tip:{index:bigint,id:string}|null,nonce(account:string):number,balance(account:string):Promise<bigint>,hasCommitted(id:string):boolean}
+type Replica={count:number,tip:{index:bigint,id:string}|null,nonce(account:string):number,balance(account:string):Promise<bigint>,hasCommitted(id:string):boolean}
 type Link={peers:string[],syncFrom(id:string):Promise<unknown>,submitTo(id:string,bytes:Uint8Array):Promise<{id:string,queued:boolean}>}
 type Pending={tx:VerifiedH3Transfer,bytes:Uint8Array}
 const MAX_WIRE=16384
@@ -48,13 +49,7 @@ export async function runH3Transfer({options,genesis,replica,link,stopped}:{opti
   if(recipient===account)throw Error('Recipient must differ from sender')
   const outbox=join(root,'h3-transfers')
   await privateDirectory(outbox);await ownerRoot(outbox);await flushDirectory(root)
-  const sync=async()=>{let synchronized=false
-   for(const peer of link.peers.slice(0,5)){if(stopped())break;try{await link.syncFrom(peer);synchronized=true}catch{}}
-   return synchronized&&Boolean(replica.tip)
-  }
-  const deadline=Date.now()+60000
-  while(!stopped()&&Date.now()<deadline&&!await sync())await delay(400)
-  if(stopped()||!replica.tip||Date.now()>=deadline)throw Error('No certified H3 history available; no new transfer signed')
+  await awaitCertifiedPrefix(replica,link,stopped)
   const previous=await latestPending(outbox,genesis,account)
   let pending:Pending|undefined
   const report=(tx:VerifiedH3Transfer)=>process.stdout.write(`finalized: ${tx.id}\ncertified height: ${replica.tip?.index}\namount: ${tx.amount} base units\nrecipient: ${tx.recipient}\n`)
@@ -85,12 +80,13 @@ export async function runH3Transfer({options,genesis,replica,link,stopped}:{opti
   const {tx,bytes}=pending
   process.stdout.write(`pending: ${tx.id}\n`)
   let lastSubmit=0
-  const finalDeadline=Date.now()+60000
+  let finalDeadline=Date.now()+60000
   while(!stopped()&&Date.now()<finalDeadline){
-   await sync()
+   const {synced,progress}=await syncCertifiedPrefix(replica,link,stopped)
+   if(!synced&&progress)finalDeadline=Date.now()+60000
    if(replica.hasCommitted(tx.id)){report(tx);return}
    if(replica.nonce(account)>=tx.nonce)throw Error('Certified nonce consumed by a different transaction; signed outbox retained')
-   if(replica.nonce(account)===tx.nonce-1&&Date.now()-lastSubmit>=2000){
+   if(synced&&replica.nonce(account)===tx.nonce-1&&Date.now()-lastSubmit>=2000){
     lastSubmit=Date.now()
     for(const peer of link.peers.slice(0,5))try{const receipt=await link.submitTo(peer,bytes);if(receipt.id!==tx.id||!receipt.queued)throw Error('Invalid H3 receipt')}catch{}
    }
