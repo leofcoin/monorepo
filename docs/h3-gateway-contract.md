@@ -15,6 +15,9 @@ node:
 leofcoin gateway register
 leofcoin gateway grant lfc:<client-wallet-address>
 leofcoin gateway status
+# Extend owner lease, then explicitly extend a client's lease if desired:
+leofcoin gateway register --renew
+leofcoin gateway grant lfc:<client-wallet-address> --renew
 leofcoin node --gateway-exit
 # Client, with the granted wallet on its own ordinary native node:
 leofcoin node --gateway-client lfc:<gateway-owner-wallet-address>
@@ -29,9 +32,13 @@ transactions, not arbitrary guest JavaScript. They use the normal wallet's
 account nonce, exact durable signed outbox and verified finality. The
 operator pays no chain transaction per request or tunnel. A registration
 expires at an exclusive certified height (default CLI extension 4096
-blocks); a grant defaults to at most 1024 blocks and may never outlive its
-owner's registration. Register/grant can be renewed through the same
-commands. Revoke removes a grant immediately when certified, not merely
+blocks, roughly 34 hours at 30-second idle cadence, less on an active
+chain). A grant defaults to the owner's current expiry, never longer.
+The commands report exact certified expiry height; use `--renew` to
+explicitly extend an active owner lease and then extend any desired client
+grant. A registration renewal preserves previously granted expiries until
+those grants are explicitly extended. No automatic wallet signatures.
+A grant expiring at the next certified height needs no new revocation. Revoke removes a grant immediately when certified, not merely
 when an RPC acknowledges it. Existing explicit static peer-ID invitation
 mode remains supported separately.
 
@@ -58,12 +65,37 @@ loopback companion.
 
 ## Safety and compatibility boundaries
 
-- Registry is bounded to 32 live registrations and 32 live grants per
-  owner. Expired registrations/grants are pruned by certified height,
-  freeing capacity. A free testnet registration is intentionally a bounded
-  research policy, not production anti-Sybil economics; malicious wallets
-  can consume registration capacity until expiration. No lifetime chain
-  cap is imposed.
+- There is **no arbitrary owner or per-owner grant count**. An active
+  registration or grant requires a finalized transaction within its lease;
+  8 transactions/block × 4096 blocks bounds the total to 32,768 live
+  records by existing protocol capacity. Expired records prune
+  deterministically. More than 32 genuine signed owners and clients are
+  tested. Free admission still shares ordinary blockspace; monopolizing
+  it is a general testnet anti-Sybil/economic concern, not a cheap global
+  32-slot denial. No lifetime chain cap is imposed.
+- Sorted compact-address rows allow binary-search grant checks; unchanged
+  immutable state and expiry metadata are reused until actual expiry. The
+  isolated execution worker and independent ledger/replica replay all
+  transactions and compare a chain-domain SHA3-512 commitment over canonical
+  compact raw owner/client digest bytes, inclusive of exclusive expiry
+  heights. No remote snapshot is trusted. The full verified registry is
+  queried locally, and worker IPC adds only a 64-byte commitment rather
+  than serializing all active records each time. The commitment is
+  entirely absent before activation. A state change recomputes its
+  canonical commitment once; idle blocks and authorization queries reuse
+  cached immutable state.
+- Synthetic max-budget benchmark on the development Mac: 32,768 live
+  records at the maximum safe height encoded in 2,064,484 bytes; a worker
+  envelope including 32,768 nonces/committed transaction IDs plus 3,500
+  representative previous unique accounts/transactions encoded 9,042,893
+  bytes, within existing 16 MiB/200,000-node IPC limits. All 32,768
+  authorization lookups took 8 ms; pruning eight expiring entries and
+  recomputing the commitment took 73 ms. These are local synthetic
+  resource checks, not a throughput guarantee for production. The
+  preexisting complete-history nonce/committed IPC may eventually require
+  independent pagination/commitment optimization at histories much larger
+  than this fixture; the new gateway registry adds no full-state IPC node
+  amplification.
 - Gateway access state is absent from snapshots before activation; no
   previous blocks, state, chain ID, wallet backup or public genesis is
   rewritten. New transactions are rejected before the exact activation
@@ -118,4 +150,9 @@ loopback companion.
 
 Development qualification uses local candidate overrides in the isolated
 worktree only; they are not public releases or a qualified registry lock.
-The real production activation value is intentionally unset.
+The real production activation value is intentionally unset. The earlier
+normal daemon/Chrome integration passed three repeated runs after adding
+concurrent signed-outbox recovery (28.7/30.2/29.8s); two prior intermittent
+CLI confirmation timeouts remained safe with exact signed bytes retained.
+Final scaling/commitment qualification is recorded separately before any
+release; no unverified cause or activation is claimed.

@@ -7,6 +7,7 @@ test('ordinary H3 gateway roles are opt-in and invitations/browser options are e
  assert.equal(parseCliOptions(['node','--gateway-ui']).gatewayUi,true)
  assert.equal(parseCliOptions(['node','--gateway-id']).gatewayUi,undefined)
  assert.deepEqual(parseCliOptions(['gateway','grant',wallet]).positionals,['grant',wallet])
+ assert.equal(parseCliOptions(['gateway','register','--renew']).renewGateway,true)
  for(const args of [['--gateway'],['--gateway-ui'],['--gateway-id'],['--gateway-exit'],['--gateway-client',wallet],['--gateway-exit','--gateway-allow',a,'--gateway-allow',b],
   ['--gateway-client',a,'--gateway-browser','--gateway-url','https://example.com','--gateway-port','19191']])
   assert.doesNotThrow(()=>validateGatewayOptions(parseCliOptions(['node',...args])))

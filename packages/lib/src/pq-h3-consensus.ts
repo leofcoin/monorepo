@@ -3,12 +3,12 @@
 import {encodeValue,decodeValue} from '@leofcoin/binary'
 import {ml_dsa87} from '@noble/post-quantum/ml-dsa.js'
 import {bytesToHex,hexToBytes} from '@noble/hashes/utils.js'
-import {PQ_H3_NETWORK,PQ_H3_SCHEME,PQ_H3_ID_PREFIX,assertPqH3Id,pqH3ContentId,createPqH3SignaturePreimage,pqH3SignatureContext,type PqH3SignaturePurpose} from './pq-h3-profile.js'
+import {PQ_H3_NETWORK,PQ_H3_SCHEME,PQ_H3_ID_PREFIX,PQ_H3_MAX_BLOCK_TRANSACTIONS,assertPqH3Id,pqH3ContentId,createPqH3SignaturePreimage,pqH3SignatureContext,type PqH3SignaturePurpose} from './pq-h3-profile.js'
 import {assertPinnedPqH3Genesis,pqH3GenesisValidatorKey,type PqH3Genesis} from './pq-h3-genesis.js'
 import {verifiedH3TransactionBytes,type VerifiedH3Transaction} from './pq-h3-transactions.js'
 import {isH3MembershipRoster,type H3MembershipRoster} from './pq-h3-validator-admission.js'
 import {pqH3BoundPublicKey} from './pq-h3-address.js'
-export const H3_MAX_BLOCK_BYTES=16*1024,H3_MAX_VOTE_BYTES=8192,H3_MAX_CERTIFICATE_BYTES=32*1024,H3_MAX_BLOCK_TRANSACTIONS=8
+export const H3_MAX_BLOCK_BYTES=16*1024,H3_MAX_VOTE_BYTES=8192,H3_MAX_CERTIFICATE_BYTES=32*1024,H3_MAX_BLOCK_TRANSACTIONS=PQ_H3_MAX_BLOCK_TRANSACTIONS
 const SIG_BYTES=4627,MAX_COORD=0xffffffffffffffffn,QUORUM=3
 const kinds=['proposal','prevote','precommit'] as const
 export type H3VoteKind=typeof kinds[number]

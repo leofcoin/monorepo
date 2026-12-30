@@ -19,7 +19,7 @@ export type PqH3LedgerPreview=PqH3LedgerBody & {proposal:Uint8Array}
 export type PqH3LedgerTip={index:bigint;id:string}
 export type PqH3LedgerResult=PqH3LedgerTip & {transactions:number}
 export type PqH3LedgerPreviewResult=PqH3LedgerResult & {round:bigint;parent:string;preview:true}
-import {h3GatewayEnabledAt,initializeH3GatewayRegistry,applyH3GatewayAccess,advanceH3GatewayRegistry,type H3GatewayRegistry} from '@leofcoin/lib/pq-h3-gateway-access'
+import {h3GatewayEnabledAt,initializeH3GatewayRegistry,applyH3GatewayAccess,advanceH3GatewayRegistry,h3GatewayRegistryDigest,type H3GatewayRegistry} from '@leofcoin/lib/pq-h3-gateway-access'
 import { advanceH3Membership,applyH3Admission,h3MembershipRoster,initializeH3Membership,type H3Membership,type H3MembershipRoster } from '@leofcoin/lib/pq-h3-validator-admission'
 import { verifyH3Transaction,assertH3DeploymentAdmissible,type H3PublishedContract } from '@leofcoin/lib/pq-h3-transactions'
 export type PqH3LedgerSnapshot={
@@ -29,6 +29,7 @@ export type PqH3LedgerSnapshot={
   gatewayAccess?:H3GatewayRegistry
   snapshot:{lastBlock:{index:number|bigint;hash:string;previousHash:string};states:Record<string,unknown>;info:Record<string,bigint>}
 }
+type WorkerSnapshot=Omit<PqH3LedgerSnapshot,'gatewayAccess'>&{gatewayAccessDigest?:Uint8Array}
 const DB_NAME='h3-ledger'
 const GENESIS_KEY='genesis'
 const HEIGHT_LIMIT=PQ_H3_HEIGHT_LIMIT
@@ -279,7 +280,7 @@ export class PqH3Ledger {
     return tip?{index:tip.index,id:tip.id}:{index:-1n,id:'0x0'}
   }
   async #snapshot():Promise<PqH3LedgerSnapshot>{
-    const snapshot=await this.#worker.request('snapshotH3') as PqH3LedgerSnapshot
+    const snapshot=await this.#worker.request('snapshotH3') as WorkerSnapshot
     const tip=this.#tip()
     check(snapshot?.profile===PQ_H3_PROFILE&&snapshot.chainId===this.#chainId&&snapshot.tip===tip.id&&
       snapshot.snapshot?.lastBlock?.hash===tip.id&&BigInt(snapshot.snapshot.lastBlock.index)===tip.index&&
@@ -287,8 +288,13 @@ export class PqH3Ledger {
       Array.isArray(snapshot.committed),'H3 worker state does not match durable tip')
     check(this.#membership?same(encodeValue(this.#membership),encodeValue(snapshot.membership)):snapshot.membership===undefined,'H3 independent membership replay mismatch')
     check(this.#contracts?same(encodeValue(this.#contracts),encodeValue(snapshot.contracts)):snapshot.contracts===undefined,'H3 independent contract replay mismatch')
-    check(this.#gatewayAccess?same(encodeValue(this.#gatewayAccess),encodeValue(snapshot.gatewayAccess)):snapshot.gatewayAccess===undefined,'H3 independent gateway replay mismatch')
+    check(!Object.hasOwn(snapshot,'gatewayAccess')&&(this.#gatewayAccess?snapshot.gatewayAccessDigest instanceof Uint8Array&&same(h3GatewayRegistryDigest(this.#genesis,this.#gatewayAccess),snapshot.gatewayAccessDigest):!Object.hasOwn(snapshot,'gatewayAccessDigest')),'H3 independent gateway replay mismatch')
+    if(this.#gatewayAccess){const {gatewayAccessDigest,...rest}=snapshot;return {...rest,gatewayAccess:this.#gatewayAccess}}
     return snapshot
+  }
+  async #snapshotBytes(){
+    const snap=await this.#snapshot();if(!snap.gatewayAccess)return encodeValue(snap)
+    const {gatewayAccess,...rest}=snap;return encodeValue({...rest,gatewayAccessDigest:h3GatewayRegistryDigest(this.#genesis,gatewayAccess)})
   }
   snapshot(){return this.#run(async()=>{try{return await this.#snapshot()}catch(error){this.#poison();throw error}})}
   tip(){return this.#run(async()=>this.#tip())}
@@ -311,10 +317,10 @@ export class PqH3Ledger {
   }
   async #preview(request:PqH3LedgerPreview,expected:PqH3LedgerTip):Promise<PqH3LedgerPreviewResult>{
       let before:Uint8Array
-      try{before=encodeValue(await this.#snapshot())}catch(error){this.#poison();throw error}
+      try{before=await this.#snapshotBytes()}catch(error){this.#poison();throw error}
       let result:unknown,failed:unknown
       try{result=await this.#worker.request('previewH3',request)}catch(error){failed=error}
-      try{check(same(before,encodeValue(await this.#snapshot())),'H3 preview altered durable execution state')}
+      try{check(same(before,await this.#snapshotBytes()),'H3 preview altered durable execution state')}
       catch(error){this.#poison();throw error}
       if(failed)throw failed
       try{
@@ -351,11 +357,11 @@ export class PqH3Ledger {
       }
       check(index===BigInt(this.#records.length),'H3 durable block must extend contiguous tip')
       let before:Uint8Array
-      try{before=encodeValue(await this.#snapshot())}catch(error){this.#poison();throw error}
+      try{before=await this.#snapshotBytes()}catch(error){this.#poison();throw error}
       let result:PqH3LedgerResult
       try{result=matchResult(await this.#worker.request('applyH3',record.input),record.tip,record.input.transactions.length)}
       catch(error){
-        try{check(same(before,encodeValue(await this.#snapshot())),'Failed H3 apply changed durable state')}catch{this.#poison()}
+        try{check(same(before,await this.#snapshotBytes()),'Failed H3 apply changed durable state')}catch{this.#poison()}
         throw error
       }
       // Never publish the worker's advanced state before BOTH sync writes.

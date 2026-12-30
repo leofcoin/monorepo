@@ -4,9 +4,10 @@
 import {encodeValue,decodeValue} from '@leofcoin/binary'
 import {ml_dsa87} from '@noble/post-quantum/ml-dsa.js'
 import {bytesToHex,hexToBytes} from '@noble/hashes/utils.js'
+import {sha3_512} from '@noble/hashes/sha3.js'
 import {decodePqH3Address,encodePqH3AddressDigest,pqH3BoundPublicKey,pqH3Address} from './pq-h3-address.js'
 import {assertPinnedPqH3Genesis,H3_GATEWAY_ACCESS_POLICY,type PqH3Genesis} from './pq-h3-genesis.js'
-import {assertPqH3Id,pqH3ContentId,createPqH3SignaturePreimage,pqH3SignatureContext,PQ_H3_NETWORK,PQ_H3_SCHEME,PQ_H3_MAX_TRANSACTION_BYTES,PQ_H3_HEIGHT_LIMIT,PQ_H3_ID_PREFIX} from './pq-h3-profile.js'
+import {assertPqH3Id,pqH3ContentId,createPqH3SignaturePreimage,pqH3SignatureContext,PQ_H3_NETWORK,PQ_H3_SCHEME,PQ_H3_MAX_TRANSACTION_BYTES,PQ_H3_MAX_BLOCK_TRANSACTIONS,PQ_H3_HEIGHT_LIMIT,PQ_H3_ID_PREFIX} from './pq-h3-profile.js'
 import {publicChainId} from './pq-h3-public-profile.js'
 import type {H3TransferSigner} from './pq-h3-transactions.js'
 const MAX=PQ_H3_MAX_TRANSACTION_BYTES,limits={maxBytes:MAX,maxDepth:6,maxNodes:64}
@@ -15,8 +16,11 @@ const same=(a:Uint8Array,b:Uint8Array)=>a.length===b.length&&a.every((v,i)=>v===
 const bytes=(x:unknown,n:number,exact=true)=>{if(!(x instanceof Uint8Array)||!x.length||(exact?x.length!==n:x.length>n))throw TypeError('Invalid bounded gateway bytes');return Uint8Array.from(x)}
 const text=new TextEncoder(),dependencyPrefix=PQ_H3_ID_PREFIX+'transaction:'
 const peer=(x:unknown):x is string=>typeof x==='string'&&/^pq-peer1:[0-9a-f]{128}$/.test(x)
-const order=(a:string,b:string)=>a<b?-1:a>b?1:0
-export const H3_GATEWAY_MAX_OWNERS=32,H3_GATEWAY_MAX_GRANTS=32,H3_GATEWAY_MAX_DURATION=4096n
+export const H3_GATEWAY_MAX_DURATION=4096n
+// An active owner or grant requires a finalized transaction within its lease.
+// This is the protocol's natural bound, not an arbitrary admission cap.
+export const H3_GATEWAY_MAX_ACTIVE_RECORDS=Number(H3_GATEWAY_MAX_DURATION)*PQ_H3_MAX_BLOCK_TRANSACTIONS
+export const H3_GATEWAY_REGISTRY_MAX_BYTES=3*1024*1024
 export const H3_GATEWAY_PROOF_BYTES=2592+4627
 export type H3GatewayKind='register'|'grant'|'revoke'
 export type H3GatewayInput={from:string;kind:H3GatewayKind;client:string|null;expiresAt:bigint|null;nonce:number;timestamp:number;dependsOn?:readonly string[]}
@@ -24,7 +28,11 @@ export type VerifiedH3GatewayAccess=Readonly<{chainId:string;id:string;from:stri
 export type H3GatewayGrant=Readonly<{client:string;expiresAt:bigint}>
 export type H3GatewayRegistration=Readonly<{owner:string;expiresAt:bigint;grants:readonly H3GatewayGrant[]}>
 export type H3GatewayRegistry=Readonly<{chainId:string;registrations:readonly H3GatewayRegistration[]}>
-const verified=new WeakMap<object,Uint8Array>(),states=new WeakSet<object>()
+const verified=new WeakMap<object,Uint8Array>()
+type RegistryMeta={count:number;earliest:bigint;digest?:Uint8Array}
+const states=new WeakMap<object,RegistryMeta>(),rows=new WeakMap<object,{count:number;earliest:bigint}>(),packedRows=new WeakMap<object,unknown>(),packedGrants=new WeakMap<object,readonly [Uint8Array,bigint]>()
+const search=<T>(values:readonly T[],key:string,get:(x:T)=>string)=>{let lo=0,hi=values.length;while(lo<hi){const mid=(lo+hi)>>>1;if(get(values[mid])<key)lo=mid+1;else hi=mid}return lo}
+const ownerOf=(r:H3GatewayRegistration)=>r.owner,clientOf=(g:H3GatewayGrant)=>g.client
 const kinds=['register','grant','revoke'] as const
 const coord=(x:unknown):x is bigint=>typeof x==='bigint'&&x>=0n&&x<PQ_H3_HEIGHT_LIMIT
 // Deliberately disabled for the EXISTING public genesis in development. A
@@ -71,42 +79,66 @@ export async function signH3GatewayAccess(genesis:PqH3Genesis,encoded:Uint8Array
  const publicKey=key(),signature=bytes(await signer.signPreimage('transaction',createPqH3SignaturePreimage('transaction',genesis.chainId,content)),4627)
  check(same(publicKey,key()),'Gateway signer changed');return verifyH3GatewayAccess(genesis,encodeValue(['h3-signed-gateway-access:v1',content,publicKey,signature],limits))
 }
+function immutableRow(owner:string,expiresAt:bigint,grants:readonly H3GatewayGrant[]):H3GatewayRegistration{
+ let earliest=expiresAt;for(const grant of grants)if(grant.expiresAt<earliest)earliest=grant.expiresAt
+ const row=Object.freeze({owner,expiresAt,grants:Object.freeze([...grants])});rows.set(row,{count:grants.length+1,earliest});return row
+}
 function state(genesis:PqH3Genesis,registrations:readonly H3GatewayRegistration[]):H3GatewayRegistry{
- const result=Object.freeze({chainId:genesis.chainId,registrations:Object.freeze([...registrations].sort((a,b)=>order(a.owner,b.owner)).map(r=>Object.freeze({owner:r.owner,expiresAt:r.expiresAt,grants:Object.freeze([...r.grants].sort((a,b)=>order(a.client,b.client)).map(g=>Object.freeze({...g})))})))})
- states.add(result);return result
+ let count=0,earliest=PQ_H3_HEIGHT_LIMIT;for(const r of registrations){const meta=rows.get(r)!;count+=meta.count;if(meta.earliest<earliest)earliest=meta.earliest}
+ check(count<=H3_GATEWAY_MAX_ACTIVE_RECORDS,'Gateway registry exceeds protocol transaction/lease budget')
+ const result=Object.freeze({chainId:genesis.chainId,registrations:Object.freeze([...registrations])});states.set(result,{count,earliest});return result
 }
 export function initializeH3GatewayRegistry(genesis:PqH3Genesis){policy(genesis);return state(genesis,[])}
 function validateState(genesis:PqH3Genesis,current:H3GatewayRegistry){
- policy(genesis);if(current?.chainId===genesis.chainId&&states.has(current))return;check(current?.chainId===genesis.chainId&&Array.isArray(current.registrations)&&current.registrations.length<=H3_GATEWAY_MAX_OWNERS,'Invalid gateway registry state')
- let prior='';for(const r of current.registrations){decodePqH3Address(r.owner);check(r.owner>prior&&coord(r.expiresAt)&&Array.isArray(r.grants)&&r.grants.length<=H3_GATEWAY_MAX_GRANTS,'Invalid gateway owner registration');prior=r.owner;let client='';for(const g of r.grants){decodePqH3Address(g.client);check(g.client>client&&g.client!==r.owner&&coord(g.expiresAt)&&g.expiresAt<=r.expiresAt,'Invalid gateway grant state');client=g.client}}
+ policy(genesis);if(current?.chainId===genesis.chainId&&states.has(current))return;check(current?.chainId===genesis.chainId&&Array.isArray(current.registrations)&&current.registrations.length<=H3_GATEWAY_MAX_ACTIVE_RECORDS,'Invalid gateway registry state')
+ let prior='',count=0;for(const r of current.registrations){decodePqH3Address(r.owner);check(r.owner>prior&&coord(r.expiresAt)&&Array.isArray(r.grants)&&r.grants.length<=H3_GATEWAY_MAX_ACTIVE_RECORDS-count-1,'Invalid gateway owner registration');prior=r.owner;count+=1+r.grants.length;let client='';for(const g of r.grants){decodePqH3Address(g.client);check(g.client>client&&g.client!==r.owner&&coord(g.expiresAt)&&g.expiresAt<=r.expiresAt,'Invalid gateway grant state');client=g.client}}
 }
-/** Expiry is an exclusive certified height; pruning is deterministic and does
- * not impose a chain lifetime cap. Expired registrations release capacity. */
+function canonicalState(genesis:PqH3Genesis,current:H3GatewayRegistry){
+ validateState(genesis,current);if(states.has(current))return current
+ return state(genesis,current.registrations.map(r=>immutableRow(r.owner,r.expiresAt,r.grants.map(g=>Object.freeze({client:g.client,expiresAt:g.expiresAt})))))
+}
+/** Expiry is an exclusive certified height; pruning is deterministic. Reuse an
+ * unchanged immutable registry until its earliest expiry, and unaffected rows. */
 export function advanceH3GatewayRegistry(genesis:PqH3Genesis,current:H3GatewayRegistry,height:bigint){
- validateState(genesis,current);check(h3GatewayEnabledAt(genesis,height),'Gateway contract not active at certified height')
- return state(genesis,current.registrations.filter(r=>r.expiresAt>height).map(r=>({...r,grants:r.grants.filter(g=>g.expiresAt>height)})))
+ check(h3GatewayEnabledAt(genesis,height),'Gateway contract not active at certified height');current=canonicalState(genesis,current)
+ if(states.get(current)!.earliest>height)return current
+ const next=[];for(const r of current.registrations){if(r.expiresAt<=height)continue;if(rows.get(r)!.earliest>height){next.push(r);continue}next.push(immutableRow(r.owner,r.expiresAt,r.grants.filter(g=>g.expiresAt>height)))}
+ return state(genesis,next)
 }
 export function applyH3GatewayAccess(genesis:PqH3Genesis,current:H3GatewayRegistry,tx:VerifiedH3GatewayAccess,height:bigint){
  verifiedH3GatewayAccessBytes(tx);check(tx.chainId===genesis.chainId,'Wrong gateway transaction chain')
- const active=advanceH3GatewayRegistry(genesis,current,height),registrations=[...active.registrations],i=registrations.findIndex(r=>r.owner===tx.from),existing=registrations[i]
+ const active=advanceH3GatewayRegistry(genesis,current,height),registrations=[...active.registrations],i=search(registrations,tx.from,ownerOf),existing=registrations[i]?.owner===tx.from?registrations[i]:undefined
  if(tx.expiresAt!==null)check(tx.expiresAt>height&&tx.expiresAt-height<=H3_GATEWAY_MAX_DURATION,'Gateway expiry outside certified-height policy')
  if(tx.kind==='register'){
-  if(!existing)check(registrations.length<H3_GATEWAY_MAX_OWNERS,'Gateway registration capacity exceeded')
-  else check(existing.grants.every(g=>g.expiresAt<=tx.expiresAt!),'Registration renewal cannot shorten granted access')
-  const owner={owner:tx.from,expiresAt:tx.expiresAt!,grants:existing?.grants??[]};if(existing)registrations[i]=owner;else registrations.push(owner)
+  if(existing)check(existing.grants.every(g=>g.expiresAt<=tx.expiresAt!),'Registration renewal cannot shorten granted access')
+  const owner=immutableRow(tx.from,tx.expiresAt!,existing?.grants??[]);if(existing)registrations[i]=owner;else registrations.splice(i,0,owner)
  }else{
   if(!existing)throw Error('Active gateway owner registration required')
-  const grants=[...existing.grants],g=grants.findIndex(x=>x.client===tx.client)
+  const grants=[...existing.grants],g=search(grants,tx.client!,clientOf),found=grants[g]?.client===tx.client
   if(tx.kind==='grant'){
-   check(tx.expiresAt!<=existing.expiresAt,'Grant exceeds owner registration expiry');if(g<0)check(grants.length<H3_GATEWAY_MAX_GRANTS,'Gateway grant capacity exceeded')
-   const entry={client:tx.client!,expiresAt:tx.expiresAt!};if(g<0)grants.push(entry);else grants[g]=entry
-  }else {check(g>=0,'No active gateway grant to revoke');grants.splice(g,1)}
-  registrations[i]={...existing,grants}
+   check(tx.expiresAt!<=existing.expiresAt,'Grant exceeds owner registration expiry')
+   const entry=Object.freeze({client:tx.client!,expiresAt:tx.expiresAt!});if(found)grants[g]=entry;else grants.splice(g,0,entry)
+  }else {check(found,'No active gateway grant to revoke');grants.splice(g,1)}
+  registrations[i]=immutableRow(existing.owner,existing.expiresAt,grants)
  }
  return state(genesis,registrations)
 }
-export function isH3GatewayRegistered(genesis:PqH3Genesis,current:H3GatewayRegistry,owner:string,height:bigint){validateState(genesis,current);check(h3GatewayEnabledAt(genesis,height),'Gateway contract not active at certified height');return current.registrations.some(r=>r.owner===owner&&r.expiresAt>height)}
-export function isH3GatewayAllowed(genesis:PqH3Genesis,current:H3GatewayRegistry,owner:string,client:string,height:bigint){validateState(genesis,current);check(h3GatewayEnabledAt(genesis,height),'Gateway contract not active at certified height');return current.registrations.some(r=>r.owner===owner&&r.expiresAt>height&&r.grants.some(g=>g.client===client&&g.expiresAt>height))}
+export function h3GatewayRegistration(genesis:PqH3Genesis,current:H3GatewayRegistry,owner:string,height:bigint){
+ validateState(genesis,current);check(h3GatewayEnabledAt(genesis,height),'Gateway contract not active at certified height');const r=current.registrations[search(current.registrations,owner,ownerOf)];return r?.owner===owner&&r.expiresAt>height?r:undefined
+}
+export function isH3GatewayRegistered(genesis:PqH3Genesis,current:H3GatewayRegistry,owner:string,height:bigint){return !!h3GatewayRegistration(genesis,current,owner,height)}
+export function isH3GatewayAllowed(genesis:PqH3Genesis,current:H3GatewayRegistry,owner:string,client:string,height:bigint){const r=h3GatewayRegistration(genesis,current,owner,height);if(!r)return false;const grant=r.grants[search(r.grants,client,clientOf)];return grant?.client===client&&grant.expiresAt>height}
+/** Canonical compact state bytes for independent snapshot commitment. The
+ * original address checksum is verified before deriving the raw 48-byte key.
+ * Registry is not serialized on every request or copied via worker IPC. */
+export function encodeH3GatewayRegistry(genesis:PqH3Genesis,current:H3GatewayRegistry){
+ current=canonicalState(genesis,current)
+ const registrations=current.registrations.map(r=>{let packed=packedRows.get(r);if(!packed){packed=[decodePqH3Address(r.owner),r.expiresAt,r.grants.map(g=>{let entry=packedGrants.get(g);if(!entry){entry=[decodePqH3Address(g.client),g.expiresAt];packedGrants.set(g,entry)}return entry})];packedRows.set(r,packed)}return packed})
+ return encodeValue(['h3-gateway-registry:v1',hexToBytes(genesis.chainId.slice(-128)),registrations],{maxBytes:H3_GATEWAY_REGISTRY_MAX_BYTES,maxDepth:8,maxNodes:4*H3_GATEWAY_MAX_ACTIVE_RECORDS+16})
+}
+export function h3GatewayRegistryDigest(genesis:PqH3Genesis,current:H3GatewayRegistry){
+ current=canonicalState(genesis,current);const meta=states.get(current)!;if(!meta.digest)meta.digest=sha3_512(encodeH3GatewayRegistry(genesis,current));return Uint8Array.from(meta.digest)
+}
 /** Private, challenge-bound wallet proof carried only by the authenticated PQ
  * gateway session. Never a transaction, bearer credential or public peer ID. */
 export function h3GatewayProofFrame(chainId:string,role:'owner'|'client',owner:string,signerPeer:string,verifierPeer:string,challenge:Uint8Array){

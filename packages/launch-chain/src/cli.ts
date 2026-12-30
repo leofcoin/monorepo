@@ -34,6 +34,7 @@ Options:
   --operator-config <file> Optional existing private H3 operator config
   --initialize            Explicitly initialize a fresh H3 ledger and journal; never reset
   --new-transfer          Explicitly repeat an already finalized identical H3 transfer
+  --renew                 Explicitly renew a gateway registration or grant
   --gateway, --gateway-ui Enable optional Browser tab pairing and gateway controls in the normal H3 node
   --gateway-id            Show the private node's public gateway invitation ID only
   --gateway-exit          Volunteer as wallet-contract exit (or explicit static --gateway-allow IDs)
@@ -202,6 +203,7 @@ export const runCli = async (args = process.argv.slice(2)) => {
   const network = options.network ?? (options.operatorConfig || ['wallet-qr','h3-genesis'].includes(options.command) ? 'leofcoin:pq-research-h3' : process.env.LEOFCOIN_NETWORK) ??
     (options.command === 'batch' ? 'leofcoin:peach' : 'leofcoin:pq-research-h3')
   if(options.newTransfer&&(network!=='leofcoin:pq-research-h3'||options.command!=='transfer'))throw Error('--new-transfer requires H3 transfer')
+  if(options.renewGateway&&(network!=='leofcoin:pq-research-h3'||options.command!=='gateway'||!['register','grant'].includes(options.positionals[0])))throw Error('--renew requires H3 gateway register or grant')
   const gatewayOptions=Object.keys(options).some(key=>key.startsWith('gateway'))
   if(gatewayOptions){
     if(network!=='leofcoin:pq-research-h3'||options.command!=='node')throw Error('Gateway is an opt-in feature of the normal native H3 node')
