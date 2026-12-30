@@ -12,11 +12,12 @@ export async function syncCertifiedPrefix(replica:Prefix,link:PeerSync,stopped:(
  }
  return {synced:!stopped()&&Boolean(replica.tip)&&syncedCount===replica.count,progress:replica.count>before}
 }
-export async function awaitCertifiedPrefix(replica:Prefix,link:PeerSync,stopped:()=>boolean,clock=()=>performance.now(),pause=()=>new Promise<void>(r=>setTimeout(r,400)),stallMs=30000){
+export async function awaitCertifiedPrefix(replica:Prefix,link:PeerSync,stopped:()=>boolean,clock=()=>performance.now(),pause=()=>new Promise<void>(r=>setTimeout(r,400)),stallMs=30000,onProgress?:(count:number,peers:number)=>void){
  let lastProgress=clock()
  while(!stopped()){
   const {synced,progress}=await syncCertifiedPrefix(replica,link,stopped)
   if(synced)return
+  onProgress?.(replica.count,link.peers.length)
   if(progress)lastProgress=clock()
   if(clock()-lastProgress>=stallMs)break
   await pause()

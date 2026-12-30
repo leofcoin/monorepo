@@ -9,22 +9,25 @@ import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
 import Server from '@netpeer/swarm/server'
 import {makeFixture} from './pq-h3-peer-fixture.js'
+import {validatePqH3Genesis} from '@leofcoin/lib/pq-h3-genesis'
+import {parseH3PeerRecord} from '../src/pq-h3-peer/replica.js'
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
-async function until(fn,label){for(let i=0;i<200;i++){try{const v=await fn();if(v)return v}catch{}await sleep(100)}throw new Error('Timed out: '+label)}
+async function until(fn,label,attempts=200){for(let i=0;i<attempts;i++){try{const v=await fn();if(v)return v}catch{}await sleep(100)}throw new Error('Timed out: '+label)}
 const dir=process.env.LEOFCOIN_PQ_H3_WALLET_PACKAGE_DIR
-test('two actual H3 browser peers independently execute, re-serve and send through real SPQ Swarm sessions; HTTP serves only static files',{skip:!dir||!process.env.CHROME_BIN||process.env.H3_PEER_BROWSER_TEST!=='1',timeout:90000},async t=>{
- const fixture=await makeFixture(dir),tmp=await mkdtemp(join(tmpdir(),'h3-p2p-browser-')),file=join(tmp,'fixture.json'),wire=x=>Buffer.from(x).toString('base64')
+test('two actual H3 browser peers independently execute, re-serve and send through real SPQ Swarm sessions; HTTP serves only static files',{skip:!dir||!process.env.CHROME_BIN||process.env.H3_PEER_BROWSER_TEST!=='1',timeout:150000},async t=>{
+ const fixture=await makeFixture(dir,3),tmp=await mkdtemp(join(tmpdir(),'h3-p2p-browser-')),file=join(tmp,'fixture.json'),wire=x=>Buffer.from(x).toString('base64')
  const genesisFile=join(tmp,'genesis.bin'),transferFile=join(tmp,'transfer.bin')
- await writeFile(file,JSON.stringify({...fixture,genesisBytes:wire(fixture.genesisBytes),records:fixture.records.map(wire),next:wire(fixture.next),invalid:wire(fixture.invalid)}))
+ await writeFile(file,JSON.stringify({...fixture,genesisBytes:wire(fixture.genesisBytes),records:fixture.records.slice(0,2).map(wire),next:wire(fixture.next),invalid:wire(fixture.invalid)}))
  await writeFile(genesisFile,fixture.genesisBytes);await writeFile(transferFile,fixture.next)
- const star=new Server(0);await star.ready
- const starURL='ws://127.0.0.1:'+star.address().port
+ let star=new Server(0);await star.ready
+ const starPort=star.address().port,starURL='ws://127.0.0.1:'+starPort
+ const initialTip=parseH3PeerRecord(validatePqH3Genesis(fixture.genesisBytes,fixture.chainId),fixture.records[1]).id
  const child=fork(new URL('../scripts/fixtures/pq-h3-peer-child.mjs',import.meta.url),[],{env:{...process.env,H3_PEER_FIXTURE:file,H3_PEER_STAR:starURL,H3_PEER_SEED:'1'},stdio:['ignore','pipe','pipe','ipc']})
  child.stdout.resume();let childErrors='';child.stderr.on('data',d=>childErrors=(childErrors+d).slice(-2000))
  let seq=0,pending=new Map()
  const ready=new Promise((r,j)=>{child.on('message',m=>{if(m.ready)r(m.peerId);else if(pending.has(m.id)){const p=pending.get(m.id);pending.delete(m.id);m.error?p.reject(Error(m.error)):p.resolve(m.result)}});child.on('exit',c=>{j(Error('peer exited '+c+' '+childErrors));for(const p of pending.values())p.reject(Error('peer exited'))})})
  const nativeId=await ready
- const command=op=>new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});child.send({id,op})})
+ const command=(op,args={})=>new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});child.send({id,op,...args})})
  const root=await realpath(fileURLToPath(new URL('../dist/pq-h3-peer/',import.meta.url)))
  // Preload a trusted, fixed static file table before listening. The request URL
  // is only a Map key, never a path passed to the filesystem.
@@ -67,10 +70,25 @@ test('two actual H3 browser peers independently execute, re-serve and send throu
  }
  const b=await newTab()
  const select=async(tab,id)=>{await until(()=>tab.js('Array.from('+tab.elem('peer')+'.options).some(x=>x.value==='+JSON.stringify(id)+')'),'authenticated peer '+id.slice(0,12));await tab.val('peer',id)}
- const sync=async tab=>{await tab.click('sync');await until(()=>tab.js(tab.elem('tip')+'.textContent.includes('+JSON.stringify(fixture.tip)+')'),'independent replay');await tab.val('account-query',fixture.recipient);await tab.click('balance');await until(()=>tab.js(tab.elem('balance-result')+'.textContent.includes("20 base units")'),'verified independent balance')}
+ const sync=async (tab,tip=initialTip)=>{await tab.click('sync');await until(()=>tab.js(tab.elem('tip')+'.textContent.includes('+JSON.stringify(tip)+')'),'independent replay');await tab.val('account-query',fixture.recipient);await tab.click('balance');await until(()=>tab.js(tab.elem('balance-result')+'.textContent.includes("20 base units")'),'verified independent balance')}
  await select(b,nativeId);await sync(b)
  const separateOrigin=origin.replace('127.0.0.1','localhost')
  const c=await newTab(separateOrigin);await select(c,b.id);await sync(c) // read a verified record from a browser peer, not the native archive.
+ // Keep both browsers and native peer alive across a real Star outage.
+ await star.close();await sleep(6000);star=new Server(starPort);await star.ready
+ await command('append',{bytes:wire(fixture.records[2])})
+ await until(async()=>{
+  const available=await b.js('Array.from('+b.elem('peer')+'.options).some(x=>x.value==='+JSON.stringify(nativeId)+')')
+  if(!available||await b.js(b.elem('sync')+'.disabled'))return false
+  await b.val('peer',nativeId);await b.click('sync');return b.js(b.elem('tip')+'.textContent.includes('+JSON.stringify(fixture.tip)+')')
+ },'same still-open browser recovers and independently verifies new certified tip',650)
+ assert.equal(await b.js(b.elem('own-peer')+'.textContent'),b.id)
+ await until(async()=>{
+  const available=await c.js('Array.from('+c.elem('peer')+'.options).some(x=>x.value==='+JSON.stringify(b.id)+')')
+  if(!available||await c.js(c.elem('sync')+'.disabled'))return false
+  await c.val('peer',b.id);await c.click('sync');return c.js(c.elem('tip')+'.textContent.includes('+JSON.stringify(fixture.tip)+')')
+ },'second already-open browser recovers from first browser',650)
+ assert.equal(await c.js(c.elem('own-peer')+'.textContent'),c.id)
  await select(b,nativeId);await b.upload('transfer',transferFile);await b.click('send')
  await until(()=>b.js(b.elem('status')+'.textContent.includes("not durable or finalized")'),'transfer queued')
  const queue=await command('queue');assert.equal(queue.length,1);assert.equal(queue[0].nonce,2)

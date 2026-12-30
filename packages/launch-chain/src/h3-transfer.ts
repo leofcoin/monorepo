@@ -49,7 +49,10 @@ export async function runH3Transfer({options,genesis,replica,link,stopped}:{opti
   if(recipient===account)throw Error('Recipient must differ from sender')
   const outbox=join(root,'h3-transfers')
   await privateDirectory(outbox);await ownerRoot(outbox);await flushDirectory(root)
-  await awaitCertifiedPrefix(replica,link,stopped)
+  let lastProgressAt=0
+  await awaitCertifiedPrefix(replica,link,stopped,undefined,undefined,60000,(count,peers)=>{
+   if(process.stderr.isTTY&&Date.now()-lastProgressAt>=2000){lastProgressAt=Date.now();process.stderr.write(peers?`Verifying certified history: ${count} records; ${peers} peers\n`:'Waiting for compatible authenticated peers…\n')}
+  })
   const previous=await latestPending(outbox,genesis,account)
   let pending:Pending|undefined
   const report=(tx:VerifiedH3Transfer)=>process.stdout.write(`finalized: ${tx.id}\ncertified height: ${replica.tip?.index}\namount: ${tx.amount} base units\nrecipient: ${tx.recipient}\n`)

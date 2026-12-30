@@ -17,7 +17,7 @@ import {resolveH3WalletPackageDir} from '@leofcoin/launch-chain/h3-profile'
 const cli=resolve('packages/launch-chain/exports/cli.js'),run=promisify(execFile)
 const provider=await resolveH3WalletPackageDir('')
 const {PqH3Wallet}=await import(pathToFileURL(join(provider,'exports/pq-h3-wallet.js')).href)
-test('native transfer submits only durable signed bytes, survives interruption, reports certified finality without duplicate spend', {timeout:140000},async t=>{
+test('native transfer submits only durable signed bytes, survives interruption, reports certified finality without duplicate spend', {timeout:220000},async t=>{
  const temp=await realpath(await mkdtemp(join(tmpdir(),'h3-cli-send-'))),wallets=[],children=[]
  let star
  t.after(async()=>{for(const child of children){if(child.exitCode!==null||child.signalCode!==null)continue;const done=once(child,'exit');child.kill();const timer=setTimeout(()=>child.kill('SIGKILL'),3000);await done;clearTimeout(timer)}await star?.close();wallets.forEach(w=>w.destroy());await rm(temp,{recursive:true,force:true})})
@@ -26,7 +26,7 @@ test('native transfer submits only durable signed bytes, survives interruption, 
  const g=createPqH3Genesis({creator:committee[0].selectedAccount,target:'6000',initial:'6000',allocations:wallets.map(w=>({address:w.selectedAccount,amount:'1000'})),committee:committee.map(w=>w.publicKey),dexFactory:false,validatorPolicy:{minimumStake:'100',epochBlocks:4,unbondingEpochs:2,maxCandidates:8}})
  const genesis=join(temp,'genesis.bin');await writeFile(genesis,encodePqH3Genesis(g),{mode:0o600});wallets.forEach(w=>w.bindChainId(g.chainId))
  star=new Server(0);await star.ready
- const stars=['ws://127.0.0.1:'+star.address().port],env={...process.env}
+ const starPort=star.address().port,stars=['ws://127.0.0.1:'+starPort],env={...process.env}
  delete env.LEOFCOIN_NETWORK;delete env.LEOFCOIN_PQ_H3_WALLET_PACKAGE_DIR
  const flags=['--network','leofcoin:pq-research-h3','--chain-id',g.chainId,'--genesis',genesis,'--experimental-pq-network','--star',stars[0]]
  const invoke=(args)=>run(process.execPath,[cli,...args],{env,timeout:85000})
@@ -80,6 +80,19 @@ test('native transfer submits only durable signed bytes, survives interruption, 
  assert.deepEqual(await readFile(join(cache,saved[0])),cached)
  const duplicate=await invoke(args);assert(duplicate.stdout.includes('finalized: '+tx.id));assert.deepEqual(await readdir(outbox),['1.signed'])
  const balance=await invoke(['balance',recipient.selectedAccount,'--root',root,...flags]);assert.match(balance.stdout,/balance: 1007 base units/)
+ const beforeRestart=await invoke(['status','--root',root,...flags]);const before=Number(beforeRestart.stdout.match(/verified height: (\d+)/)?.[1]);assert(Number.isSafeInteger(before))
+ const validatorPids=children.slice(0,4).map(child=>child.pid)
+ // Same four real validator processes must restore their authenticated quorum
+ // after the discovery relay itself restarts; preserve the signed outbox.
+ await star.close();await delay(6000);star=new Server(starPort);await star.ready
+ let resumed=false
+ for(let n=0;n<10&&!resumed;n++){
+  const status=await invoke(['status','--root',root,...flags]).catch(()=>null)
+  const height=Number(status?.stdout.match(/verified height: (\d+)/)?.[1]);resumed=Number.isSafeInteger(height)&&height>before+1
+  if(!resumed)await delay(1500)
+ }
+ assert.equal(resumed,true,'four unrestarted validators must advance certified history after Star restart')
+ assert.deepEqual(children.slice(0,4).map(child=>child.pid),validatorPids);assert(children.slice(0,4).every(child=>child.exitCode===null))
  const repeat=await invoke([...args,'--new-transfer']);assert.match(repeat.stdout,/finalized:/);assert(!repeat.stdout.includes('finalized: '+tx.id))
  assert.deepEqual((await readdir(outbox)).sort(),['1.signed','2.signed'])
  const final=await invoke(['balance',recipient.selectedAccount,'--root',root,...flags]);assert.match(final.stdout,/balance: 1014 base units/)
