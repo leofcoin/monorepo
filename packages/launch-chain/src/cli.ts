@@ -33,6 +33,14 @@ Options:
   --operator-config <file> Optional existing private H3 operator config
   --initialize            Explicitly initialize a fresh H3 ledger and journal; never reset
   --new-transfer          Explicitly repeat an already finalized identical H3 transfer
+  --gateway               Enable optional browser gateway controls in the normal H3 node
+  --gateway-exit          Volunteer as an exit (requires explicitly invited --gateway-allow IDs)
+  --gateway-client <id>   Use an invited Peernet gateway with this same normal node
+  --gateway-allow <id>    Invite a specific authenticated client (repeat for more IDs)
+  --gateway-browser       Open the isolated local browser when using --gateway-client
+  --gateway-port <port>   Optional local loopback proxy port (default: automatic)
+  --gateway-chrome <path> Optional installed Chromium executable path
+  --gateway-url <https>   Initial HTTPS browser address
   --output <new.png>       Write an owner-only QR PNG instead of displaying it in a terminal
   --root <path>           Persistent data directory
   --password-file <path>  Read the identity password from a private file
@@ -192,6 +200,12 @@ export const runCli = async (args = process.argv.slice(2)) => {
   const network = options.network ?? (options.operatorConfig || ['wallet-qr','h3-genesis'].includes(options.command) ? 'leofcoin:pq-research-h3' : process.env.LEOFCOIN_NETWORK) ??
     (options.command === 'batch' ? 'leofcoin:peach' : 'leofcoin:pq-research-h3')
   if(options.newTransfer&&(network!=='leofcoin:pq-research-h3'||options.command!=='transfer'))throw Error('--new-transfer requires H3 transfer')
+  const gatewayOptions=Object.keys(options).some(key=>key.startsWith('gateway'))
+  if(gatewayOptions){
+    if(network!=='leofcoin:pq-research-h3'||options.command!=='node')throw Error('Gateway is an opt-in feature of the normal native H3 node')
+    const {validateGatewayOptions}=await import('./h3-gateway.js')
+    validateGatewayOptions(options)
+  }
   if (network === 'leofcoin:pq-research-h3') {
     if (options.command === 'validator') {
       if (options.positionals.length || (options.operatorConfig && (options.root || options.passwordFile)) || options.genesisFile || options.outputFile ||
