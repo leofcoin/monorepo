@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       minutes:
-        description: Observer runtime in minutes (maximum 60)
+        description: Certified H3 observation duration in minutes (maximum 60)
         required: false
         default: '30'
   schedule:
@@ -22,6 +22,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Use Node.js 24
         uses: actions/setup-node@v7
@@ -33,11 +35,9 @@ jobs:
         run: npm ci
 
       - name: Build network nodes
-        run: npm run build
+        run: npm run build:core
 
-      - name: Run two temporary public observers
+      - name: Run two temporary read-only certified H3 observers
         env:
-          LEOFCOIN_REMOTE_URL: https://remote.leofcoin.org
-          LEOFCOIN_PUBLIC_STAR: wss://star.leofcoin.org
           LEOFCOIN_SOAK_MINUTES: ${{ inputs.minutes || '30' }}
         run: npm run test:e2e:public
