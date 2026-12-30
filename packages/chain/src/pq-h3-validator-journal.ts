@@ -6,7 +6,7 @@ import { dirname,join,resolve } from 'node:path'
 import { encodeValue,decodeValue } from '@leofcoin/binary'
 import {bytesToHex,hexToBytes} from '@noble/hashes/utils.js'
 import Store from '@leofcoin/storage/store'
-import { PQ_H3_PROFILE,PQ_H3_NETWORK,PQ_H3_SCHEME,PQ_H3_ID_PREFIX,PQ_H3_MAX_TRANSACTION_BYTES,assertPqH3Id,pqH3ContentId } from '@leofcoin/lib/pq-h3-profile'
+import { PQ_H3_PROFILE,PQ_H3_NETWORK,PQ_H3_SCHEME,PQ_H3_ID_PREFIX,PQ_H3_MAX_TRANSACTION_BYTES,PQ_H3_HEIGHT_LIMIT,assertPqH3Id,pqH3ContentId } from '@leofcoin/lib/pq-h3-profile'
 import {decodePqH3Address,assertPqH3Address} from '@leofcoin/lib/pq-h3-address'
 import {isH3MembershipRoster,type H3MembershipRoster} from '@leofcoin/lib/pq-h3-validator-admission'
 import { validatePqH3Genesis,type PqH3Genesis } from '@leofcoin/lib/pq-h3-genesis'
@@ -25,7 +25,7 @@ type State=Height & {round:bigint;entered:Set<bigint>;locked:VerifiedH3PrevotePr
   proofs:Map<bigint,VerifiedH3PrevoteProof>;locks:Map<bigint,VerifiedH3PrevoteProof>;slots:Map<string,Slot>;bodies:Set<string>;candidates:Set<string>}
 const DB='h3-votes'
 const ROOT='root'
-const MAX_HEIGHT=1024n, MAX_ROUND=128n, MAX_KEYS=32768, MAX_RECORD=128*1024
+const MAX_HEIGHT=PQ_H3_HEIGHT_LIMIT, MAX_ROUND=128n, MAX_CURRENT_KEYS=8192, MAX_RECORD=128*1024
 const limits={maxBytes:MAX_RECORD,maxDepth:8,maxNodes:64}
 const bodyLimits={maxBytes:256*1024,maxDepth:8,maxNodes:64}
 const same=(a:Uint8Array,b:Uint8Array)=>a.length===b.length&&a.every((v,i)=>v===b[i])
@@ -96,7 +96,7 @@ function valueId(value:unknown){
 }
 function heightFromTip(tip:Readonly<PqH3LedgerTip>):Height{
   const height=tip.index+1n
-  check(coordinate(height,MAX_HEIGHT),'H3 signing height outside fixed capacity')
+  check(coordinate(height,MAX_HEIGHT),'H3 signing height outside representable range')
   if(height===0n)check(tip.id==='0x0','Invalid H3 genesis parent')
   else assertPqH3Id(tip.id,'block')
   return {height,parent:tip.id}
@@ -112,6 +112,7 @@ export class PqH3ValidatorJournal {
   #ledger:PqH3Ledger
   #queue:Promise<unknown>=Promise.resolve()
   #closed=false
+  #highestReserved?:bigint
   private constructor(genesis:PqH3Genesis,validator:string,signer:H3ProofSigner,ledger:PqH3Ledger,store:Store){
     this.#genesis=genesis;this.#context=genesis;this.#validator=validator;this.#signer=signer;this.#ledger=ledger;this.#store=store
   }
@@ -184,21 +185,37 @@ export class PqH3ValidatorJournal {
   }
   async #load(tip:Readonly<PqH3LedgerTip>,context:PqH3Genesis|H3MembershipRoster):Promise<State>{
     this.#context=context
-    const h=heightFromTip(tip),keys=await this.#store.keys(MAX_KEYS+1)
-    check(keys.length<=MAX_KEYS&&keys.includes(ROOT),'H3 signing journal capacity or root invalid')
-    const allKeys=new Set(keys)
-    let highest=-1n
-    const relevant:string[]=[]
-    for(const key of keys){
-      if(key===ROOT)continue
-      const match=/^height:([0-9]{4})$/.exec(key)??/^(?:enter|valid|lock):([0-9]{4}):[0-9]{4}$/.exec(key)??/^(?:vote|wire):([0-9]{4}):[0-9]{4}:(?:proposal|prevote|precommit)$/.exec(key)??/^body:([0-9]{4}):[0-9a-f]{128}$/.exec(key)??/^candidate:([0-9]{4}):[0-9]{4}:[0-9a-f]{128}$/.exec(key)
-      if(!match)throw new Error('Corrupt H3 journal key')
-      const at=BigInt(match[1]);check(coordinate(at,MAX_HEIGHT),'Corrupt H3 journal height')
-      if(at<h.height)check(allKeys.has(heightKey(at)),'Missing historical H3 signing height reservation')
-      if(at>highest)highest=at
-      if(at===h.height)relevant.push(key)
+    const h=heightFromTip(tip)
+    const keyHeight=(key:string):bigint=>{
+      const match=/^height:([0-9]{4,16})$/.exec(key)??/^(?:enter|valid|lock):([0-9]{4,16}):[0-9]{4}$/.exec(key)??/^(?:vote|wire):([0-9]{4,16}):[0-9]{4}:(?:proposal|prevote|precommit)$/.exec(key)??/^body:([0-9]{4,16}):[0-9a-f]{128}$/.exec(key)??/^candidate:([0-9]{4,16}):[0-9]{4}:[0-9a-f]{128}$/.exec(key)
+      check(match,'Corrupt H3 journal key')
+      const at=BigInt(match![1]);check(coordinate(at,MAX_HEIGHT)&&pad(at)===match![1],'Corrupt H3 journal height');return at
     }
-    check(highest<=h.height,'H3 signer refuses ledger rollback behind durable signing height')
+    // Historical records remain immutable. Verify the complete namespace once
+    // on exclusive open; subsequent signing checks inspect only the current
+    // height ranges, not the entire lifetime of the journal on every vote.
+    if(this.#highestReserved===undefined){
+      check(await this.#store.has(ROOT),'H3 signing journal root invalid')
+      let highest=-1n
+      for await(const key of this.#store.db.keys()){
+        if(key===ROOT)continue
+        const at=keyHeight(key)
+        check(at<=h.height,'H3 signer refuses ledger rollback behind durable signing height')
+        if(at<h.height)check(await this.#store.has(heightKey(at)),'Missing historical H3 signing height reservation')
+        if(at>highest)highest=at
+      }
+      this.#highestReserved=highest
+    }
+    check(this.#highestReserved<=h.height,'H3 signer refuses ledger rollback behind durable signing height')
+    const relevant:string[]=[]
+    if(await this.#store.has(heightKey(h.height)))relevant.push(heightKey(h.height))
+    for(const kind of ['enter','valid','lock','vote','wire','body','candidate']){
+      const prefix=kind+':'+pad(h.height)+':'
+      for await(const key of this.#store.db.keys({gte:prefix,lt:prefix+'~',limit:MAX_CURRENT_KEYS+1})){
+        check(keyHeight(key)===h.height,'Invalid current H3 journal key')
+        relevant.push(key);check(relevant.length<=MAX_CURRENT_KEYS,'H3 current-height signing journal capacity exceeded')
+      }
+    }
     // A joining or departed account follows finality without reserving or
     // signing a slot. The next committee comes exclusively from ledger replay.
     if(!context.committee.includes(this.#validator)){
@@ -209,6 +226,7 @@ export class PqH3ValidatorJournal {
     if(!relevant.includes(heightKey(h.height))){
       check(relevant.length===0,'Missing H3 durable height reservation')
       await this.#store.reserveUnique(heightKey(h.height),this.#heightRecord(h))
+      this.#highestReserved=h.height
       relevant.push(heightKey(h.height))
     }else check(same(await this.#store.get(heightKey(h.height)),this.#heightRecord(h)),'H3 durable signing parent mismatch')
     const initial=keyed('enter',h.height,0n)
@@ -222,7 +240,7 @@ export class PqH3ValidatorJournal {
       if(key===heightKey(h.height))continue
       if(key.startsWith('body:')){state.bodies.add(key);continue}
       if(key.startsWith('candidate:')){state.candidates.add(key);continue}
-      const m=/^(enter|lock|valid|vote|wire):[0-9]{4}:([0-9]{4})(?::(proposal|prevote|precommit))?$/.exec(key)
+      const m=/^(enter|lock|valid|vote|wire):[0-9]{4,16}:([0-9]{4})(?::(proposal|prevote|precommit))?$/.exec(key)
       if(!m)throw new Error('Corrupt current H3 journal key')
       const [,type,roundString,kind]=m,r=BigInt(roundString)
       check(coordinate(r,MAX_ROUND),'Invalid durable H3 round')

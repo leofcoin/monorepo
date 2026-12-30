@@ -1,6 +1,9 @@
 /** Read-only H3 P2P node, same independent certified replica as the browser.
  * No signing, endpoint listeners or legacy fallback. */
 import {readFile,lstat} from 'node:fs/promises'
+import {homedir} from 'node:os'
+import {resolve,join} from 'node:path'
+import {openNativeCertifiedRecordStorage} from './h3-record-store.js'
 import {fileURLToPath} from 'node:url'
 import {setTimeout as delay} from 'node:timers/promises'
 import PubSub from '@vandeurenglenn/little-pubsub'
@@ -27,7 +30,8 @@ export async function runH3ObserverCli(options:CliOptions){
  const g=validatePqH3Genesis(bytes,chainId)
  if(options.command==='node')await runH3WalletCli({command:'account',positionals:[],root:options.root,passwordFile:options.passwordFile,chainId,httpPort:false,wsPort:false,shell:false})
  globalThis.pubsub=new PubSub()
- const replica=await H3PeerReplica.open({genesisBytes:bytes,expectedChainId:g.chainId,workerURL:fileURLToPath(import.meta.resolve('@leofcoin/workers/machine-worker'))})
+ const recordStorage=await openNativeCertifiedRecordStorage(join(resolve(homedir(),options.root??'.leofcoin/h3-lfc'),'certified',g.chainId.slice(-128)))
+ const replica=await H3PeerReplica.open({genesisBytes:bytes,expectedChainId:g.chainId,recordStorage,workerURL:fileURLToPath(import.meta.resolve('@leofcoin/workers/machine-worker'))})
  let link,stopped=false
  const stop=()=>{stopped=true}
  process.once('SIGINT',stop);process.once('SIGTERM',stop)
@@ -36,12 +40,15 @@ export async function runH3ObserverCli(options:CliOptions){
   if(options.command==='node')process.stdout.write(`H3 node (read-only, required PQ peer sessions): ${g.chainId}\n`)
   let previous='',deadline=Date.now()+30000
   while(!stopped){
-   for(const id of (link?.peers??[]).slice(0,5))try{await link.syncFrom(id)}catch{}
+   const before=replica.count;let syncedCount=-1
+   for(const id of (link?.peers??[]).slice(0,5))try{if(await link.syncFrom(id))syncedCount=replica.count}catch{}
+   const synced=syncedCount===replica.count
+   if(replica.count>before)deadline=Date.now()+30000
    if(replica.tip){
     const height=String(replica.tip.index)
-    if(options.command==='balance'){process.stdout.write(`balance: ${await replica.balance(options.positionals[0])} base units (certified height ${height})\n`);return}
-    if(options.command==='status'){process.stdout.write(`network: leofcoin:pq-research-h3\nchain ID: ${g.chainId}\nverified height: ${height}\npeers: ${link?.peers.length??0}\n`);return}
-    if(height!==previous){process.stdout.write(`verified height: ${height}; peers: ${link?.peers.length??0}\n`);previous=height}
+    if(options.command==='balance'&&synced){process.stdout.write(`balance: ${await replica.balance(options.positionals[0])} base units (certified height ${height})\n`);return}
+    if(options.command==='status'&&synced){process.stdout.write(`network: leofcoin:pq-research-h3\nchain ID: ${g.chainId}\nverified height: ${height}\npeers: ${link?.peers.length??0}\n`);return}
+    if(options.command==='node'&&height!==previous){process.stdout.write(`verified height: ${height}; peers: ${link?.peers.length??0}; ${synced?'synced':'syncing'}\n`);previous=height}
    }
    if(options.command!=='node'&&Date.now()>deadline)throw Error('No certified H3 history available yet')
    await delay(1000)

@@ -4,7 +4,7 @@
 import { encodeValue,decodeValue } from '@leofcoin/binary'
 import {bytesToHex,hexToBytes} from '@noble/hashes/utils.js'
 import { assertPinnedPqH3Genesis,type PqH3Genesis } from '@leofcoin/lib/pq-h3-genesis'
-import { PQ_H3_ID_PREFIX,PQ_H3_MAX_TRANSACTION_BYTES,assertPqH3Id } from '@leofcoin/lib/pq-h3-profile'
+import { PQ_H3_ID_PREFIX,PQ_H3_MAX_TRANSACTION_BYTES,PQ_H3_HEIGHT_LIMIT,assertPqH3Id } from '@leofcoin/lib/pq-h3-profile'
 import type {H3MembershipRoster} from '@leofcoin/lib/pq-h3-validator-admission'
 import { assertPqH3Address } from '@leofcoin/lib/pq-h3-address'
 import { verifyH3Transaction,verifiedH3TransactionBytes,assertH3DeploymentAdmissible,type VerifiedH3Transaction } from '@leofcoin/lib/pq-h3-transactions'
@@ -17,7 +17,7 @@ import { PqH3ValidatorJournal,type PqH3PhaseEvidence } from './pq-h3-validator-j
 
 const MAX_WIRE_BYTES=256*1024
 const limits={maxBytes:MAX_WIRE_BYTES,maxDepth:8,maxNodes:128}
-const MAX_HEIGHT=1024n, MAX_ROUND=128n, FUTURE=8n
+const MAX_HEIGHT=PQ_H3_HEIGHT_LIMIT, MAX_ROUND=128n, FUTURE=8n
 const check=(condition:unknown,message:string)=>{if(!condition)throw new Error(message)}
 const same=(a:Uint8Array,b:Uint8Array)=>a.length===b.length&&a.every((v,i)=>v===b[i])
 const coordinate=(n:unknown,max:bigint):n is bigint=>typeof n==='bigint'&&n>=0n&&n<max

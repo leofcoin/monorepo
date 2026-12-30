@@ -27,7 +27,7 @@ $('connect').onclick=()=>run(async()=>{
   report('H3 peer started. Only authenticated PQ peers are visible. Sync certified records from any available peer.')
  }catch(e){r.close();throw e}
 })
-$('sync').onclick=()=>run(async()=>{if(!$('peer').value)throw Error('Wait for an authenticated peer');const result=await link.syncFrom($('peer').value);if(!result)throw Error('Peer has not verified genesis yet');report('Independently executed certified H3 prefix. Tip '+result.index)})
+$('sync').onclick=()=>run(async()=>{if(!$('peer').value)throw Error('Wait for an authenticated peer');const result=await link.syncFrom($('peer').value);if(!result){report('Verified '+replica.count+' records so far. Continue syncing to verify the remaining prefix.');return}report('Independently executed certified H3 prefix. Tip '+result.index)})
 $('send').onclick=()=>run(async()=>{const f=$('transfer').files[0];if(!f||f.size<1||f.size>16384)throw Error('Select an exact signed H3 binary transfer, never a wallet profile');const result=await link.submitTo($('peer').value,new Uint8Array(await f.arrayBuffer()));report('Peer queued '+result.id+'; not durable or finalized. Verify against the certified chain.');$('transfer').value=''})
 $('balance').onclick=()=>run(async()=>{const address=$('account-query').value.trim(),amount=await replica.balance(address);$('balance-result').textContent=String(amount)+' base units in independently executed state.'})
 $('disconnect').onclick=()=>run(async()=>{const old=link;link=undefined;replica?.close();replica=undefined;await old?.close();report('Disconnected. Session keys and temporary replica closed.')})

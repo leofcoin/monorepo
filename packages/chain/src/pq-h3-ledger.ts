@@ -10,7 +10,7 @@ import { sha3_512 } from '@noble/hashes/sha3.js'
 import Store from '@leofcoin/storage/store'
 import BinaryWorker from '@leofcoin/workers/binary-worker'
 import { validatePqH3Genesis, type PqH3Genesis } from '@leofcoin/lib/pq-h3-genesis'
-import { PQ_H3_PROFILE, PQ_H3_ID_PREFIX, PQ_H3_MAX_TRANSACTION_BYTES, assertPqH3Id } from '@leofcoin/lib/pq-h3-profile'
+import { PQ_H3_PROFILE, PQ_H3_ID_PREFIX, PQ_H3_MAX_TRANSACTION_BYTES, PQ_H3_HEIGHT_LIMIT, assertPqH3Id } from '@leofcoin/lib/pq-h3-profile'
 import { H3_MAX_BLOCK_BYTES, H3_MAX_CERTIFICATE_BYTES, H3_MAX_BLOCK_TRANSACTIONS, H3_MAX_ROUND_PROPOSAL_BYTES, inspectH3BlockIdentity } from '@leofcoin/lib/pq-h3-consensus'
 
 export type PqH3LedgerBody={block:Uint8Array;round:bigint;transactions:Uint8Array[]}
@@ -29,7 +29,7 @@ export type PqH3LedgerSnapshot={
 }
 const DB_NAME='h3-ledger'
 const GENESIS_KEY='genesis'
-const MAX_BLOCKS=1024
+const HEIGHT_LIMIT=PQ_H3_HEIGHT_LIMIT
 export const MAX_H3_RECORD_BYTES=256*1024
 const limits={maxBytes:MAX_H3_RECORD_BYTES,maxDepth:8,maxNodes:64}
 const same=(a:Uint8Array,b:Uint8Array)=>a.length===b.length&&a.every((v,i)=>v===b[i])
@@ -56,11 +56,11 @@ function previewSnapshot(input:PqH3LedgerPreview):PqH3LedgerPreview {
 }
 function blockIdentity(genesis:PqH3Genesis,block:Uint8Array):PqH3LedgerTip {
   const d=inspectH3BlockIdentity(genesis,block)
-  check(d.index>=0n&&d.index<BigInt(MAX_BLOCKS),'Invalid bounded H3 ledger block position')
+  check(d.index>=0n&&d.index<HEIGHT_LIMIT,'Invalid bounded H3 ledger block position')
   return {index:d.index,id:d.id}
 }
 function keyAt(kind:'block'|'receipt',index:bigint) {
-  check(typeof index==='bigint'&&index>=0n&&index<BigInt(MAX_BLOCKS),'Invalid H3 ledger slot')
+  check(typeof index==='bigint'&&index>=0n&&index<HEIGHT_LIMIT,'Invalid H3 ledger slot')
   return `${kind}:${String(index).padStart(4,'0')}`
 }
 const chainBytes=(id:string)=>hexToBytes(assertPqH3Id(id,'chain').slice((PQ_H3_ID_PREFIX+'chain:').length))
@@ -90,7 +90,7 @@ function matchResult(value:unknown,tip:PqH3LedgerTip,count:number):PqH3LedgerRes
 }
 function validAnchor(anchor:PqH3LedgerTip|undefined) {
   if(anchor===undefined)return
-  check(exact(anchor,['index','id'])&&typeof anchor.index==='bigint'&&anchor.index>=0n&&anchor.index<BigInt(MAX_BLOCKS),'Invalid independently supplied H3 ledger anchor')
+  check(exact(anchor,['index','id'])&&typeof anchor.index==='bigint'&&anchor.index>=0n&&anchor.index<HEIGHT_LIMIT,'Invalid independently supplied H3 ledger anchor')
   assertPqH3Id(anchor.id,'block')
 }
 async function dedicatedRoot(input:string,create:boolean) {
@@ -171,7 +171,7 @@ export class PqH3Ledger {
   #worker:H3Worker
   #membership:H3Membership|undefined
   #contracts:Readonly<Record<string,H3PublishedContract>>|undefined
-  #rosters:H3MembershipRoster[]=[]
+  #epochs=new Map<bigint,H3Membership>()
   #records:(PqH3LedgerTip & {receipt:Uint8Array})[]=[]
   #queue:Promise<unknown>=Promise.resolve()
   #closed=false
@@ -208,7 +208,7 @@ export class PqH3Ledger {
     if(!this.#membership&&!this.#contracts)return
     let next=this.#membership,registry=this.#contracts
     const index=record.tip.index
-    if(next)this.#rosters.push(h3MembershipRoster(this.#genesis,next,index))
+    if(next&&!this.#epochs.has(next.epoch))this.#epochs.set(next.epoch,next)
     for(const raw of record.input.transactions){
       const tx=verifyH3Transaction(this.#genesis,raw)
       // The independent native execution worker already checked spendable
@@ -223,27 +223,40 @@ export class PqH3Ledger {
     const next=BigInt(this.#records.length)
     check(typeof height==='bigint'&&height>=0n&&height<=next,'H3 roster outside verified ledger prefix')
     if(!this.#membership)return this.#genesis
-    return height===next?h3MembershipRoster(this.#genesis,this.#membership,height):this.#rosters[Number(height)]
+    const prior=height===next?this.#membership:this.#epochs.get(height/BigInt(this.#genesis.validatorPolicy!.epochBlocks))
+    check(prior,'Missing certified H3 epoch context')
+    return h3MembershipRoster(this.#genesis,prior!,height)
   }
   proofContextAt(height:bigint){return this.#run(async()=>{await this.#snapshot();return this.#contextAt(height)})}
   async #recover(anchor?:PqH3LedgerTip){
-    const keys=new Set(await this.#store.keys(MAX_BLOCKS*2+2))
-    check(keys.delete(GENESIS_KEY)&&keys.size<=MAX_BLOCKS*2,'Invalid bounded H3 durable key set')
-    const blocks=[...keys].filter(k=>/^block:[0-9]{4}$/.test(k)).sort()
-    let missingReceipt:{key:string;bytes:Uint8Array}|undefined
-    for(let i=0;i<blocks.length;i++){
-      const index=BigInt(i),blockKey=keyAt('block',index),receiptKey=keyAt('receipt',index)
-      check(blocks[i]===blockKey&&keys.delete(blockKey),'Missing or noncontiguous H3 durable block')
+    // Stream the durable key namespace rather than loading every historic
+    // record/key into one bounded lifetime array. Existing four-digit keys
+    // remain byte-for-byte unchanged; larger indices use their canonical
+    // decimal representation and are replayed numerically, not lexically.
+    let blocks=0n,receipts=0n,genesisPresent=false
+    for await(const key of this.#store.db.keys()){
+      if(key===GENESIS_KEY){check(!genesisPresent,'Duplicate genesis marker');genesisPresent=true;continue}
+      const m=/^(block|receipt):([0-9]{4,16})$/.exec(key)
+      check(m,'Unknown H3 durable key')
+      const index=BigInt(m![2]),kind=m![1] as 'block'|'receipt'
+      check(key===keyAt(kind,index),'Noncanonical H3 durable index key')
+      if(kind==='block')blocks++;else receipts++
+    }
+    check(genesisPresent&&blocks<=HEIGHT_LIMIT,'Invalid H3 durable key set')
+    let missingReceipt:{key:string;bytes:Uint8Array}|undefined,seenReceipts=0n
+    for(let index=0n;index<blocks;index++){
+      const blockKey=keyAt('block',index),receiptKey=keyAt('receipt',index)
+      check(await this.#store.has(blockKey),'Missing or noncontiguous H3 durable block')
       const record=readRecord(this.#genesis,index,await this.#store.get(blockKey))
-      const receiptPresent=keys.delete(receiptKey)
-      if(receiptPresent)check(same(await this.#store.get(receiptKey),record.receipt),'Corrupt H3 durable receipt')
-      else check(i===blocks.length-1,'Missing H3 durable receipt before later block')
+      const receiptPresent=await this.#store.has(receiptKey)
+      if(receiptPresent){check(same(await this.#store.get(receiptKey),record.receipt),'Corrupt H3 durable receipt');seenReceipts++}
+      else check(index===blocks-1n,'Missing H3 durable receipt before later block')
       matchResult(await this.#worker.request('applyH3',record.input),record.tip,record.input.transactions.length)
       if(!receiptPresent)missingReceipt={key:receiptKey,bytes:record.receipt}
       this.#advanceMembership(record)
       this.#records.push({...record.tip,receipt:Uint8Array.from(record.receipt)})
     }
-    check(keys.size===0,'Unknown H3 durable key or orphan receipt')
+    check(seenReceipts===receipts,'Unknown H3 orphan receipt')
     if(anchor)check(this.#records[Number(anchor.index)]?.id===anchor.id,'H3 durable prefix does not contain independently pinned tip')
     await this.#snapshot()
     if(missingReceipt)await this.#store.reserveUnique(missingReceipt.key,missingReceipt.bytes)

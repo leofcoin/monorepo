@@ -14,7 +14,10 @@ const SCOPE='ML-KEM-1024/ML-DSA-87/HKDF-SHA512/AES-256-GCM/v1'
 const concat=(...a)=>{const b=new Uint8Array(a.reduce((n,x)=>n+x.length,0));let i=0;for(const x of a){b.set(x,i);i+=x.length}return b}
 const frame=(kind,body=new Uint8Array())=>concat(MAGIC,Uint8Array.of(kind),body)
 const parse=(raw,max)=>{if(!(raw instanceof Uint8Array)||raw.length<5||raw.length>max+5||!MAGIC.every((v,i)=>v===raw[i]))throw Error('Invalid H3 peer frame');return {kind:raw[4],body:raw.slice(5)}}
-const pair=n=>Uint8Array.of(n>>8,n&255)
+const pair=n=>{if(!Number.isSafeInteger(n)||n<0||n>65535)throw Error('Legacy H3 cursor overflow');return Uint8Array.of(n>>8,n&255)}
+const widePair=n=>{if(!Number.isSafeInteger(n)||n<0||n>H3_PEER_MAX_BLOCKS)throw Error('Invalid H3 cursor');const b=new Uint8Array(8);new DataView(b.buffer).setBigUint64(0,BigInt(n));return b}
+const wideCount=b=>{if(b.length!==8)throw Error('Invalid wide H3 cursor');const n=new DataView(b.buffer,b.byteOffset,b.byteLength).getBigUint64(0);if(n>BigInt(H3_PEER_MAX_BLOCKS))throw Error('H3 cursor outside representable range');return Number(n)}
+const SYNC_BATCH=32
 const count=b=>{if(b.length!==2)throw Error('Invalid H3 peer height');const n=b[0]*256+b[1];if(n>H3_PEER_MAX_BLOCKS)throw Error('H3 peer height out of bounds');return n}
 const validId=x=>typeof x==='string'&&/^pq-peer1:[0-9a-f]{128}$/.test(x)
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
@@ -120,9 +123,10 @@ class H3PeerLink {
   try{
    const p=parse(data,MAX_TX)
    if(p.kind===1&&p.body.length===0)r=frame(0x81,pair(await this.#replica.count))
-   else if(p.kind===2&&p.body.length===2){
-    const index=count(p.body),bytes=await this.#replica.record(index)
-    r=bytes?frame(0x82,bytes):frame(0xff,Uint8Array.of(1))
+   else if(p.kind===6&&p.body.length===0)r=frame(0x86,widePair(await this.#replica.count))
+   else if(p.kind===2&&p.body.length===2||p.kind===7&&p.body.length===8){
+    const index=p.kind===2?count(p.body):wideCount(p.body),bytes=await this.#replica.record(index)
+    r=bytes?frame(p.kind===2?0x82:0x87,bytes):frame(0xff,Uint8Array.of(1))
    }else if(p.kind===4&&this.#validator&&p.body.length===64){
     if(now-this.#signWindow>=1000){this.#signWindow=now;this.#signCount=0}
     if(++this.#signCount>32)throw Error('Peer proof budget exhausted')
@@ -152,15 +156,23 @@ class H3PeerLink {
   if(this.#busy)throw Error('H3 sync already active')
   this.#busy=true
   try{
-   const total=count(await this.#request(peerId,frame(1),2,0x81))
+   let wide=true,total
+   try{total=wideCount(await this.#request(peerId,frame(6),8,0x86))}
+   catch{
+    // Compatible discovery for unupgraded peers, without truncating any
+    // widened cursor or accepting a shorter local history.
+    wide=false;total=count(await this.#request(peerId,frame(1),2,0x81))
+   }
    if(total<this.#replica.count)throw Error('Peer advertises shorter prefix')
-   while(this.#replica.count<total){
-    const index=this.#replica.count,raw=await this.#request(peerId,frame(2,pair(index)),H3_PEER_RECORD_MAX,0x82)
+   const end=Math.min(total,this.#replica.count+SYNC_BATCH)
+   while(this.#replica.count<end){
+    const index=this.#replica.count,raw=await this.#request(peerId,wide?frame(7,widePair(index)):frame(2,pair(index)),H3_PEER_RECORD_MAX,wide?0x87:0x82)
     await this.#replica.append(raw)
     // Keep requests within the recipient's bounded dispatch budget.
-    if(this.#replica.count<total)await sleep(150)
+    if(this.#replica.count<end)await sleep(150)
    }
-   return this.#replica.tip
+   // A partial certified prefix is never reported as fully synchronized.
+   return this.#replica.count===total?this.#replica.tip:null
   }finally{this.#busy=false}
  }
  async submitTo(peerId,raw){

@@ -66,7 +66,7 @@ def tip():
     s=json.loads(observer('/status',8192))
     if s.get('chainId')!=CHAIN: raise ValueError('observer chain mismatch')
     n=int(s['tip']['index'])
-    if not 0<=n<1024: raise ValueError('observer height limit')
+    if not 0<=n<2**53-1: raise ValueError('observer height not representable')
     return n
 def publish(index):
     path=BASE/'records'/f'block-{index:04}.bin'
@@ -74,7 +74,6 @@ def publish(index):
     if path.exists():
         if read(path,0,MAX_RECORD)!=b: raise ValueError('public record conflict')
     else:
-        if sum(x.stat().st_size for x in path.parent.glob('block-*.bin'))+len(b)>64*1024*1024: raise ValueError('research replica capacity')
         atomic(path,b,mode=0o644)
     return b
 def sync():
@@ -82,9 +81,13 @@ def sync():
     status=command('status',{'status'})
     if status.get('peerId')!='h3-a' or status.get('fatal') is not None: raise ValueError('validator unhealthy')
     v=int(status['tip']['index'])
-    if not n<=v<1024: raise ValueError('validator/observer height mismatch')
+    if not n<=v<2**53-1: raise ValueError('validator/observer height mismatch')
     # Recover missing exact certified records after any relay interruption.
-    missing=[i for i in range(n+1) if not (BASE/'records'/f'block-{i:04}.bin').exists()]
+    missing=[]
+    for i in range(n+1):
+        if not (BASE/'records'/f'block-{i:04}.bin').exists():
+            missing.append(i)
+            if len(missing)>8: break
     for i in missing[:8]: publish(i)
     if len(missing)>8: raise TimeoutError('recovering certified prefix; retry next tick')
     for i in range(n+1,min(v,n+8)+1):
@@ -137,7 +140,6 @@ def main():
     pending=R/'pending.json'
     if pending.exists():
         process_pending(pending,height);return
-    if height>=1023: return
     files=[p for p in P.iterdir() if TX.fullmatch(p.name) and not p.is_symlink()]
     files.sort(key=lambda p:p.stat().st_mtime)
     for src in files[:1]:

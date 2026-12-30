@@ -37,19 +37,19 @@ export async function startH3BrowserNode(){
    if(!link.peers.length){state.sync='syncing';pubsub.publish('connection-status',{});return}
    syncing=true
    try{
-    let served=false
-    for(const peer of link.peers.slice(0,5))try{if(await link.syncFrom(peer))served=true}catch{}
-    if(!served){state.sync='syncing';return}
+    let syncedCount=-1
+    for(const peer of link.peers.slice(0,5))try{if(await link.syncFrom(peer))syncedCount=replica.count}catch{}
+    const served=syncedCount===replica.count
     while(blocks.length<replica.count){
-     const record=replica.record(blocks.length),p=parseH3PeerRecord(genesis,record),txs=p.input.transactions.map(b=>verifyH3Transaction(genesis,b))
+     const record=await replica.record(blocks.length),p=parseH3PeerRecord(genesis,record),txs=p.input.transactions.map(b=>verifyH3Transaction(genesis,b))
      const context=replica.proofContextAt(p.index),verified=verifyH3Block(context,p.input.block,parent,txs),certificate=verifyH3Certificate(context,verified,p.input.round,p.input.certificate)
      const block={index:verified.index,hash:verified.id,previousHash:verified.previousHash,timestamp:verified.timestamp,producer:verified.producer,transactions:[...verified.transactionIds],validators:certificate.signers.map(address=>({address,reward:0n})),fees:0n,reward:0n,size:record.length,loaded:true,protocolVersion:H3_PROTOCOL}
      for(const [i,t] of txs.entries())transactions.set(t.id,{hash:t.id,transaction:{from:t.from,to:t.method==='validator-admission'?genesis.addresses.validators:t.to,method:t.method==='validator-admission'?t.kind:t.method,params:t.method==='transfer'?[t.recipient,t.amount.toString()]:t.method==='deploy-contract'?[t.contract.address]:[t.amount.toString()],nonce:t.nonce,timestamp:t.timestamp},size:p.input.transactions[i].length})
      parent=certificate;blocks.push(block);pubsub.publish('block-loaded',block)
     }
-    verifiedState=await replica.snapshot();state.chain='loaded';state.sync='synced'
+    verifiedState=await replica.snapshot();state.chain=blocks.length?'loaded':'loading';state.sync=served?'synced':'syncing'
     for(const [id,p] of pending)if(replica.hasCommitted(id)){pending.delete(id);p.resolve(true);try{const key='leofcoin:h3:pending:'+H3_CHAIN_ID+':'+p.from;const saved=JSON.parse(localStorage.getItem(key)||'null');if(saved?.id===id)localStorage.removeItem(key)}catch{}}
-    pubsub.publish('lastBlock',blocks.at(-1));pubsub.publish('node:ready',true)
+    if(blocks.length)pubsub.publish('lastBlock',blocks.at(-1));if(served)pubsub.publish('node:ready',true)
    }catch(error){state.sync='errored';pubsub.publish('node:start-error',error.message)}
    finally{syncing=false;pubsub.publish('connection-status',{})}
   }

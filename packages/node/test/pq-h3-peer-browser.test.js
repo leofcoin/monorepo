@@ -50,8 +50,8 @@ test('two actual H3 browser peers independently execute, re-serve and send throu
  const chrome=spawn(process.env.CHROME_BIN,['--headless','--no-sandbox','--disable-dev-shm-usage','--no-first-run','--disable-background-networking','--remote-debugging-port=0','--user-data-dir='+join(tmp,'chrome'),'about:blank'],{stdio:'ignore'})
  t.after(async()=>{chrome.kill('SIGTERM');if(child.exitCode===null){const p=once(child,'exit');child.kill();await p}http.closeAllConnections();await new Promise(r=>http.close(r));await star.close();await sleep(300);await rm(tmp,{recursive:true,force:true})})
  const port=await until(async()=>Number((await readFile(join(tmp,'chrome','DevToolsActivePort'),'utf8')).split('\n')[0]),'Chrome startup')
- const newTab=async()=>{
-  const target=await (await fetch('http://127.0.0.1:'+port+'/json/new?'+encodeURIComponent(origin),{method:'PUT'})).json()
+ const newTab=async(url=origin)=>{
+  const target=await (await fetch('http://127.0.0.1:'+port+'/json/new?'+encodeURIComponent(url),{method:'PUT'})).json()
   const ws=new WebSocket(target.webSocketDebuggerUrl);await new Promise((r,j)=>{ws.addEventListener('open',r,{once:true});ws.addEventListener('error',j,{once:true})});t.after(()=>ws.close())
   let id=0;const calls=new Map();ws.addEventListener('message',e=>{const m=JSON.parse(e.data);if(m.id&&calls.has(m.id)){const [r,j]=calls.get(m.id);calls.delete(m.id);m.error?j(Error(m.error.message)):r(m.result)}})
   const call=(method,params={})=>new Promise((r,j)=>{const n=++id;calls.set(n,[r,j]);ws.send(JSON.stringify({id:n,method,params}))})
@@ -69,9 +69,13 @@ test('two actual H3 browser peers independently execute, re-serve and send throu
  const select=async(tab,id)=>{await until(()=>tab.js('Array.from('+tab.elem('peer')+'.options).some(x=>x.value==='+JSON.stringify(id)+')'),'authenticated peer '+id.slice(0,12));await tab.val('peer',id)}
  const sync=async tab=>{await tab.click('sync');await until(()=>tab.js(tab.elem('tip')+'.textContent.includes('+JSON.stringify(fixture.tip)+')'),'independent replay');await tab.val('account-query',fixture.recipient);await tab.click('balance');await until(()=>tab.js(tab.elem('balance-result')+'.textContent.includes("20 base units")'),'verified independent balance')}
  await select(b,nativeId);await sync(b)
- const c=await newTab();await select(c,b.id);await sync(c) // read a verified record from a browser peer, not the native archive.
+ const separateOrigin=origin.replace('127.0.0.1','localhost')
+ const c=await newTab(separateOrigin);await select(c,b.id);await sync(c) // read a verified record from a browser peer, not the native archive.
  await select(b,nativeId);await b.upload('transfer',transferFile);await b.click('send')
  await until(()=>b.js(b.elem('status')+'.textContent.includes("not durable or finalized")'),'transfer queued')
  const queue=await command('queue');assert.equal(queue.length,1);assert.equal(queue[0].nonce,2)
  await c.click('disconnect');await until(()=>c.js(c.elem('own-peer')+'.textContent==="Not connected"'),'disconnect')
+ const reopened=await newTab(separateOrigin)
+ await until(()=>reopened.js(reopened.elem('tip')+'.textContent.includes('+JSON.stringify(fixture.tip)+')'),'durable independently replayed browser cache on reopen')
+ await reopened.val('account-query',fixture.recipient);await reopened.click('balance');await until(()=>reopened.js(reopened.elem('balance-result')+'.textContent.includes("20 base units")'),'reopened certified balance')
 })
