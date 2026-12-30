@@ -3,12 +3,12 @@
  * or sending; a later partial append invalidates an earlier peer's sync. */
 type Prefix={count:number,tip:unknown}
 type PeerSync={peers:string[],syncFrom(id:string):Promise<unknown>}
-export async function syncCertifiedPrefix(replica:Prefix,link:PeerSync,stopped:()=>boolean){
+export async function syncCertifiedPrefix(replica:Prefix,link:PeerSync,stopped:()=>boolean,onError?:(error:unknown)=>void){
  const before=replica.count
  let syncedCount=-1
  for(const peer of link.peers.slice(0,5)){
   if(stopped())break
-  try{if(await link.syncFrom(peer))syncedCount=replica.count}catch{}
+  try{if(await link.syncFrom(peer))syncedCount=replica.count}catch(error){onError?.(error)}
  }
  return {synced:!stopped()&&Boolean(replica.tip)&&syncedCount===replica.count,progress:replica.count>before}
 }
@@ -23,4 +23,10 @@ export async function awaitCertifiedPrefix(replica:Prefix,link:PeerSync,stopped:
   await pause()
  }
  throw Error('No current certified H3 history available; no new transfer signed or sent')
+}
+
+/** Operational freshness only: never affects deterministic consensus. */
+export function assertFreshGatewayTip(tip:{index:bigint}|null,last:{index:number|bigint;timestamp?:number}|undefined,now=Date.now()){
+ const timestamp=last?.timestamp,age=now-Number(timestamp)
+ if(!tip||!last||BigInt(last.index)!==tip.index||!Number.isSafeInteger(timestamp)||age< -15000||age>120000)throw Error('Fresh certified H3 history required for gateway access or expired-signature recovery')
 }

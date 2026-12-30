@@ -6,6 +6,7 @@ type BrowserState = { peerId: string; active: boolean; url: string; width: numbe
 type BrowserInput = { kind: 'click'; x: number; y: number } | { kind: 'scroll'; x: number; y: number; deltaX: number; deltaY: number } | { kind: 'text'; text: string } | { kind: 'key'; key: string }
 type Pairing = { origin: string; token: string; link: string }
 const peerId = /^pq-peer1:[0-9a-f]{128}$/
+const gatewayWallet = /^lfc:[1-9A-HJ-NP-Za-km-z]{1,72}$/
 const specialKeys = new Set(['Enter', 'Backspace', 'Delete', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'])
 const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n))
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
@@ -183,7 +184,7 @@ export class BrowserView extends LitElement {
   #start(event: Event) {
     event.preventDefault()
     const gateway = this.gateway.trim(), url = httpsAddress(this.address)
-    if (!peerId.test(gateway)) { this.error = 'Enter the invited exit gateway’s full peer ID.'; return }
+    if (!peerId.test(gateway) && !gatewayWallet.test(gateway)) { this.error = 'Enter the registered gateway wallet address or invited static peer ID.'; return }
     if (!url) { this.error = 'Enter an HTTPS website address.'; return }
     const width = Math.round(clamp(this.clientWidth - 48, 360, 1280)), height = clamp(Math.round(width * .67), 480, 850)
     void this.#control('start', {gateway,url,width,height}, 'Local browser running through the invited gateway.')
@@ -291,7 +292,7 @@ export class BrowserView extends LitElement {
           <form class="control-row" @submit=${this.#connect}><label>Pairing link<input id="pairing" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="http://127.0.0.1:…/#…" ?disabled=${this.connecting}></label><button ?disabled=${this.connecting}>${this.connecting?'Connecting…':'Connect node'}</button></form>
           ${this.localFallback?html`<button class="secondary" @click=${this.#openCompanion}>Open local browser companion ↗</button>`:''}`:html`
           <span class="peer">Your invitation ID: ${this.remote?.peerId??''}</span>
-          <form class="control-row" @submit=${this.#start}><label>Invited exit gateway<input id="gateway-id" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="137" placeholder="pq-peer1:…" .value=${this.gateway} @input=${(e:Event)=>this.gateway=(e.target as HTMLInputElement).value} ?disabled=${active||this.busy}></label><button ?disabled=${active||this.busy}>Start browser</button><button type="button" class="secondary" ?disabled=${!active||this.busy} @click=${()=>this.#control('stop',{},'Browser stopped.')}>Stop</button><button type="button" class="secondary" ?disabled=${this.busy} @click=${this.#disconnect}>Disconnect</button></form>`}
+          <form class="control-row" @submit=${this.#start}><label>Registered gateway wallet<input id="gateway-id" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="137" placeholder="lfc:…" .value=${this.gateway} @input=${(e:Event)=>this.gateway=(e.target as HTMLInputElement).value} ?disabled=${active||this.busy}></label><button ?disabled=${active||this.busy}>Start browser</button><button type="button" class="secondary" ?disabled=${!active||this.busy} @click=${()=>this.#control('stop',{},'Browser stopped.')}>Stop</button><button type="button" class="secondary" ?disabled=${this.busy} @click=${this.#disconnect}>Disconnect</button></form>`}
         <p class="warning">HTTPS only · authenticated gateway · no direct fallback. The page renders in your local Chromium process, not at the exit gateway. Pairing is kept in memory only. Use Stop before leaving this view.</p>
         ${this.message?html`<p class="status-line" role="status">${this.message}</p>`:''}${this.error?html`<p class="error" role="alert">${this.error}</p>`:''}
       </section>

@@ -75,6 +75,10 @@
       "import": "./exports/pq-h3-consensus.js",
       "types": "./exports/pq-h3-consensus.d.ts"
     },
+    "./pq-h3-gateway-access": {
+      "import": "./exports/pq-h3-gateway-access.js",
+      "types": "./exports/pq-h3-gateway-access.d.ts"
+    },
     "./pq-h3-validator-admission": {
       "import": "./exports/pq-h3-validator-admission.js",
       "types": "./exports/pq-h3-validator-admission.d.ts"

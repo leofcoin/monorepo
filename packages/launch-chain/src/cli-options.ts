@@ -1,4 +1,4 @@
-export type CliCommand = 'node' | 'validator' | 'account' | 'balance' | 'status' | 'transfer' | 'batch' | 'pq-wallet-init' | 'wallet-qr' | 'h3-genesis' | 'help' | 'version'
+export type CliCommand = 'node' | 'validator' | 'account' | 'balance' | 'status' | 'transfer' | 'gateway' | 'batch' | 'pq-wallet-init' | 'wallet-qr' | 'h3-genesis' | 'help' | 'version'
 
 export type CliOptions = {
   command: CliCommand
@@ -29,7 +29,7 @@ export type CliOptions = {
   stars?: string[]
 }
 
-const commands = new Set<CliCommand>(['node', 'validator', 'account', 'balance', 'status', 'transfer', 'batch', 'pq-wallet-init', 'wallet-qr', 'h3-genesis', 'help', 'version'])
+const commands = new Set<CliCommand>(['node', 'validator', 'account', 'balance', 'status', 'transfer', 'gateway', 'batch', 'pq-wallet-init', 'wallet-qr', 'h3-genesis', 'help', 'version'])
 
 const port = (name: string, value: string): number => {
   const parsed = Number(value)
@@ -95,12 +95,15 @@ export const parseCliOptions = (args: string[]): CliOptions => {
   return options
 }
 
+import {assertPqH3Address} from '@leofcoin/lib/pq-h3-address'
 const gatewayPeer=(id:unknown)=>typeof id==='string'&&/^pq-peer1:[0-9a-f]{128}$/.test(id)
+const gatewayAccount=(id:unknown)=>{try{assertPqH3Address(id);return true}catch{return false}}
+const gatewayTarget=(id:unknown)=>gatewayPeer(id)||gatewayAccount(id)
 const gatewayHttpsAddress=(value:string)=>{if(value.length>2048)throw Error('Enter an HTTPS URL');const url=new URL(value);if(url.protocol!=='https:'||url.username||url.password||url.port&&url.port!=='443')throw Error('Enter an HTTPS URL')}
 export function validateGatewayOptions(o:CliOptions){
  if(!(o.gateway||o.gatewayExit||o.gatewayClient))throw Error('Use --gateway, --gateway-exit or --gateway-client')
- if(o.gatewayExit&&o.gatewayClient||o.gatewayClient&&!gatewayPeer(o.gatewayClient))throw Error('Choose one gateway role and an authenticated peer ID')
- if(o.gatewayExit&&(!o.gatewayAllow?.length||o.gatewayAllow.length>32||new Set(o.gatewayAllow).size!==o.gatewayAllow.length||o.gatewayAllow.some(id=>!gatewayPeer(id)))||o.gatewayAllow&&!o.gatewayExit)throw Error('Gateway exit requires explicit unique --gateway-allow peer IDs')
+ if(o.gatewayExit&&o.gatewayClient||o.gatewayClient&&!gatewayTarget(o.gatewayClient))throw Error('Choose one gateway role and a wallet address or explicit static peer ID')
+ if(o.gatewayExit&&o.gatewayAllow&&(!o.gatewayAllow.length||o.gatewayAllow.length>32||new Set(o.gatewayAllow).size!==o.gatewayAllow.length||o.gatewayAllow.some(id=>!gatewayPeer(id)))||o.gatewayAllow&&!o.gatewayExit)throw Error('Gateway exit requires explicit unique --gateway-allow peer IDs')
  if(o.gatewayBrowser&&!o.gatewayClient||o.gatewayPort!==undefined&&!o.gatewayClient)throw Error('Gateway browser/port requires --gateway-client')
  if((o.gatewayChrome||o.gatewayUrl)&&!o.gatewayBrowser&&!o.gateway)throw Error('Browser settings require --gateway-browser or --gateway')
  if(o.gatewayUrl)gatewayHttpsAddress(o.gatewayUrl)

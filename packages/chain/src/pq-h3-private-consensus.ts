@@ -5,6 +5,7 @@ import { encodeValue,decodeValue } from '@leofcoin/binary'
 import {bytesToHex,hexToBytes} from '@noble/hashes/utils.js'
 import { assertPinnedPqH3Genesis,type PqH3Genesis } from '@leofcoin/lib/pq-h3-genesis'
 import { PQ_H3_ID_PREFIX,PQ_H3_MAX_TRANSACTION_BYTES,PQ_H3_HEIGHT_LIMIT,assertPqH3Id } from '@leofcoin/lib/pq-h3-profile'
+import {h3GatewayEnabledAt,initializeH3GatewayRegistry,applyH3GatewayAccess} from '@leofcoin/lib/pq-h3-gateway-access'
 import type {H3Membership,H3MembershipRoster} from '@leofcoin/lib/pq-h3-validator-admission'
 import { assertPqH3Address } from '@leofcoin/lib/pq-h3-address'
 import { verifyH3Transaction,verifiedH3TransactionBytes,assertH3DeploymentAdmissible,type VerifiedH3Transaction } from '@leofcoin/lib/pq-h3-transactions'
@@ -260,6 +261,9 @@ export class PqH3PrivateConsensus {
     if(tx.method==='transfer'){
       check(tx.to===this.#genesis.addresses.nativeToken&&tx.amount>0n&&tx.amount<=(1n<<256n)-1n,'Invalid restricted H3 transfer')
       assertPqH3Address(tx.recipient)
+    }else if(tx.method==='gateway-access'){
+      if(!h3GatewayEnabledAt(this.#genesis,this.#height))throw Error('H3 gateway contract not active')
+      applyH3GatewayAccess(this.#genesis,this.#state.gatewayAccess??initializeH3GatewayRegistry(this.#genesis),tx,this.#height)
     }else if(tx.method==='deploy-contract'){
       if(!this.#state.contracts)throw Error('Missing certified H3 contract registry')
       assertH3DeploymentAdmissible(this.#genesis,tx,this.#state.contracts,token.balances[tx.from]??0n)

@@ -5,38 +5,60 @@ import {resolve,join} from 'node:path'
 import {open,readdir} from 'node:fs/promises'
 import {setTimeout as delay} from 'node:timers/promises'
 import {PqH3Wallet} from '@leofcoin/multi-wallet/pq-h3'
-import {encodeH3UnsignedTransfer,signH3Transfer,verifyH3Transfer,verifiedH3TransferBytes,type VerifiedH3Transfer} from '@leofcoin/lib/pq-h3-transactions'
+import {encodeH3UnsignedTransfer,signH3Transfer,verifyH3Transaction,verifiedH3TransactionBytes,type VerifiedH3Transfer} from '@leofcoin/lib/pq-h3-transactions'
+import {encodeH3UnsignedGatewayAccess,signH3GatewayAccess,h3GatewayEnabledAt,type VerifiedH3GatewayAccess,type H3GatewayKind,type H3GatewayRegistry} from '@leofcoin/lib/pq-h3-gateway-access'
+import {assertPqH3Address} from '@leofcoin/lib/pq-h3-address'
 import {PQ_H3_NETWORK,PQ_H3_SCHEME} from '@leofcoin/lib/pq-h3-profile'
 import type {PqH3Genesis} from '@leofcoin/lib/pq-h3-genesis'
 import {readBoundedFile,privateDirectory,writePrivateExclusive} from './pq-profile.js'
 import {ownerRoot,resolveH3WalletPackageDir} from './h3-profile.js'
 import type {CliOptions} from './cli-options.js'
-import {awaitCertifiedPrefix,syncCertifiedPrefix} from './h3-transfer-sync.js'
+import {awaitCertifiedPrefix,syncCertifiedPrefix,assertFreshGatewayTip} from './h3-transfer-sync.js'
 
-type Replica={count:number,tip:{index:bigint,id:string}|null,nonce(account:string):number,balance(account:string):Promise<bigint>,hasCommitted(id:string):boolean}
+type Replica={count:number,tip:{index:bigint,id:string}|null,nonce(account:string):number,balance(account:string):Promise<bigint>,hasCommitted(id:string):boolean,snapshot():Promise<{gatewayAccess?:H3GatewayRegistry;snapshot?:{lastBlock?:{index:number|bigint;timestamp?:number}}}>}
 type Link={peers:string[],syncFrom(id:string):Promise<unknown>,submitTo(id:string,bytes:Uint8Array):Promise<{id:string,queued:boolean}>}
-type Pending={tx:VerifiedH3Transfer,bytes:Uint8Array}
+type OutboxTx=VerifiedH3Transfer|VerifiedH3GatewayAccess
+type Pending={tx:OutboxTx,bytes:Uint8Array,generation:number}
+const outboxFile=(nonce:number,generation:number)=>nonce+(generation?'.'+generation:'')+'.signed'
+const expired=(tx:OutboxTx,height:bigint)=>tx.method==='gateway-access'&&tx.expiresAt!==null&&tx.expiresAt<=height+1n
 const MAX_WIRE=16384
 const amountFor=(s:string)=>{if(!/^[1-9][0-9]{0,77}$/.test(s)||BigInt(s)>=(1n<<256n))throw Error('Enter positive whole H3 test base units');return BigInt(s)}
+async function freshGatewaySnapshot(replica:Replica){
+ const result=await replica.snapshot();assertFreshGatewayTip(replica.tip,result.snapshot?.lastBlock)
+ return result
+}
 async function flushDirectory(path:string){const h=await open(path,'r');try{await h.sync()}finally{await h.close()}}
-async function latestPending(root:string,genesis:PqH3Genesis,account:string):Promise<Pending|undefined>{
- let latest=0
+async function latestPending(root:string,genesis:PqH3Genesis,account:string,replica:Replica):Promise<Pending|undefined>{
+ let latest=0,files:{name:string,generation:number}[]=[]
  for(const name of await readdir(root)){
   // Temporary files from a previous interrupted exclusive write never authorize sending.
-  const match=/^([1-9][0-9]{0,15})\.signed$/.exec(name)
-  if(match){const n=Number(match[1]);if(!Number.isSafeInteger(n))throw Error('Invalid H3 outbox nonce');latest=Math.max(latest,n)}
+  const match=/^([1-9][0-9]{0,15})(?:\.([1-9][0-9]{0,15}))?\.signed$/.exec(name)
+  if(match){const n=Number(match[1]),generation=Number(match[2]??0);if(!Number.isSafeInteger(n)||!Number.isSafeInteger(generation))throw Error('Invalid H3 outbox nonce or generation');if(n>latest){latest=n;files=[]}if(n===latest)files.push({name,generation})}
  }
  if(!latest)return
- const encoded=await readBoundedFile(join(root,latest+'.signed'),Math.ceil(MAX_WIRE/3)*4,true)
- const bytes=Buffer.from(encoded,'base64')
- if(!bytes.length||bytes.length>MAX_WIRE||bytes.toString('base64')!==encoded)throw Error('Invalid canonical H3 outbox bytes')
- const tx=verifyH3Transfer(genesis,bytes)
- if(tx.from!==account||tx.nonce!==latest)throw Error('H3 outbox identity or nonce mismatch')
- return {tx,bytes}
+ files.sort((a,b)=>a.generation-b.generation)
+ if(files.some((v,i)=>v.generation!==i))throw Error('Missing H3 outbox generation')
+ let pending:Pending|undefined
+ for(const [index,file] of files.entries()){
+  const encoded=await readBoundedFile(join(root,file.name),Math.ceil(MAX_WIRE/3)*4,true),bytes=Buffer.from(encoded,'base64')
+  if(!bytes.length||bytes.length>MAX_WIRE||bytes.toString('base64')!==encoded)throw Error('Invalid canonical H3 outbox bytes')
+  const tx=verifyH3Transaction(genesis,bytes)
+  if(tx.method!=='transfer'&&tx.method!=='gateway-access')throw Error('Unsupported signed outbox transaction')
+  if(tx.from!==account||tx.nonce!==latest)throw Error('H3 outbox identity or nonce mismatch')
+  // Only permanent certified expiry permits a later generation. No transfer,
+  // revoke, future-valid signature or finalized transaction can be replaced.
+  if(index<files.length-1&&(!replica.tip||!expired(tx,replica.tip.index)||replica.hasCommitted(tx.id)))throw Error('Unsafe H3 outbox generation history')
+  pending={tx,bytes,generation:file.generation}
+ }
+ return pending
 }
 export async function runH3Transfer({options,genesis,replica,link,stopped}:{options:CliOptions,genesis:PqH3Genesis,replica:Replica,link:Link,stopped:()=>boolean}){
  if(!link)throw Error('Authenticated H3 peer link required')
- const [recipient,amountText]=options.positionals,amount=amountFor(amountText)
+ const gateway=options.command==='gateway'
+ const [target,second]=options.positionals
+ const recipient=gateway?second:target,amount=gateway?0n:amountFor(second)
+ const kind=gateway?target as H3GatewayKind:undefined
+ if(gateway){if(!['register','grant','revoke'].includes(target)||options.positionals.length!==(target==='register'?1:2))throw Error('Usage: leofcoin gateway register | grant <wallet> | revoke <wallet> | status');if(target!=='register')assertPqH3Address(recipient)}
  await resolveH3WalletPackageDir('')
  const root=resolve(homedir(),options.root??'.leofcoin/h3-lfc')
  // Never create a wallet while transferring.
@@ -53,17 +75,37 @@ export async function runH3Transfer({options,genesis,replica,link,stopped}:{opti
   await awaitCertifiedPrefix(replica,link,stopped,undefined,undefined,60000,(count,peers)=>{
    if(process.stderr.isTTY&&Date.now()-lastProgressAt>=2000){lastProgressAt=Date.now();process.stderr.write(peers?`Verifying certified history: ${count} records; ${peers} peers\n`:'Waiting for compatible authenticated peers…\n')}
   })
-  const previous=await latestPending(outbox,genesis,account)
-  let pending:Pending|undefined
-  const report=(tx:VerifiedH3Transfer)=>process.stdout.write(`finalized: ${tx.id}\ncertified height: ${replica.tip?.index}\namount: ${tx.amount} base units\nrecipient: ${tx.recipient}\n`)
+  const previous=await latestPending(outbox,genesis,account,replica)
+  let pending:Pending|undefined,generation=0
+  const report=(tx:OutboxTx)=>process.stdout.write(tx.method==='transfer'?`finalized: ${tx.id}\ncertified height: ${replica.tip?.index}\namount: ${tx.amount} base units\nrecipient: ${tx.recipient}\n`:`finalized: ${tx.id}\ncertified height: ${replica.tip?.index}\ngateway ${tx.kind}: ${tx.client??tx.from}\nexpiry height: ${tx.expiresAt??'revoked'}\n`)
+  let requestedExpiry:bigint|null=null,currentExpiry:bigint|null=null
+  if(gateway){
+   const height=replica.tip?.index;if(height===undefined||!h3GatewayEnabledAt(genesis,height+1n))throw Error('Gateway contract not active on the certified chain')
+   const registry=(await freshGatewaySnapshot(replica)).gatewayAccess,registration=registry?.registrations.find(r=>r.owner===account&&r.expiresAt>height)
+   if(kind==='register'){requestedExpiry=height+4096n;currentExpiry=registration?.expiresAt??null}
+   else{if(!registration)throw Error('Register your gateway wallet first');const grant=registration.grants.find(g=>g.client===recipient&&g.expiresAt>height)
+    if(kind==='grant'){requestedExpiry=registration.expiresAt<height+1024n?registration.expiresAt:height+1024n;currentExpiry=grant?.expiresAt??null}
+    else if(!grant){
+     if(previous&&!replica.hasCommitted(previous.tx.id)&&!expired(previous.tx,height))throw Error('An unresolved signed H3 operation is pending; retry its original command first')
+     process.stdout.write('Gateway grant already absent.\n');return
+    }
+   }
+  }
   if(previous){
-   const same=previous.tx.recipient===recipient&&previous.tx.amount===amount
+   const same=gateway?previous.tx.method==='gateway-access'&&previous.tx.kind===kind&&previous.tx.client===(kind==='register'?null:recipient):previous.tx.method==='transfer'&&previous.tx.recipient===recipient&&previous.tx.amount===amount
    if(replica.hasCommitted(previous.tx.id)){
-    if(same&&!options.newTransfer){report(previous.tx);return}
+    if(same&&!options.newTransfer&&!gateway){report(previous.tx);return}
+    if(same&&gateway&&previous.tx.method==='gateway-access'&&kind!=='revoke'&&previous.tx.expiresAt!==null&&currentExpiry===previous.tx.expiresAt&&previous.tx.expiresAt>(replica.tip?.index??0n)+128n){report(previous.tx);return}
    }else{
     if(replica.nonce(account)!==previous.tx.nonce-1)throw Error('Previous outbox transfer conflicts with certified nonce; review the signed outbox before spending again')
-    if(!same||options.newTransfer)throw Error('A different or unresolved signed H3 transfer is pending; retry its original recipient and amount first')
-    pending=previous
+    if(replica.tip&&expired(previous.tx,replica.tip.index)){
+     await freshGatewaySnapshot(replica)
+     generation=previous.generation+1;if(!Number.isSafeInteger(generation))throw Error('H3 outbox generation exhausted')
+     process.stdout.write('Previous gateway signature expired at a certified height; retaining it and creating an exclusive new generation.\n')
+    }else{
+     if(!same||options.newTransfer)throw Error('A different or unresolved signed H3 transfer or gateway operation is pending; retry its original command first')
+     pending=previous
+    }
    }
   }
   if(!pending){
@@ -71,30 +113,31 @@ export async function runH3Transfer({options,genesis,replica,link,stopped}:{opti
    const nonce=replica.nonce(account)+1
    if(wallet.network!==PQ_H3_NETWORK||wallet.scheme!==PQ_H3_SCHEME)throw Error('Unexpected H3 wallet profile')
    const signer={network:'leofcoin:pq-research-h3' as const,scheme:'ML-DSA-87:pure:h3-research:v1' as const,chainId:wallet.chainId,selectedAccount:account,publicKey:wallet.publicKey,locked:wallet.locked,signPreimage:wallet.signPreimage.bind(wallet)}
-   const tx=await signH3Transfer(genesis,encodeH3UnsignedTransfer({from:account,recipient,amount,nonce,timestamp:Date.now()}),signer)
-   const bytes=verifiedH3TransferBytes(tx)
+   const tx=gateway?await signH3GatewayAccess(genesis,encodeH3UnsignedGatewayAccess({from:account,kind:kind!,client:kind==='register'?null:recipient,expiresAt:requestedExpiry,nonce,timestamp:Date.now()}),signer):await signH3Transfer(genesis,encodeH3UnsignedTransfer({from:account,recipient,amount,nonce,timestamp:Date.now()}),signer)
+   const bytes=verifiedH3TransactionBytes(tx)
    // Concurrent signing attempts can never publish a second identity for this
    // nonce: exclusive destination, file sync and directory sync precede send.
-   await writePrivateExclusive(join(outbox,nonce+'.signed'),Buffer.from(bytes).toString('base64'))
-   pending={tx,bytes}
+   await writePrivateExclusive(join(outbox,outboxFile(nonce,generation)),Buffer.from(bytes).toString('base64'))
+   pending={tx,bytes,generation}
   }
   await flushDirectory(outbox)
   wallet.destroy()
   const {tx,bytes}=pending
   process.stdout.write(`pending: ${tx.id}\n`)
-  let lastSubmit=0
+  let lastSubmit=0,lastSyncError='',lastSubmitError='';const syncErrors=new Set<string>()
+  const describe=(error:unknown)=>String(error instanceof Error?error.message:error).replace(/[\r\n\x00-\x1f]/g,' ').slice(0,160)
   let finalDeadline=Date.now()+60000
   while(!stopped()&&Date.now()<finalDeadline){
-   const {synced,progress}=await syncCertifiedPrefix(replica,link,stopped)
+   const {synced,progress}=await syncCertifiedPrefix(replica,link,stopped,error=>{lastSyncError=describe(error);if(syncErrors.size<8)syncErrors.add(lastSyncError)})
    if(!synced&&progress)finalDeadline=Date.now()+60000
    if(replica.hasCommitted(tx.id)){report(tx);return}
    if(replica.nonce(account)>=tx.nonce)throw Error('Certified nonce consumed by a different transaction; signed outbox retained')
    if(synced&&replica.nonce(account)===tx.nonce-1&&Date.now()-lastSubmit>=2000){
     lastSubmit=Date.now()
-    for(const peer of link.peers.slice(0,5))try{const receipt=await link.submitTo(peer,bytes);if(receipt.id!==tx.id||!receipt.queued)throw Error('Invalid H3 receipt')}catch{}
+    for(const peer of link.peers.slice(0,5))try{const receipt=await link.submitTo(peer,bytes);if(receipt.id!==tx.id||!receipt.queued)throw Error('Invalid H3 receipt')}catch(error){lastSubmitError=describe(error)}
    }
    await delay(400)
   }
-  throw Error('H3 transfer not yet certified; exact signed outbox retained. Retry the same recipient and amount (without --new-transfer).')
+  throw Error('H3 operation not yet certified; exact signed outbox retained. Retry the same command (without --new-transfer).'+(lastSyncError?' Sync errors: '+[...syncErrors].join('; ')+'; last: '+lastSyncError+'.':'')+(lastSubmitError?' Last submission: '+lastSubmitError+'.':''))
  }finally{wallet.destroy()}
 }

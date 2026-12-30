@@ -22,6 +22,7 @@ Usage:
   leofcoin balance [address] [options]        Show an LFC balance
   leofcoin status [options]                   Show local chain status
   leofcoin transfer <address> <amount> [options] Send LFC (H3: whole base units) and await finalization
+  leofcoin gateway register | grant <wallet> | revoke <wallet> | status
   leofcoin batch [options]                   Interactive testnet burst using the local wallet
   leofcoin pq-wallet-init [options]          Create an encrypted OFFLINE PQ wallet (never replaces one)
   leofcoin wallet-qr [options]               Show an encrypted H3 wallet QR (no private key/password)
@@ -35,8 +36,8 @@ Options:
   --new-transfer          Explicitly repeat an already finalized identical H3 transfer
   --gateway, --gateway-ui Enable optional Browser tab pairing and gateway controls in the normal H3 node
   --gateway-id            Show the private node's public gateway invitation ID only
-  --gateway-exit          Volunteer as an exit (requires explicitly invited --gateway-allow IDs)
-  --gateway-client <id>   Use an invited Peernet gateway with this same normal node
+  --gateway-exit          Volunteer as wallet-contract exit (or explicit static --gateway-allow IDs)
+  --gateway-client <id>   Use a registered gateway wallet address (or legacy static peer ID)
   --gateway-allow <id>    Invite a specific authenticated client (repeat for more IDs)
   --gateway-browser       Open the isolated local browser when using --gateway-client
   --gateway-port <port>   Optional local loopback proxy port (default: automatic)
@@ -218,7 +219,7 @@ export const runCli = async (args = process.argv.slice(2)) => {
       return runH3Operator([options.initialize ? 'init' : 'run', config], {shell: options.shell})
     }
     if ((options.operatorConfig && options.command!=='wallet-qr') || options.initialize) throw new Error('Operator configuration is only for the H3 validator or encrypted wallet QR')
-    if(['node','status','balance','transfer'].includes(options.command)){
+    if(['node','status','balance','transfer','gateway'].includes(options.command)){
       if(options.outputFile||args.includes('--http-port')||args.includes('--ws-port'))throw Error('H3 is peer-to-peer, with no public HTTP/WebSocket API')
       const {runH3ObserverCli}=await import('./h3-observer.js')
       return runH3ObserverCli(options)
@@ -226,7 +227,7 @@ export const runCli = async (args = process.argv.slice(2)) => {
     const { runH3WalletCli } = await import('./h3-profile.js')
     return runH3WalletCli(options)
   }
-  if (['wallet-qr','h3-genesis'].includes(options.command) || options.outputFile) throw new Error('wallet-qr and --output require H3')
+  if (['wallet-qr','h3-genesis','gateway'].includes(options.command) || options.outputFile) throw new Error('wallet-qr and --output require H3')
   if (options.operatorConfig || options.initialize) throw new Error('Operator configuration requires the H3 validator')
   if (options.chainId) throw new Error('--chain-id is only supported for H3 offline wallets')
   if (network === PQ_NETWORK && ['node', 'validator', 'account', 'pq-wallet-init'].includes(options.command))

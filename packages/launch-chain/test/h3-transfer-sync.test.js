@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {awaitCertifiedPrefix,syncCertifiedPrefix} from '../src/h3-transfer-sync.ts'
+import {awaitCertifiedPrefix,syncCertifiedPrefix,assertFreshGatewayTip} from '../src/h3-transfer-sync.ts'
 
 test('partial certified catchup invalidates earlier full peer sync and never authorizes transfer',async()=>{
  const replica={count:0,tip:null}
@@ -18,4 +18,11 @@ test('no full sync and no progress stalls safely without authorizing signing',as
  const replica={count:32,tip:{index:31}},link={peers:['peer'],async syncFrom(){time+=10000;return null}}
  await assert.rejects(awaitCertifiedPrefix(replica,link,()=>false,()=>time,async()=>{},30000),/no new transfer signed or sent/)
  assert.equal(time,30000)
+})
+
+test('gateway signing and expired generation replacement reject stale, mismatched and future certified tips',()=>{
+ const now=150000,tip={index:5n}
+ assert.doesNotThrow(()=>assertFreshGatewayTip(tip,{index:5n,timestamp:now-120000},now))
+ for(const last of [{index:5n,timestamp:now-120001},{index:5n,timestamp:now+15001},{index:4n,timestamp:now},{index:5n,timestamp:NaN},undefined])assert.throws(()=>assertFreshGatewayTip(tip,last,now),/Fresh certified H3 history required/)
+ assert.throws(()=>assertFreshGatewayTip(null,{index:5n,timestamp:now},now),/Fresh certified H3 history required/)
 })

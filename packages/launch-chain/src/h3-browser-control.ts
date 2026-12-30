@@ -1,3 +1,4 @@
+import {assertPqH3Address} from '@leofcoin/lib/pq-h3-address'
 /** Paired local-only browser control. The public UI and same-origin local
  * companion are the only allowed origins. No cookies, wildcard CORS, URL
  * tokens in HTTP requests, public listeners or remote browser debugger. */
@@ -13,6 +14,7 @@ import {companionHtml,companionCss,companionJs} from './h3-browser-companion.js'
 const PUBLIC_ORIGIN='https://node.leofcoin.org'
 const maxBody=4096
 const peerPattern=/^pq-peer1:[0-9a-f]{128}$/
+const validTarget=(id:unknown)=>{if(typeof id==='string'&&peerPattern.test(id))return true;try{assertPqH3Address(id);return true}catch{return false}}
 function object(value:unknown,keys:string[]){if(!value||typeof value!=='object'||Object.getPrototypeOf(value)!==Object.prototype||Object.keys(value).length!==keys.length||keys.some(k=>!Object.hasOwn(value,k)))throw Error('Invalid browser control request')}
 type ControlOptions={root:string;peerId:string;chrome?:string;role:()=>{mode:'inactive'|'exit'|'client';gateway?:string};startClient:(id:string)=>Promise<{port:number;owned:boolean}>;stopClient:()=>Promise<void>;runExclusive:<T>(fn:()=>Promise<T>)=>Promise<T>}
 const validAuth=(header:unknown,expected:Buffer)=>typeof header==='string'&&/^Bearer [A-Za-z0-9_-]{43}$/.test(header)&&timingSafeEqual(Buffer.from(header.slice(7)),expected)
@@ -72,7 +74,7 @@ export async function openBrowserControl(options:ControlOptions){
     if(op==='pair'||op==='state'){object(value,[]);if(renderer?.active)lastActivity=performance.now();return state()}
     if(op==='start'){
      object(value,['gateway','url','width','height'])
-     if(!peerPattern.test(value.gateway)||value.gateway===options.peerId||renderer||options.role().mode==='exit')throw Error('Browser unavailable')
+     if(!validTarget(value.gateway)||value.gateway===options.peerId||renderer||options.role().mode==='exit')throw Error('Browser unavailable')
      const address=browserAddress(value.url),size=browserSize(value.width,value.height)
      try{const proxy=await options.startClient(value.gateway);ownsClient=proxy.owned;renderer=await openLocalBrowserRenderer({proxyPort:proxy.port,url:address,...size,chrome:options.chrome});startedAt=lastActivity=performance.now();return state()}
      catch(error){await stopOwnedClient();throw error}

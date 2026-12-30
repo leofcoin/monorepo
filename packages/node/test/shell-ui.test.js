@@ -586,6 +586,12 @@ test('normal H3 Browser tab pairs in memory and controls a local renderer withou
   await evaluate(`[...browserRoot.querySelectorAll('button')].find(x=>x.textContent.trim()==='Stop').click();true`)
   await waitFor(`!browserTab.remote.active&&!browserTab.busy`)
   assert.equal(await evaluate(`browserTab.frame`),'')
+  const walletGateway='lfc:8AVDNDrXqxbJLpGUnDvxCvtRiWbpNC7MggTJ3b874tb94gpQEtAgHW9LsYH6xrGdQ3XdLvG'
+  await evaluate(`const target=browserRoot.querySelector('#gateway-id');target.value=${JSON.stringify(walletGateway)};target.dispatchEvent(new Event('input'));target.form.requestSubmit();true`)
+  await waitFor(`browserTab.remote?.active&&!browserTab.busy`)
+  assert.equal(await evaluate(`gatewayCalls.filter(x=>x.op==='start').at(-1).body.gateway`),walletGateway)
+  await evaluate(`[...browserRoot.querySelectorAll('button')].find(x=>x.textContent.trim()==='Stop').click();true`)
+  await waitFor(`!browserTab.remote.active&&!browserTab.busy`)
   await evaluate(`location.hash='#!/explorer';true`)
   await waitFor('!browserTab.isConnected')
   assert.equal(await evaluate('browserTab.paired'),false)
