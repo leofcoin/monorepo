@@ -25,7 +25,7 @@ test('standalone server uses one registry copy of each locked transport', async 
 
 async function initializePqWallet({ root }) {
   const cli = fileURLToPath(new URL('./cli.js', import.meta.resolve('@leofcoin/launch-chain/node')))
-  execFileSync(process.execPath, [cli, 'pq-wallet-init', '--root', root], { timeout: 15_000 })
+  execFileSync(process.execPath, [cli, 'pq-wallet-init', '--network', 'leofcoin:pq', '--root', root], { timeout: 15_000 })
   const { address: account } = JSON.parse(await readFile(join(root, 'pq-wallet.json'), 'utf8'))
   return { account, paymentAddress: encodePqPaymentAddress(pqPublicKey(account)) }
 }

@@ -22,7 +22,7 @@
     "genesis:validate": "node scripts/validate-genesis-plan.js",
     "genesis:pq": "node scripts/create-pq-genesis.js",
     "pq:compare": "node scripts/compare-pq-checkpoints.js",
-    "pq:wallet:init": "node packages/launch-chain/exports/cli.js pq-wallet-init",
+    "pq:wallet:init": "node packages/launch-chain/exports/cli.js pq-wallet-init --network leofcoin:pq",
     "pq:node": "node packages/launch-chain/exports/cli.js node --network leofcoin:pq --no-endpoints --no-shell",
     "pq:validator": "node scripts/run-validator.js --network leofcoin:pq --no-endpoints --no-shell",
     "docs": "node ./build-docs.js",

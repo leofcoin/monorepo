@@ -5,7 +5,7 @@ import nodeResolve from '@rollup/plugin-node-resolve'
 import commonjs from '@rollup/plugin-commonjs'
 import json from '@rollup/plugin-json'
 import polyfill from 'rollup-plugin-polyfill-node'
-import { assertPqH3WalletPackage } from '../src/controllers/pq-h3-wallet-session.js'
+import { assertPqH3WalletPackage } from '../src/controllers/pq-h3-wallet-provider.js'
 
 /** Normal builds resolve the exact npm dependency from this workspace.
  * An explicit directory remains available for development fixtures only;
