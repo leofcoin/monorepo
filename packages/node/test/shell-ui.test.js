@@ -537,6 +537,62 @@ test('legacy PQ browser wallet negotiates SPQ and syncs its pinned ledger with a
   assert.deepEqual(errors, [])
 })
 
+test('normal H3 Browser tab pairs in memory and controls a local renderer without a wallet', {
+  skip: !runShellUiTests, timeout: 30000
+}, async t => {
+  const {evaluate,waitFor,resize,errors}=await createShellFixture(t)
+  const token='A'.repeat(43),identity='pq-peer1:'+'b'.repeat(128),gateway='pq-peer1:'+'c'.repeat(128)
+  await evaluate(`localStorage.setItem('leofcoin:selected-network:v2','h3');shell.wallet=null;shell.selectedNetworkKey='h3';
+    const fixtureFetch=globalThis.fetch;globalThis.gatewayCalls=[];globalThis.gatewayState={peerId:${JSON.stringify(identity)},active:false,url:'',width:0,height:0,mode:'inactive'};
+    const canvas=document.createElement('canvas');canvas.width=640;canvas.height=480;const context=canvas.getContext('2d');context.fillStyle='#336699';context.fillRect(0,0,640,480);globalThis.gatewayJpeg=await new Promise(r=>canvas.toBlob(r,'image/jpeg',.65));
+    globalThis.fetch=async (input,init)=>{
+      const url=new URL(input instanceof Request?input.url:input,location.href);if(url.origin!=='http://127.0.0.1:23456')return fixtureFetch(input,init);
+      if(init.method!=='POST'||new Headers(init.headers).get('authorization')!=='Bearer '+${JSON.stringify(token)}||init.credentials!=='omit'||init.redirect!=='error')return new Response('',{status:403});
+      const op=url.pathname.split('/').at(-1),body=JSON.parse(init.body);gatewayCalls.push({op,body});
+      if(op==='start')Object.assign(gatewayState,{active:true,url:body.url,width:body.width,height:body.height,mode:'client'});
+      if(op==='navigate')gatewayState.url=body.url;
+      if(op==='stop')Object.assign(gatewayState,{active:false,url:'',width:0,height:0,mode:'inactive'});
+      if(op==='frame')return new Response(gatewayJpeg,{headers:{'Content-Type':'image/jpeg'}});
+      return new Response(JSON.stringify(gatewayState),{headers:{'Content-Type':'application/json'}});
+    };location.hash='#!/browser';true`)
+  await waitFor(`shell.shadowRoot.querySelector('browser-view')?.shadowRoot?.querySelector('#pairing')`)
+  await evaluate(`globalThis.browserTab=shell.shadowRoot.querySelector('browser-view');globalThis.browserRoot=browserTab.shadowRoot;true`)
+  assert.equal(await evaluate('shell.requiresWallet'),false)
+  assert.equal(await evaluate(`browserRoot.querySelector('#browser-address').disabled`),true)
+  await evaluate(`browserRoot.querySelector('#pairing').value='http://localhost:23456/#'+${JSON.stringify(token)};browserRoot.querySelector('#pairing').form.requestSubmit();true`)
+  await waitFor('browserTab.error')
+  assert.equal(await evaluate('gatewayCalls.length'),0)
+  await evaluate(`browserRoot.querySelector('#pairing').value='http://127.0.0.1:23456/#'+${JSON.stringify(token)};browserRoot.querySelector('#pairing').form.requestSubmit();true`)
+  await waitFor('browserTab.paired && !browserTab.connecting')
+  assert.equal(await evaluate(`JSON.stringify(localStorage).includes(${JSON.stringify(token)})||JSON.stringify(sessionStorage).includes(${JSON.stringify(token)})`),false)
+  assert.equal(await evaluate(`browserRoot.textContent.includes(${JSON.stringify(token)})`),false)
+  await evaluate(`const gatewayField=browserRoot.querySelector('#gateway-id');gatewayField.value=${JSON.stringify(gateway)};gatewayField.dispatchEvent(new Event('input'));gatewayField.form.requestSubmit();true`)
+  await waitFor(`browserTab.remote?.active&&browserRoot.querySelector('#browser-frame')?.complete`,200)
+  const start=await evaluate(`gatewayCalls.find(x=>x.op==='start').body`)
+  assert.equal(start.gateway,gateway);assert.equal(start.url,'https://example.com/');assert.ok(start.width>=320&&start.width<=1280)
+  await evaluate(`const frame=browserRoot.querySelector('#browser-frame');const rect=frame.getBoundingClientRect();frame.dispatchEvent(new MouseEvent('click',{clientX:rect.left+rect.width/2,clientY:rect.top+rect.height/2,bubbles:true}));true`)
+  await waitFor(`gatewayCalls.some(x=>x.op==='input'&&x.body.kind==='click')`)
+  const point=await evaluate(`gatewayCalls.find(x=>x.op==='input'&&x.body.kind==='click').body`)
+  assert.ok(Math.abs(point.x-start.width/2)<=2&&Math.abs(point.y-start.height/2)<=2)
+  await evaluate(`browserRoot.querySelector('#browser-viewport').dispatchEvent(new KeyboardEvent('keydown',{key:'a',bubbles:true,cancelable:true}));true`)
+  await waitFor(`gatewayCalls.some(x=>x.op==='input'&&x.body.kind==='text'&&x.body.text==='a')`)
+  await evaluate(`const address=browserRoot.querySelector('#browser-address');address.value='http://example.org';address.dispatchEvent(new Event('input'));address.form.requestSubmit();true`)
+  await waitFor(`browserTab.error.includes('Only HTTPS')`)
+  assert.equal(await evaluate(`gatewayCalls.some(x=>x.op==='navigate')`),false)
+  await evaluate(`const address=browserRoot.querySelector('#browser-address');address.value='https://example.org';address.dispatchEvent(new Event('input'));address.form.requestSubmit();true`)
+  await waitFor(`browserTab.remote.url==='https://example.org/'&&!browserTab.busy`)
+  await resize(390,844)
+  assert.ok(await evaluate(`browserTab.getBoundingClientRect().width<=390`))
+  await evaluate(`[...browserRoot.querySelectorAll('button')].find(x=>x.textContent.trim()==='Stop').click();true`)
+  await waitFor(`!browserTab.remote.active&&!browserTab.busy`)
+  assert.equal(await evaluate(`browserTab.frame`),'')
+  await evaluate(`location.hash='#!/explorer';true`)
+  await waitFor('!browserTab.isConnected')
+  assert.equal(await evaluate('browserTab.paired'),false)
+  assert.equal(await evaluate('browserTab.frame'),'')
+  assert.deepEqual(errors,[])
+})
+
 test('normal H3 Chat route verifies contacts, exchanges real encrypted files and clears temporary session', {
   skip: !runShellUiTests, timeout: 30000
 }, async t => {

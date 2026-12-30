@@ -45,11 +45,12 @@ const navigation = [
   { route: 'stats', label: 'Node activity', icon: 'analytics', group: 'Network' },
   { route: 'editor', label: 'Contracts', icon: 'edit_note', group: 'Tools & community' },
   { route: 'chat', label: 'Chat', icon: 'chat', group: 'Tools & community' },
+  { route: 'browser', label: 'Browser', icon: 'language', group: 'Tools & community' },
   { route: 'faucet', label: 'Testnet faucet', icon: 'water_drop', group: 'Tools & community' },
   { route: 'settings', label: 'Settings', icon: 'settings', group: 'Preferences' }
 ]
-const h3Supported = new Set(['wallet','address-book','identity','explorer','stats','settings','validator','chat','editor'])
-const routeAvailable = route => getSelectedNetwork().key !== 'h3' || h3Supported.has(route)
+const h3Supported = new Set(['wallet','address-book','identity','explorer','stats','settings','validator','chat','editor','browser'])
+const routeAvailable = route => route === 'browser' ? getSelectedNetwork().key === 'h3' : getSelectedNetwork().key !== 'h3' || h3Supported.has(route)
 const walletRoutes = ['wallet', 'dex', 'identity', 'chat', 'validator', 'faucet']
 
 interface SyncProgress {
@@ -1132,6 +1133,7 @@ class AppShell extends LiteElement {
           <span name="analytics">@symbol-analytics</span>
           <span name="contacts">@symbol-contacts</span>
           <span name="chat">@symbol-chat</span>
+          <span name="language">@symbol-language</span>
           <span name="database">@symbol-database</span>
           <span name="history">@symbol-history</span>
           <span name="mood">@symbol-mood</span>
