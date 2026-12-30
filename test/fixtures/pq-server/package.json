@@ -9,7 +9,7 @@
     "ws": "^8.23.0"
   },
   "scripts": {
-    "pq:wallet:init": "leofcoin pq-wallet-init",
+    "pq:wallet:init": "leofcoin pq-wallet-init --network leofcoin:pq",
     "pq:node": "leofcoin node --network leofcoin:pq --experimental-pq-network --no-endpoints --no-shell",
     "pq:validator": "leofcoin validator --network leofcoin:pq --experimental-pq-network --no-endpoints --no-shell"
   }
