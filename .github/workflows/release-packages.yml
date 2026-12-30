@@ -121,6 +121,10 @@ jobs:
       - run: npm ci
       - name: Validate publishable workspace graph
         run: node --test test/release-dependencies.test.js test/release-stage.test.js
+      - name: Build release artifacts from the qualified commit
+        run: npm run build:core
+      - name: Verify the packed standalone launcher and release dependency graph
+        run: npm run test:package -w @leofcoin/launch-chain
       - name: Stage pending npm packages for review
         env:
           RELEASE_PACKAGES: ${{ inputs.packages }}
