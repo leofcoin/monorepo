@@ -20,7 +20,7 @@
   "devDependencies": {
     "@leofcoin/binary": "^1.1.0",
     "@leofcoin/endpoint-clients": "^0.4.0",
-    "@leofcoin/lib": "1.5.0-h3.3",
+    "@leofcoin/lib": "1.5.0-h3.4",
     "@leofcoin/messages": "^2.0.0",
     "@leofcoin/multi-wallet": "^4.0.1",
     "@leofcoin/utils": "^1.1.45",

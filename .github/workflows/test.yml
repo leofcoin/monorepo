@@ -96,6 +96,16 @@ jobs:
           test -d "${LEOFCOIN_PQ_H3_WALLET_PACKAGE_DIR:?Missing verified installed H3 wallet provider}"
           node --test test/h3-cli-transfer.test.js
 
+      - name: Verify ordinary native H3 gateway and private Browser control (isolated)
+        timeout-minutes: 5
+        env:
+          LEOFCOIN_TEST_NATIVE_GATEWAY: '1'
+          LEOFCOIN_TEST_GATEWAY_PUBLIC: '0'
+          CHROME_BIN: ''
+        run: |
+          test -d "${LEOFCOIN_PQ_H3_WALLET_PACKAGE_DIR:?Missing verified installed H3 wallet provider}"
+          node --test --test-concurrency=1 test/h3-native-browser-gateway.test.js test/h3-browser-control.test.js
+
       # Keep browser failures visible without preventing the chain's distributed
       # recovery/consensus checks from being executed first.
       - name: Test browser wallet and passkey unlock
