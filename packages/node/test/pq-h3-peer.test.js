@@ -9,7 +9,7 @@ import Server from '@netpeer/swarm/server'
 import {makeFixture} from './pq-h3-peer-fixture.js'
 const dir=process.env.LEOFCOIN_PQ_H3_WALLET_PACKAGE_DIR
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
-test('actual Swarm SPQ peers independently execute H3 history and re-serve it without HTTP backend',{skip:!dir,timeout:60000},async t=>{
+test('actual Swarm SPQ peers independently sync and recover after Star retry exhaustion without restarting peers',{skip:!dir,timeout:120000},async t=>{
  const fixture=await makeFixture(dir,34),tmp=await mkdtemp(join(tmpdir(),'h3-p2p-')),file=join(tmp,'fixture.json'),wire=x=>Buffer.from(x).toString('base64')
  const children=[]
  let star
@@ -27,7 +27,7 @@ test('actual Swarm SPQ peers independently execute H3 history and re-serve it wi
  })
  await writeFile(file,JSON.stringify({...fixture,genesisBytes:wire(fixture.genesisBytes),records:fixture.records.map(wire),next:wire(fixture.next),invalid:wire(fixture.invalid)}))
  star=new Server(0);await star.ready
- const starURL='ws://127.0.0.1:'+star.address().port
+ const starPort=star.address().port,starURL='ws://127.0.0.1:'+starPort
  async function peer(seed=false){
   const child=fork(new URL('../scripts/fixtures/pq-h3-peer-child.mjs',import.meta.url),[],{env:{...process.env,H3_PEER_FIXTURE:file,H3_PEER_STAR:starURL,H3_PEER_SEED:seed?'1':'0'},stdio:['ignore','pipe','pipe','ipc']})
   children.push(child);child.stdout.resume();let errors='';child.stderr.on('data',d=>errors=(errors+d).slice(-2000));let id=0;const tasks=new Map()
@@ -45,4 +45,18 @@ test('actual Swarm SPQ peers independently execute H3 history and re-serve it wi
  const result=await b.call('submit',{peer:a.id,bytes:wire(fixture.next)});assert.equal(result.finalized,false);assert.equal(result.queued,true)
  const queue=await a.call('queue');assert.equal(queue.length,1);assert.equal(queue[0].id,result.id)
  await assert.rejects(b.call('submit',{peer:a.id,bytes:wire(fixture.invalid)}),/rejected/)
+ // Reproduce a real stopped/restarted Star, beyond the initial two reconnect
+ // attempts. All three native clients stay alive with the same PQ identity,
+ // wallet-independent certified replica and any queued signed transfer.
+ await star.close();await sleep(6000);star=new Server(starPort);await star.ready
+ let recovered=false
+ for(let n=0;n<100;n++){
+  const peers=await b.call('peers')
+  if(peers.includes(a.id)&&peers.includes(c.id)){
+   try{assert.deepEqual(await b.call('sync',{peer:a.id}),expectation);assert.deepEqual(await c.call('sync',{peer:b.id}),expectation);recovered=true;break}catch{}
+  }
+  await sleep(500)
+ }
+ assert.equal(recovered,true,'PQ peers must recover through the same chain after Star restart')
+ assert.equal((await a.call('queue'))[0].id,result.id)
 })

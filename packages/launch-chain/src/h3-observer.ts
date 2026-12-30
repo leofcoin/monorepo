@@ -36,20 +36,23 @@ export async function runH3ObserverCli(options:CliOptions){
  if(options.command==='node')await runH3WalletCli({command:'account',positionals:[],root:options.root,passwordFile:options.passwordFile,chainId,httpPort:false,wsPort:false,shell:false})
  globalThis.pubsub=new PubSub()
  const recordStorage=await openNativeCertifiedRecordStorage(join(resolve(homedir(),options.root??'.leofcoin/h3-lfc'),'certified',g.chainId.slice(-128)))
+ if(process.stderr.isTTY)process.stderr.write('Verifying local certified history…\n')
  const replica=await H3PeerReplica.open({genesisBytes:bytes,expectedChainId:g.chainId,recordStorage,workerURL:fileURLToPath(import.meta.resolve('@leofcoin/workers/machine-worker'))})
  let link,stopped=false
  const stop=()=>{stopped=true}
  process.once('SIGINT',stop);process.once('SIGTERM',stop)
  try{
+  if(process.stderr.isTTY&&stars.length)process.stderr.write('Connecting to authenticated PQ peers…\n')
   if(stars.length)link=await openH3PeerLink({replica,genesisBytes:bytes,expectedChainId:g.chainId,stars,allowLoopback:Boolean(options.genesisFile&&options.experimentalPqNetwork)})
   if(options.command==='transfer'){await runH3Transfer({options,genesis:g,replica,link,stopped:()=>stopped});return}
   if(options.command==='node')process.stdout.write(`H3 node (read-only, required PQ peer sessions): ${g.chainId}\n`)
-  let previous='',deadline=Date.now()+30000
+  let previous='',deadline=Date.now()+60000,lastProgressAt=0
   while(!stopped){
    const before=replica.count;let syncedCount=-1
    for(const id of (link?.peers??[]).slice(0,5))try{if(await link.syncFrom(id))syncedCount=replica.count}catch{}
    const synced=syncedCount===replica.count
-   if(replica.count>before)deadline=Date.now()+30000
+   if(replica.count>before)deadline=Date.now()+60000
+   if(!synced&&process.stderr.isTTY&&Date.now()-lastProgressAt>=2000){lastProgressAt=Date.now();process.stderr.write(link?.peers.length?`Verifying certified history: ${replica.count} records; ${link.peers.length} peers\n`:'Waiting for compatible authenticated peers…\n')}
    if(replica.tip){
     const height=String(replica.tip.index)
     if(options.command==='balance'&&synced){process.stdout.write(`balance: ${await replica.balance(options.positionals[0])} base units (certified height ${height})\n`);return}

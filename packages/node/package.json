@@ -55,7 +55,7 @@
     "@leofcoin/endpoint-clients": "^0.4.0",
     "@leofcoin/generate-account": "^2.1.0",
     "@leofcoin/identity-utils": "^1.0.2",
-    "@leofcoin/launch-chain": "0.7.0-h3.2",
+    "@leofcoin/launch-chain": "0.7.0-h3.3",
     "@leofcoin/lib": "1.5.0-h3.2",
     "@leofcoin/messages": "^2.0.0",
     "@leofcoin/pq-wallet": "8.0.0",

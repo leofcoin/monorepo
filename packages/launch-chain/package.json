@@ -1,6 +1,6 @@
 {
   "name": "@leofcoin/launch-chain",
-  "version": "0.7.0-h3.2",
+  "version": "0.7.0-h3.3",
   "description": "",
   "exports": {
     "./pq-defaults": "./pq-defaults.js",

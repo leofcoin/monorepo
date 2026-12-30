@@ -17,7 +17,7 @@ import * as A from '@leofcoin/lib/pq-h3-validator-admission'
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
 async function until(fn,label,ms=25000){const end=Date.now()+ms;while(Date.now()<end){try{const v=await fn();if(v)return v}catch{}await sleep(100)}throw Error('Timed out: '+label)}
 const dir=process.env.LEOFCOIN_H3_ADMISSION_WALLET_CANDIDATE
-test('normal browser Validator page signs real admission against separately pinned testnet, then displays certified stake and selection',{skip:!dir||!process.env.CHROME_BIN||process.env.H3_ADMISSION_BROWSER_TEST!=='1',timeout:150000},async t=>{
+test('normal browser Validator page signs real admission against separately pinned testnet, then displays certified stake and selection',{skip:!dir||!process.env.CHROME_BIN||process.env.H3_ADMISSION_BROWSER_TEST!=='1',timeout:210000},async t=>{
  const tmp=await realpath(await mkdtemp(join(tmpdir(),'h3-admission-ui-'))),wallets=[]
  let star,child,chrome,server,ws
  t.after(async()=>{ws?.close();chrome?.kill('SIGTERM');if(child&&child.exitCode===null){const p=once(child,'exit');child.kill();await p}server?.closeAllConnections();if(server)await new Promise(r=>server.close(r));await star?.close();wallets.forEach(w=>w.destroy());await sleep(300);await rm(tmp,{recursive:true,force:true})})
@@ -40,7 +40,7 @@ test('normal browser Validator page signs real admission against separately pinn
  }
  const zero=await record()
  star=new Server(0);await star.ready
- const starURL='ws://127.0.0.1:'+star.address().port,file=join(tmp,'peer.json'),fixtureProfile=join(tmp,'profile.json')
+ const starPort=star.address().port,starURL='ws://127.0.0.1:'+starPort,file=join(tmp,'peer.json'),fixtureProfile=join(tmp,'profile.json')
  await writeFile(file,JSON.stringify({genesisBytes:B(artifact),chainId:genesis.chainId,records:[B(zero)]}))
  await writeFile(fixtureProfile,JSON.stringify({genesisBase64:B(artifact),chainId:genesis.chainId,star:starURL}))
  // Never leave an isolated fixture compiled at the normal www output path.
@@ -78,9 +78,9 @@ test('normal browser Validator page signs real admission against separately pinn
   assert.equal(await js("(async()=>String(await chain.balanceOf("+JSON.stringify(candidate.selectedAccount)+")))()"),'1000')
   await until(()=>js(login+"?.shadowRoot?.querySelector('[data-route-action=import]')!=null"),'wallet import')
   await js("(()=>{const l="+login+";l.shadowRoot.querySelector('.wallet-password').value="+JSON.stringify(password)+";l.shadowRoot.querySelector('[data-route-action=import]').click();return true})()")
-  await until(()=>js(login+".shadowRoot.querySelector('[data-route=import] input')!=null"),'wallet import field')
+  await until(()=>js(login+".shadowRoot.querySelector('[data-route=import] .wallet-import-backup')!=null"),'wallet import field')
   await sleep(500)
-  await js("(()=>{const l="+login+";const q=l.shadowRoot.querySelector('[data-route=import]');q.querySelector('input').value="+JSON.stringify(JSON.stringify(profile))+";q.querySelector('custom-button').click();return true})()")
+  await js("(()=>{const l="+login+";const q=l.shadowRoot.querySelector('[data-route=import]');q.querySelector('.wallet-import-backup').value="+JSON.stringify(JSON.stringify(profile))+";q.querySelector('.wallet-import-confirm').click();return true})()")
   await until(()=>js(app+".wallet?.selectedAccount==="+JSON.stringify(candidate.selectedAccount)),'real candidate wallet imported')
   await js("(()=>{const l="+login+";if(l){l.mnemonicShowed=true;l.passwordShowed=true;l.dispatchEvent(new CustomEvent('login-dismiss',{bubbles:true,composed:true}))}location.hash='#!/validator';return true})()")
   await until(()=>js(view+"?.shadowRoot?.querySelector('#stake')!=null"),'normal validator view')
@@ -111,6 +111,12 @@ test('normal browser Validator page signs real admission against separately pinn
   assert.equal(claim.kind,'claim');assert.equal(claim.nonce,3)
   await command('append',{bytes:B(await record([claim]))})
   await until(()=>js(view+".h3Status?.stake===0n"),'certified claim shown')
+  assert.equal(await js("(async()=>String(await chain.balanceOf("+JSON.stringify(candidate.selectedAccount)+")))()"),'1000')
+  const beforeHeight=await js('chain.lastBlockHeight'),peerId=await js('globalThis.peernet?.peerId')
+  await star.close();await sleep(6000);star=new Server(starPort);await star.ready
+  await command('append',{bytes:B(await record())})
+  await until(()=>js("chain.state.sync==='synced'&&chain.lastBlockHeight>"+beforeHeight),'normal still-open browser automatically re-discovers peer and executes next certified block',75000)
+  assert.equal(await js('globalThis.peernet?.peerId'),peerId)
   assert.equal(await js("(async()=>String(await chain.balanceOf("+JSON.stringify(candidate.selectedAccount)+")))()"),'1000')
 
  }catch(e){console.error(errors.slice(-8));console.error(await js("({state:globalThis.chain?.state,login:"+login+"?.loginError,app:"+app+"?.nodeStartError,view:"+view+"?.shadowRoot?.innerText})").catch(()=>({})));throw e}
