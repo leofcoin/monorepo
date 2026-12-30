@@ -60,7 +60,7 @@
     "@leofcoin/multi-wallet": "10.0.0",
     "@leofcoin/networks": "^1.1.30",
     "@leofcoin/workers": "1.7.0-h3.3",
-    "@netpeer/swarm": "0.12.1",
+    "@netpeer/swarm": "0.12.2",
     "@noble/hashes": "2.4.0",
     "@noble/post-quantum": "0.7.1",
     "@scure/bip39": "^2.4.0",
