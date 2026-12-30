@@ -5,7 +5,7 @@ import { encodeValue,decodeValue } from '@leofcoin/binary'
 import {bytesToHex,hexToBytes} from '@noble/hashes/utils.js'
 import { assertPinnedPqH3Genesis,type PqH3Genesis } from '@leofcoin/lib/pq-h3-genesis'
 import { PQ_H3_ID_PREFIX,PQ_H3_MAX_TRANSACTION_BYTES,PQ_H3_HEIGHT_LIMIT,assertPqH3Id } from '@leofcoin/lib/pq-h3-profile'
-import type {H3MembershipRoster} from '@leofcoin/lib/pq-h3-validator-admission'
+import type {H3Membership,H3MembershipRoster} from '@leofcoin/lib/pq-h3-validator-admission'
 import { assertPqH3Address } from '@leofcoin/lib/pq-h3-address'
 import { verifyH3Transaction,verifiedH3TransactionBytes,assertH3DeploymentAdmissible,type VerifiedH3Transaction } from '@leofcoin/lib/pq-h3-transactions'
 import { H3_MAX_BLOCK_BYTES,H3_MAX_VOTE_BYTES,H3_MAX_CERTIFICATE_BYTES,H3_MAX_BLOCK_TRANSACTIONS,H3_MAX_ROUND_PROPOSAL_BYTES,
@@ -114,6 +114,19 @@ type Snapshot=Awaited<ReturnType<PqH3Ledger['snapshot']>>
 const sorted=(votes:Vote[])=>[...votes].sort((a,b)=>a.from<b.from?-1:a.from>b.from?1:0)
 const roundsKey=(r:bigint)=>String(r)
 const timeoutMs=5000, voteTimeoutMs=2500
+export const H3_IDLE_HEARTBEAT_MS=30000
+const epochProgressMs=1000
+/** Scheduling only: accelerate an epoch when certified membership has pending
+ * seat replacement or unbonding work. Never use local time to validate blocks
+ * or derive the committee; that remains exclusively certified replay. */
+export function h3HeartbeatDelay(membership:H3Membership|undefined,unbondingEpochs:number|undefined){
+  if(!membership||unbondingEpochs===undefined)return H3_IDLE_HEARTBEAT_MS
+  const ranked=[...membership.candidates].filter(c=>!c.exitRequested).sort((a,b)=>a.stake!==b.stake?(a.stake>b.stake?-1:1):a.bondedAt!==b.bondedAt?(a.bondedAt<b.bondedAt?-1:1):a.account<b.account?-1:a.account>b.account?1:0)
+  const desired=ranked.slice(0,membership.committee.length).map(c=>c.account)
+  const seatCanChange=desired.some(a=>!membership.committee.includes(a))&&membership.committee.some(a=>!desired.includes(a))
+  const awaitingUnbond=membership.candidates.some(c=>c.exitRequested&&c.removedAt!==null&&!membership.committee.includes(c.account)&&membership.epoch<c.removedAt+BigInt(unbondingEpochs))
+  return seatCanChange||awaitingUnbond?epochProgressMs:H3_IDLE_HEARTBEAT_MS
+}
 /** No externally supplied round transition, checkpoint, quorum or private
  * key sharing. Trusted transport adapter is deliberately separate so the
  * fixture can use real pinned native TLS without importing legacy Node. */
@@ -259,9 +272,15 @@ export class PqH3PrivateConsensus {
       else check(c&&c.exitRequested&&c.removedAt!==null&&!m.committee.includes(tx.from)&&m.epoch>=c.removedAt+BigInt(p.unbondingEpochs),'H3 claim not admissible')
     }
   }
+  #activate(){
+    // An idle round may be much older than its original propose timeout.
+    // Start the full timeout when real work/heartbeat first activates it,
+    // never extend an already-running consensus round on duplicate traffic.
+    if(!this.#active){this.#active=true;this.#deadline=Date.now()+timeoutMs}
+  }
   #admit(bytes:Uint8Array){
     const tx=verifyH3Transaction(this.#genesis,bytes);this.#checkTx(tx)
-    this.#pool.admit(tx,this.#nonce(tx.from));this.#pending.set(tx.id,tx);this.#active=true
+    this.#pool.admit(tx,this.#nonce(tx.from));this.#pending.set(tx.id,tx);this.#activate()
     return tx.id
   }
   submit(bytes:Uint8Array){
@@ -273,7 +292,7 @@ export class PqH3PrivateConsensus {
     await this.#refresh()
     const state=await this.#journal.state()
     this.#context=await this.#ledger.proofContextAt(state.height)
-    this.#nextBlockAt=Date.now()+1000
+    this.#nextBlockAt=Date.now()+h3HeartbeatDelay(this.#state.membership,this.#genesis.validatorPolicy?.unbondingEpochs)
     this.#height=state.height;this.#round=state.round;this.#votes.clear();this.#proposals.clear();this.#validRemembered.clear();this.#wanted.clear()
     this.#active=this.#height===0n||this.#pending.size>0
     if(this.#context.committee.includes(this.#account))await this.#enterRound(state.round)
@@ -319,7 +338,7 @@ export class PqH3PrivateConsensus {
     const key=roundsKey(body.round),old=this.#proposals.get(key)
     if(old){check(old.block.id===block.id&&same(old.body.proposal,body.proposal),'Conflicting H3 proposal at same round');return}
     await this.#ledger.preview(body)
-    this.#proposals.set(key,{block,body});this.#active=true
+    this.#proposals.set(key,{block,body});this.#activate()
   }
   #current(id?:string){const p=this.#proposals.get(roundsKey(this.#round));return p&&(!id||p.block.id===id)?p:undefined}
   async #findBody(id:string,round:bigint){
@@ -407,7 +426,7 @@ export class PqH3PrivateConsensus {
   }
   async #drive(){
     if(!this.#running||this.#fatal||this.#closed||!this.#context.committee.includes(this.#account))return
-    if(this.#genesis.validatorPolicy&&!this.#active&&Date.now()>=this.#nextBlockAt){this.#active=true;this.#deadline=Date.now()+timeoutMs}
+    if(this.#genesis.validatorPolicy&&!this.#active&&Date.now()>=this.#nextBlockAt)this.#activate()
     if(await this.#tryCommit())return
     const higher=this.#higher()
     if(higher){await this.#journal.catchUp(higher.round,higher.proof);this.#roundChanges++;this.#active=true;await this.#enterRound(higher.round)}

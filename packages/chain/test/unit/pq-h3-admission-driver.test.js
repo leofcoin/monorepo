@@ -13,15 +13,15 @@ import PubSub from '@vandeurenglenn/little-pubsub'
 import {ml_dsa87} from '@noble/post-quantum/ml-dsa.js'
 import {PqH3Ledger} from '@leofcoin/chain/pq-h3-ledger'
 import {PqH3ValidatorJournal} from '@leofcoin/chain/pq-h3-validator-journal'
-import {PqH3PrivateConsensus,decodePqH3PrivateWire} from '@leofcoin/chain/pq-h3-private-consensus'
+import {PqH3PrivateConsensus,decodePqH3PrivateWire,H3_IDLE_HEARTBEAT_MS} from '@leofcoin/chain/pq-h3-private-consensus'
 import {pqH3Address} from '@leofcoin/lib/pq-h3-address'
 import {createPqH3Genesis,encodePqH3Genesis,validatePqH3Genesis} from '@leofcoin/lib/pq-h3-genesis'
 import {PQ_H3_NETWORK,PQ_H3_SCHEME,pqH3SignatureContext} from '@leofcoin/lib/pq-h3-profile'
-import {verifiedH3TransactionBytes} from '@leofcoin/lib/pq-h3-transactions'
+import {verifiedH3TransactionBytes,encodeH3UnsignedTransfer,signH3Transfer} from '@leofcoin/lib/pq-h3-transactions'
 import * as C from '@leofcoin/lib/pq-h3-consensus'
 import * as A from '@leofcoin/lib/pq-h3-validator-admission'
 
-test('five independent H3 consensus drivers, durable journals and workers join and leave on a certified epoch', {timeout:90000}, async t=>{
+test('five independent H3 consensus drivers, durable journals and workers join and leave on a certified epoch', {timeout:145000}, async t=>{
  const temp=await realpath(await mkdtemp(join(tmpdir(),'h3-admission-driver-')))
  const walletProvider=process.env.LEOFCOIN_H3_ADMISSION_WALLET_CANDIDATE
  const wallets=walletProvider?Array.from({length:5},(_,i)=>i):undefined
@@ -92,6 +92,7 @@ test('five independent H3 consensus drivers, durable journals and workers join a
   assert.fail('Consensus did not make expected progress: '+JSON.stringify((await Promise.all(nodes.map(n=>n.driver.status()))).map(s=>({tip:String(s.tip.index),fatal:s.fatal,round:String(s.round),step:s.step,received:s.received,rejected:s.rejected,pending:s.pending,active:s.validatorActive}))))
  }
  const action=(kind,amount,nonce)=>A.signH3Admission(g,A.encodeH3Admission({kind,account:accounts[4],amount,nonce,timestamp:1}),signers[4])
+ const move=async nonce=>verifiedH3TransactionBytes(await signH3Transfer(g,encodeH3UnsignedTransfer({from:accounts[0],recipient:accounts[1],amount:1n,nonce,timestamp:1}),signers[0]))
  assert.equal((await nodes[4].driver.status()).validatorActive,false)
  await assert.rejects(nodes[4].journal.prevoteNil(),/Inactive/)
  for(const n of nodes)n.driver.start()
@@ -102,14 +103,22 @@ test('five independent H3 consensus drivers, durable journals and workers join a
  const removed=accounts.slice(0,4).find(a=>!status[0].snapshot.membership.committee.includes(a))
  assert(removed);const removedIndex=accounts.indexOf(removed)
  await assert.rejects(nodes[removedIndex].journal.prevoteNil(),/Inactive/)
- await poll(s=>s.every(x=>x.tip.index>=4n))
+ const idleHeight=status[0].tip.index
+ // Well past the stale five-second proposal deadline, but well before the
+ // 30-second heartbeat: no unnecessary empty block, then instant tx activation.
+ await delay(6500)
+ assert((await Promise.all(nodes.map(n=>n.driver.status()))).every(x=>x.tip.index===idleHeight),'idle validators produced early blocks')
+ await nodes[0].driver.submit(await move(1))
+ await poll(s=>s.every(x=>x.tip.index>idleHeight&&x.snapshot.nonces.some(([a,n])=>a===accounts[0]&&n===1)),12000)
  assert(messages.some(m=>m.from===accounts[4]&&m.wire.kind==='precommit'),'new validator never emitted a precommit')
  // Restart a joined validator using its actual durable proof prefix and journal.
  await nodes[4].driver.close();peers.delete(accounts[4]);nodes[4]=await launch(4,true);nodes[4].driver.start()
- await poll(s=>s.every(x=>x.tip.index>=5n)&&s[4].validatorActive)
+ await nodes[0].driver.submit(await move(2))
+ await poll(s=>s.every(x=>x.snapshot.nonces.some(([a,n])=>a===accounts[0]&&n===2))&&s[4].validatorActive,15000)
  // Two of the active four cannot certify a new block.
  const active=(await nodes[4].driver.status()).snapshot.membership.committee
  blocked.add(active[0]);blocked.add(active[1])
+ await nodes[accounts.indexOf(active[2])].driver.submit(await move(3))
  // Allow in-flight frames to settle, then ensure two isolated seats cannot finalize.
  await delay(1000)
  const frozen=await Promise.all(nodes.map(n=>n.driver.status()))
@@ -117,7 +126,7 @@ test('five independent H3 consensus drivers, durable journals and workers join a
  const stalled=await Promise.all(nodes.map(n=>n.driver.status()))
  assert(stalled.every((x,i)=>x.tip.index===frozen[i].tip.index))
  blocked.clear()
- await poll(s=>s.every((x,i)=>x.tip.index>stalled[i].tip.index),30000)
+ await poll(s=>s.every((x,i)=>x.tip.index>stalled[i].tip.index&&x.snapshot.nonces.some(([a,n])=>a===accounts[0]&&n===3)),30000)
  const exit=await action('exit',0n,2);await nodes[4].driver.submit(verifiedH3TransactionBytes(exit))
  status=await poll(s=>s.every(x=>!x.snapshot.membership.committee.includes(accounts[4])),30000)
  assert(status.every(x=>x.snapshot.membership.candidates.find(c=>c.account===accounts[4]).exitRequested))
@@ -127,4 +136,10 @@ test('five independent H3 consensus drivers, durable journals and workers join a
  const claim=await action('claim',0n,3);await nodes[4].driver.submit(verifiedH3TransactionBytes(claim))
  status=await poll(s=>s.every(x=>!x.snapshot.membership.candidates.some(c=>c.account===accounts[4])),30000)
  assert(status.every(x=>x.snapshot.snapshot.states[g.addresses.nativeToken].balances[accounts[4]]===1000n))
+ // The idle network still emits an occasional certified heartbeat. It is not
+ // a permanent no-empty rule and needs no new transaction to keep epochs alive.
+ const afterClaim=status[0].tip.index,start=Date.now()
+ const heartbeat=await poll(s=>s.every(x=>x.tip.index>afterClaim),H3_IDLE_HEARTBEAT_MS+12000)
+ assert(Date.now()-start>=H3_IDLE_HEARTBEAT_MS-3000,'unexpected rapid idle block after completed claim')
+ assert(heartbeat.every(x=>x.snapshot.snapshot.states[g.addresses.nativeToken].balances[accounts[4]]===1000n))
 })
