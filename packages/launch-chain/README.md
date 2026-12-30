@@ -1,8 +1,27 @@
 # @leofcoin/launch-chain
 
-## Default: experimental PQ testnet
+## Default H3 compact-address testnet
 
-Node.js 24.15+ on Linux/macOS. From 0.6.0, `leofcoin node`, `leofcoin validator`,
+The H3 prerelease selects H3 by default. The separate legacy network below is NOT H3. Its long `lfc-pql:` account is not a
+compact H3 account and cannot be shortened or converted on that chain.
+In the H3-admission development checkout, use:
+
+```sh
+leofcoin account # initializes a fresh H3 wallet with a generated private password if needed
+leofcoin node # read-only certified H3 P2P observer
+leofcoin validator --initialize # explicit new H3 journal; never resets
+leofcoin validator # use existing H3 operator config
+```
+
+These offline commands use an independent `~/.leofcoin/h3-lfc` root and an
+exact npm wallet dependency. H3 validator participation uses the separate
+native H3 operator runtime documented in `docs/h3-validator-admission.md`,
+not the legacy validator below. These H3 launcher changes are not yet a
+published launcher release.
+
+## Explicit legacy experimental PQ testnet
+
+Node.js 24.15+ on Linux/macOS. The stable legacy version (0.6.x) uses `leofcoin node`, `leofcoin validator`,
 `launch()`, `startNode()` and `startValidator()` use the same pinned
 `leofcoin:pq` genesis. The chain ID is
 `lfc:163ff1f7b05b95065a93d691f6873418ee4c603011ff5503b972d739a71f5407`.

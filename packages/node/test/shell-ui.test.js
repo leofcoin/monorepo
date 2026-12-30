@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createServer } from 'node:http'
-import { readFile, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { readFile, mkdtemp, rm, writeFile, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { resolve, join, extname, sep } from 'node:path'
-import { fork, spawn } from 'node:child_process'
+import { fork, spawn, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import { encodeWire, BINARY_CONTENT_TYPE } from '@leofcoin/binary'
@@ -284,7 +284,8 @@ test('Spaces UI joins, manages moderator channels, keeps histories separate and 
   await memberWait(`chat.messages.some(message=>message.text==='Only in development')`)
   assert.equal(await member.evaluate(`chat.shadowRoot.querySelector('.messages').textContent.includes('Only in development')`),true)
   assert.equal(await member.evaluate(`chat.shadowRoot.querySelector('.messages').textContent.includes('Hello, invited member!')`),false)
-  await member.evaluate(`chat.shadowRoot.querySelector('[data-channel="general"]').click();await chat.updateComplete;
+  assert.equal(await member.evaluate(`Boolean(chat.shadowRoot.querySelector('[aria-label="Current Space channel"]'))`), true)
+  await member.evaluate(`const selectChannel=chat.shadowRoot.querySelector('[aria-label="Current Space channel"]');selectChannel.value='general';selectChannel.dispatchEvent(new Event('change'));await chat.updateComplete;
     const input=chat.shadowRoot.querySelector('.composer textarea');input.value='General draft';input.dispatchEvent(new Event('input'));
     chat.shadowRoot.querySelector('[data-channel="${developmentId}"]').click();await chat.updateComplete;true`)
   assert.equal(await member.evaluate('chat.draft'),'')
@@ -370,6 +371,12 @@ test('chat has compact safe messages, conversation drafts, accessible settings a
   assert.equal(await evaluate(`chat.shadowRoot.querySelectorAll('.day').length`), 1)
   assert.equal(await evaluate(`chat.shadowRoot.querySelector('.sidebar').textContent.includes('Offline delivery')`), false)
   assert.equal(await evaluate(`chat.shadowRoot.querySelector('dialog') === null`), true)
+  await evaluate(`chat.conversationFilter = 'direct';await chat.updateComplete;true`)
+  assert.equal(await evaluate(`chat.shadowRoot.querySelectorAll('.space-item').length`), 0)
+  await evaluate(`chat.conversationFilter = 'space';await chat.updateComplete;true`)
+  assert.equal(await evaluate(`chat.shadowRoot.querySelectorAll('.friend-item').length`), 0)
+  await evaluate(`chat.conversationFilter = 'all';await chat.updateComplete;true`)
+  assert.equal(await evaluate(`chat.shadowRoot.querySelector('.contact-actions').textContent.includes('Share my chat ID')`), true)
   if (process.env.LFC_UI_SCREENSHOTS) {
     const shot = await call('Page.captureScreenshot', { format: 'png' })
     await writeFile(join(process.env.LFC_UI_SCREENSHOTS, 'chat-desktop.png'), Buffer.from(shot.data, 'base64'))
@@ -377,6 +384,16 @@ test('chat has compact safe messages, conversation drafts, accessible settings a
   await click(`chat.shadowRoot.querySelector('.friend-item')`)
   await evaluate(`await chat.updateComplete; true`)
   assert.equal(await evaluate(`chat.shadowRoot.querySelectorAll('img').length`), 0)
+  await evaluate(`chat.devices=[...chat.devices,{account:'fixture-alice',peerId:'alice-other-peer',deviceId:'alice-other-device'}];chat.friends=[...chat.friends,'alice-other-peer'];await chat.updateComplete;true`)
+  assert.equal(await evaluate(`chat.shadowRoot.querySelectorAll('.friend-item').length`),2,'one conversation per proven account')
+  assert.equal(await evaluate(`chat.shadowRoot.querySelectorAll('[aria-label="Recipient device"] option').length`),2)
+  await evaluate(`chat.selectedDeviceId='fixture-bob-device';chat.draft='Wrong-device guard';await chat.updateComplete;true`)
+  assert.equal(await evaluate(`chat.shadowRoot.querySelector('.send').disabled`),true,'stale selection cannot send to another contact')
+  await evaluate(`chat.selectedDeviceId='fixture-alice-device';chat.draft='';await chat.updateComplete;true`)
+  await evaluate(`chat.shadowRoot.querySelector('[aria-label="Conversation settings"]').click();await chat.updateComplete;true`)
+  assert.equal(await evaluate(`chat.shadowRoot.querySelector('dialog').textContent.includes('Contact details')`),true)
+  assert.equal(await evaluate(`chat.shadowRoot.querySelector('dialog').textContent.includes('Verified account')`),true)
+  await evaluate(`chat.shadowRoot.querySelector('[aria-label="Close dialog"]').click();await chat.updateComplete;true`)
   assert.equal(await evaluate(`chat.shadowRoot.querySelector('.message-state').textContent`), 'Pending delivery')
   await evaluate(`chat.shadowRoot.querySelector('textarea').value = 'Only for Alice';
     chat.shadowRoot.querySelector('textarea').dispatchEvent(new Event('input', {bubbles:true}));
@@ -520,7 +537,149 @@ test('legacy PQ browser wallet negotiates SPQ and syncs its pinned ledger with a
   assert.deepEqual(errors, [])
 })
 
-async function createShellFixture(t, pqPort) {
+test('normal H3 Chat route verifies contacts, exchanges real encrypted files and clears temporary session', {
+  skip: !runShellUiTests, timeout: 30000
+}, async t => {
+  const { PqH3Wallet } = await import('@leofcoin/multi-wallet/pq-h3')
+  const { publicChainId } = await import('@leofcoin/lib/pq-h3-public-profile')
+  const { H3ChatSession, verifyH3ChatCertificate } = await import('../src/controllers/pq-h3-chat.js')
+  const alice = PqH3Wallet.fromSeed(new Uint8Array(64).fill(111)), bob = PqH3Wallet.fromSeed(new Uint8Array(64).fill(112))
+  t.after(() => { alice.destroy(); bob.destroy() })
+  alice.bindChainId(publicChainId); bob.bindChainId(publicChainId)
+  const password = 'isolated-H3-chat-ui-password', profile = await alice.exportProfile(password)
+  const bobSession = new H3ChatSession(bob, publicChainId); t.after(() => bobSession.destroy())
+  const { evaluate, waitFor, resize, errors } = await createShellFixture(t)
+  // The actual login opens an encrypted synthetic H3 wallet; networking is
+  // never started by this fixture. Capture only the explicitly downloaded files.
+  await evaluate(`localStorage.setItem('leofcoin:selected-network:v2','h3');
+    const fixtureData = new Map(Object.entries({ identity: JSON.stringify(${JSON.stringify(profile)}),
+      accounts: JSON.stringify([['H3 account',${JSON.stringify(profile.address)},${JSON.stringify(profile.address)}]]),
+      selectedAccount: ${JSON.stringify(profile.address)}, selectedAccountIndex:'0' }));
+    globalThis.pqWalletStore = { has:async key=>fixtureData.has(key),get:async key=>new TextEncoder().encode(fixtureData.get(key)),put:async(key,value)=>fixtureData.set(key,value) };
+    globalThis.loginChat=document.createElement('login-screen');document.body.append(loginChat);
+    loginChat.loadChain=async()=>{};void loginChat.requestLogin(true);true`)
+  await waitFor(`loginChat.shown && loginChat.shadowRoot.querySelector('[data-route-action="login"]')`)
+  await evaluate(`loginChat.shadowRoot.querySelector('.wallet-password').value=${JSON.stringify(password)};
+    loginChat.shadowRoot.querySelector('[data-route-action="login"]').click();true`)
+  await waitFor(`!loginChat.busy && !loginChat.shown && shell.wallet?.selectedAccount===${JSON.stringify(profile.address)}`)
+  await evaluate(`globalThis.downloads=[];URL.createObjectURL=blob=>{downloads.push(blob);return 'blob:fixture'};
+    URL.revokeObjectURL=()=>{};HTMLAnchorElement.prototype.click=()=>{};location.hash='#!/chat';true`)
+  await waitFor(`shell.shadowRoot.querySelector('chat-view')?.shadowRoot?.querySelector('h3-chat-panel')?.shadowRoot`)
+  await evaluate(`globalThis.panel=shell.shadowRoot.querySelector('chat-view').shadowRoot.querySelector('h3-chat-panel');
+    globalThis.btn=text=>[...panel.shadowRoot.querySelectorAll('button')].find(button=>button.textContent.trim()===text);
+    await panel.updateComplete;btn('Create chat device').click();true`)
+  await waitFor('panel.active && !panel.busy')
+  assert.equal(await evaluate(`panel.shadowRoot.textContent.includes('Public live chat and group Spaces are not enabled')`),true)
+  assert.equal(await evaluate(`panel.shadowRoot.querySelector('#own-address').value`),profile.address)
+  await evaluate(`btn('Download public certificate (.bin)').click();true`)
+  await waitFor('downloads.length===1 && !panel.busy')
+  const aliceCert=Uint8Array.from(await evaluate(`Array.from(new Uint8Array(await downloads[0].arrayBuffer()))`))
+  assert.equal(verifyH3ChatCertificate(aliceCert,publicChainId,profile.address).address,profile.address)
+  await evaluate(`globalThis.setFile=(input,bytes)=>{const d=new DataTransfer();d.items.add(new File([Uint8Array.from(bytes)],'test.bin'));input.files=d.files;input.dispatchEvent(new Event('change'))};
+    const addr=panel.shadowRoot.querySelector('.contact-form input[autocomplete=off]');addr.value=${JSON.stringify(bob.selectedAccount)};addr.dispatchEvent(new Event('input'));
+    setFile(panel.shadowRoot.querySelector('.contact-form input[type=file]'),${JSON.stringify(Array.from(bobSession.certificate))});await panel.updateComplete;true`)
+  assert.equal(await evaluate(`btn('Verify & add contact').disabled`),true,'independent address confirmation is explicit')
+  await evaluate(`panel.shadowRoot.querySelector('.contact-form input[type=checkbox]').click();await panel.updateComplete;btn('Verify & add contact').click();true`)
+  await waitFor('panel.contacts.length===1 && !panel.busy')
+  const outgoing='Hello H3 🔐 <img src=x onerror=alert(1)>'
+  await evaluate(`const text=panel.shadowRoot.querySelector('.composer textarea');text.value=${JSON.stringify(outgoing)};text.dispatchEvent(new Event('input'));await panel.updateComplete;panel.shadowRoot.querySelector('.composer').requestSubmit();true`)
+  await waitFor('downloads.length===2 && !panel.busy')
+  const cipher=Uint8Array.from(await evaluate(`Array.from(new Uint8Array(await downloads[1].arrayBuffer()))`))
+  assert.equal((await bobSession.open(aliceCert,profile.address,cipher)).message,outgoing)
+  assert.equal(await evaluate(`panel.shadowRoot.querySelector('.messages img')===null`),true)
+  assert.equal(await evaluate(`panel.shadowRoot.querySelector('.messages').textContent.includes('not delivered')`),true)
+  const incoming=await bobSession.seal(aliceCert,profile.address,'Reply from the verified contact')
+  await evaluate(`setFile(panel.shadowRoot.querySelector('#reply-file'),${JSON.stringify(Array.from(incoming))});await panel.updateComplete;panel.shadowRoot.querySelector('.incoming').requestSubmit();true`)
+  await waitFor('panel.contacts[0]?.messages.length===2 && !panel.busy')
+  assert.equal(await evaluate(`panel.shadowRoot.querySelector('.messages').textContent.includes('Reply from the verified contact')`),true)
+  for(const width of [320,390,1280]) {
+    await resize(width)
+    assert.equal(await evaluate(`panel.scrollWidth<=panel.clientWidth`),true,`H3 chat should fit ${width}px`)
+  }
+  await evaluate(`window.dispatchEvent(new Event('pagehide'));await panel.updateComplete;true`)
+  assert.equal(await evaluate(`panel.active || panel.contacts.length!==0`),false,'pagehide also destroys temporary session')
+  await evaluate(`btn('Create chat device').click();true`)
+  await waitFor('panel.active && !panel.busy')
+  await evaluate(`location.hash='#!/wallet';true`)
+  await waitFor('!panel.isConnected && !panel.active')
+  assert.equal(await evaluate(`panel.contacts.length===0`),true)
+  assert.deepEqual(errors,[])
+})
+
+test('CLI encrypted H3 wallet QR imports in the normal browser after explicit password and confirmation', {
+  skip: !runShellUiTests, timeout: 30000
+}, async t => {
+  const { publicChainId }=await import('@leofcoin/lib/pq-h3-public-profile')
+  const { PqH3Wallet }=await import('@leofcoin/multi-wallet/pq-h3')
+  const QRCode=(await import('qrcode')).default
+  const dir=await realpath(await mkdtemp(join(tmpdir(),'h3-qr-ui-')));t.after(()=>rm(dir,{recursive:true,force:true}))
+  const root=join(dir,'wallet'),png=join(dir,'wallet.png'),cli=fileURLToPath(new URL('../../launch-chain/exports/cli.js',import.meta.url))
+  execFileSync(process.execPath,[cli,'pq-wallet-init','--network','leofcoin:pq-research-h3','--root',root],{stdio:'pipe'})
+  execFileSync(process.execPath,[cli,'wallet-qr','--root',root,'--output',png],{stdio:'pipe'})
+  const profile=JSON.parse(await readFile(join(root,'h3-wallet.json'),'utf8')),password=(await readFile(join(root,'.h3-wallet-password'),'utf8')).trim()
+  assert.equal(profile.chainId,publicChainId)
+  const other=PqH3Wallet.fromSeed(new Uint8Array(64).fill(91));other.bindChainId('lfc-pq-research-h3:chain:'+'12'.repeat(64));t.after(()=>other.destroy())
+  const foreign=await QRCode.toBuffer(JSON.stringify(await other.exportProfile(password)),{type:'png',errorCorrectionLevel:'M',margin:4,scale:6})
+  const plaintext=await QRCode.toBuffer('word '.repeat(30),{type:'png',errorCorrectionLevel:'M',margin:4,scale:6})
+  // Feed Chromium's actual getUserMedia path a synthetic QR frame. No real camera access.
+  const cameraFile=join(dir,'camera.y4m'),modules=QRCode.create(JSON.stringify(profile),{errorCorrectionLevel:'M'}).modules
+  const w=1280,h=960,scale=Math.floor((h-80)/(modules.size+8)),x0=Math.floor((w-modules.size*scale)/2),y0=Math.floor((h-modules.size*scale)/2)
+  const frame=Buffer.alloc(w*h*3/2,128);frame.fill(235,0,w*h)
+  for(let y=0;y<modules.size;y++)for(let x=0;x<modules.size;x++)if(modules.get(y,x))for(let dy=0;dy<scale;dy++){const offset=(y0+y*scale+dy)*w+x0+x*scale;frame.fill(16,offset,offset+scale)}
+  await writeFile(cameraFile,Buffer.concat([Buffer.from(`YUV4MPEG2 W${w} H${h} F10:1 Ip A1:1 C420jpeg\nFRAME\n`),frame]),{mode:0o600})
+  const { evaluate, waitFor, resize, errors }=await createShellFixture(t,undefined,cameraFile)
+  await evaluate(`localStorage.setItem('leofcoin:selected-network:v2','h3');
+    globalThis.fixtureImportData=new Map();globalThis.pqWalletStore={has:async key=>fixtureImportData.has(key),get:async key=>new TextEncoder().encode(fixtureImportData.get(key)),put:async(key,value)=>fixtureImportData.set(key,value)};
+    globalThis.loginQr=document.createElement('login-screen');document.body.append(loginQr); loginQr.loadChain=async()=>{};void loginQr.requestLogin(false);true`)
+  const start=async()=>{
+    await waitFor(`loginQr.shown && !loginQr.busy && loginQr.shadowRoot.querySelector('[data-route-action="import"]')`)
+    await evaluate(`loginQr.shadowRoot.querySelector('.wallet-password').value=${JSON.stringify(password)};loginQr.shadowRoot.querySelector('[data-route-action="import"]').click();true`)
+    await waitFor(`loginQr.awaitingImportBackup && loginQr.shadowRoot.querySelector('.wallet-qr-file')`)
+  }
+  await start()
+  await evaluate(`globalThis.uploadQr=base64=>{const bytes=Uint8Array.from(atob(base64),s=>s.charCodeAt(0));const data=new DataTransfer();data.items.add(new File([bytes],'wallet.png',{type:'image/png'}));const input=loginQr.shadowRoot.querySelector('.wallet-qr-file');input.files=data.files;input.dispatchEvent(new Event('change'));return true};true`)
+  const upload=async bytes=>{
+    await evaluate(`uploadQr(${JSON.stringify(Buffer.from(bytes).toString('base64'))})`)
+    await waitFor('!loginQr.qrReadingImage && loginQr.qrImportStatus')
+  }
+  await upload(plaintext)
+  assert.match(await evaluate('loginQr.qrImportStatus'),/not a bounded encrypted H3 wallet/)
+  assert.equal(await evaluate(`fixtureImportData.size===0 && loginQr.shadowRoot.querySelector('.wallet-import-backup').value===''`),true)
+  await upload(foreign)
+  assert.match(await evaluate('loginQr.qrImportStatus'),/different H3 chain/)
+  assert.equal(await evaluate('fixtureImportData.size'),0)
+  await upload(await readFile(png))
+  assert.equal(await evaluate('loginQr.qrImportAddress'),profile.address)
+  assert.equal(await evaluate(`fixtureImportData.size===0 && loginQr.awaitingImportBackup`),true,'QR decoding alone must not import anything')
+  for(const width of [320,390,1280]) {
+    await resize(width)
+    const widthInfo=await evaluate(`(()=>{const root=loginQr.shadowRoot,hero=root.querySelector('hero-element');return {client:hero.clientWidth,scroll:hero.scrollWidth,children:[...root.querySelectorAll('.wallet-import,.wallet-import *')].filter(e=>e.scrollWidth>e.clientWidth+1).map(e=>[e.tagName,e.className,e.scrollWidth,e.clientWidth])}})()`);assert.equal(widthInfo.scroll<=widthInfo.client,true,`QR import should fit ${width}px: ${JSON.stringify(widthInfo)}`)
+  }
+  // Use the explicit Cancel control; no backup or password remains after it.
+  await evaluate(`[...loginQr.shadowRoot.querySelectorAll('.wallet-import button')].find(button=>button.textContent.trim()==='Cancel').click();true`)
+  await waitFor('!loginQr.busy && !loginQr.awaitingImportBackup')
+  assert.equal(await evaluate(`fixtureImportData.size===0 && loginQr.shadowRoot.querySelector('.wallet-import-backup').value==='' && loginQr.shadowRoot.querySelector('.wallet-password').value===''`),true)
+  await start()
+  await evaluate(`globalThis.fixtureCameraStreams=[];const getCamera=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);navigator.mediaDevices.getUserMedia=async(...args)=>{const stream=await getCamera(...args);fixtureCameraStreams.push(stream);return stream};
+    [...loginQr.shadowRoot.querySelectorAll('.wallet-qr-options button')].find(button=>button.textContent.trim()==='Scan wallet QR with camera').click();true`)
+  await waitFor('loginQr.qrCameraOpen || loginQr.qrImportAddress')
+  await waitFor(`loginQr.qrImportAddress===${JSON.stringify(profile.address)} && !loginQr.qrCameraOpen`,300)
+  await waitFor(`fixtureCameraStreams.length>0 && fixtureCameraStreams.every(stream=>stream.getTracks().every(track=>track.readyState==='ended'))`)
+  assert.equal(await evaluate('fixtureImportData.size'),0,'camera decoding also waits for confirmation')
+  assert.equal(await evaluate('loginQr.qrImportAddress'),profile.address)
+  await evaluate(`loginQr.shadowRoot.querySelector('.wallet-import-confirm').click();true`)
+  await waitFor(`!loginQr.busy && (!loginQr.shown || loginQr.loginError)`)
+  assert.equal(await evaluate('loginQr.loginError'),'')
+  assert.equal(await evaluate('shell.wallet.selectedAccount'),profile.address)
+  assert.equal(await evaluate(`JSON.parse(fixtureImportData.get('identity')).address`),profile.address)
+  assert.equal(await evaluate(`JSON.parse(fixtureImportData.get('identity')).chainId`),publicChainId)
+  const signer=await evaluate(`(await identityController.signer(shell.wallet.selectedAccount)).selectedAccount`)
+  assert.equal(signer,profile.address)
+  assert.equal(await evaluate(`loginQr.qrImportAddress==='' && loginQr.shadowRoot.querySelector('.wallet-import-backup').value===''`),true)
+  assert.deepEqual(errors,[])
+})
+
+async function createShellFixture(t, pqPort, cameraFile) {
   const root = resolve(fileURLToPath(new URL('../www/', import.meta.url)))
   const fixture = new URL('./shell-ui-fixture.html', import.meta.url)
   const server = createServer(async (request, response) => {
@@ -562,6 +721,8 @@ async function createShellFixture(t, pqPort) {
   const chrome = spawn(process.env.CHROME_BIN, [
     '--headless=new', '--no-first-run', '--no-default-browser-check',
     '--disable-background-networking', '--remote-debugging-port=0',
+    ...(cameraFile?['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream',
+      '--use-file-for-fake-video-capture='+cameraFile]:[]),
     // Both tabs in the Spaces fixture exchange and poll messages. Keep hidden
     // test tabs scheduled on CI, just like the foreground tab.
     '--disable-background-timer-throttling', '--disable-renderer-backgrounding',

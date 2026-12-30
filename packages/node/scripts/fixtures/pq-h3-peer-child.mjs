@@ -16,6 +16,8 @@ process.on('message',async m=>{
    case 'sync':{const tip=await link.syncFrom(m.peer);const s=await replica.snapshot();result={index:String(tip.index),id:tip.id,creator:String(s.snapshot.states[f.nativeToken].balances[f.creator]),recipient:String(s.snapshot.states[f.nativeToken].balances[f.recipient])};break}
    case 'submit':result=await link.submitTo(m.peer,bytes(m.bytes));break
    case 'queue':result=link.queuedTransfers;break
+   case 'take':{const raw=link.takeTransfer(m.tx);result=raw?Buffer.from(raw).toString('base64'):null;break}
+   case 'append':result=await replica.append(bytes(m.bytes));result={index:String(result.index),id:result.id};break
    case 'close':await link.close();replica.close();process.send({id:m.id,result:true});process.disconnect();return
    default:throw Error('Unknown fixture command')
   }

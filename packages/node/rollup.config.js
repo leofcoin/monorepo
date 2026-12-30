@@ -14,6 +14,25 @@ import { readFile, writeFile } from 'fs/promises'
 import { env } from 'process'
 import { resolvePqWalletEntry } from './scripts/pq-wallet-bundle.js'
 const h3WalletEntry = await resolvePqWalletEntry({ required: true })
+// Explicit isolated test profile, never a runtime override from URL or peer.
+// The fixture must pin a separate admission genesis and a loopback Star.
+const localProfile=env.H3_ADMISSION_BROWSER_TEST==='1'&&env.H3_ADMISSION_FIXTURE_PROFILE
+const publicTestProfile=env.H3_ADMISSION_PUBLIC_TEST_PROFILE
+if(localProfile&&publicTestProfile)throw Error('Choose exactly one explicit admission test profile')
+const fixtureProfile=localProfile||publicTestProfile
+const h3FixturePlugin=fixtureProfile?{
+  name:'isolated-h3-admission-fixture',
+  resolveId(id){if(id==='@leofcoin/lib/pq-h3-public-profile')return '\0h3-admission-profile';return null},
+  async load(id){
+    if(id!=='\0h3-admission-profile')return null
+    const f=JSON.parse(await readFile(fixtureProfile,'utf8'))
+    const {validatePqH3Genesis}=await import('@leofcoin/lib/pq-h3-genesis')
+    const g=validatePqH3Genesis(Buffer.from(f.genesisBase64,'base64'),f.chainId)
+    if(!g.validatorPolicy||(publicTestProfile?f.star!=='wss://star.leofcoin.org':!/^ws:\/\/127\.0\.0\.1:[0-9]+$/.test(f.star)))throw Error('Only separate pinned admission genesis and explicit project Star allowed')
+    return 'export const publicChainId='+JSON.stringify(g.chainId)+';export const publicGenesisBase64='+JSON.stringify(f.genesisBase64)+';export const publicStars=Object.freeze(['+JSON.stringify(f.star)+']);'
+  }
+}:null
+
 const date = new Date()
 const rootNodeModules = join(process.cwd(), '..', '..', 'node_modules')
 const chainBrowserExports = join(process.cwd(), '..', 'chain', 'exports', 'browser')
@@ -123,6 +142,7 @@ export default [
       './identity.js'
     ],
     plugins: [
+      ...(h3FixturePlugin?[h3FixturePlugin]:[]),
       alias({
         entries: [
           { find: '@leofcoin/multi-wallet/pq-h3', replacement: h3WalletEntry },

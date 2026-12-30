@@ -6,7 +6,7 @@ import * as qrcode from 'qrcode'
 import QrScanner from 'qr-scanner'
 
 import { normalizeH3Profile } from './pq-h3-wallet-session.js'
-import { publicChainId } from '../pq-h3-peer/public-profile.js'
+import { publicChainId } from '@leofcoin/lib/pq-h3-public-profile'
 const H3_NETWORK='leofcoin:pq-research-h3'
 const H3_FORMAT='leofcoin:pq-h3-research-wallet-profile'
 let H3Wallet

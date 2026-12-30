@@ -5,8 +5,9 @@ import {encodeValue,decodeValue} from '@leofcoin/binary'
 import {hexToBytes} from '@noble/hashes/utils.js'
 import {validatePqH3Genesis} from '@leofcoin/lib/pq-h3-genesis'
 import {assertPqH3Address} from '@leofcoin/lib/pq-h3-address'
-import {verifyH3Transfer} from '@leofcoin/lib/pq-h3-transactions'
-import {inspectH3Block,H3_MAX_BLOCK_BYTES,H3_MAX_CERTIFICATE_BYTES,H3_MAX_BLOCK_TRANSACTIONS} from '@leofcoin/lib/pq-h3-consensus'
+import {verifyH3Transaction,assertH3DeploymentAdmissible} from '@leofcoin/lib/pq-h3-transactions'
+import {advanceH3Membership,applyH3Admission,h3MembershipRoster,initializeH3Membership} from '@leofcoin/lib/pq-h3-validator-admission'
+import {inspectH3BlockIdentity,H3_MAX_BLOCK_BYTES,H3_MAX_CERTIFICATE_BYTES,H3_MAX_BLOCK_TRANSACTIONS} from '@leofcoin/lib/pq-h3-consensus'
 import {PQ_H3_MAX_TRANSACTION_BYTES,assertPqH3Id} from '@leofcoin/lib/pq-h3-profile'
 import BinaryWorker from '@leofcoin/workers/binary-worker'
 export const H3_PEER_RECORD_MAX=256*1024,H3_PEER_MAX_BLOCKS=1024
@@ -18,7 +19,7 @@ export function parseH3PeerRecord(genesis,raw){
  const chain=hexToBytes(assertPqH3Id(genesis.chainId,'chain').slice(-128))
  if(!Array.isArray(d)||d.length!==6||d[0]!=='h3-ledger-block:v1'||!(d[1] instanceof Uint8Array)||!same(d[1],chain)||typeof d[3]!=='bigint'||d[3]<0n||d[3]>0xffffffffffffffffn||!Array.isArray(d[5])||d[5].length>H3_MAX_BLOCK_TRANSACTIONS||!same(encodeValue(d,limits),bytes))throw Error('Invalid canonical H3 record scope')
  const input={block:bounded(d[2],H3_MAX_BLOCK_BYTES),round:d[3],certificate:bounded(d[4],H3_MAX_CERTIFICATE_BYTES),transactions:d[5].map(x=>bounded(x,PQ_H3_MAX_TRANSACTION_BYTES))}
- const h=inspectH3Block(genesis,input.block)
+ const h=inspectH3BlockIdentity(genesis,input.block)
  if(h.index<0n||h.index>=BigInt(H3_PEER_MAX_BLOCKS))throw Error('H3 record height out of range')
  return {bytes,input,index:h.index,id:h.id,previousHash:h.previousHash}
 }
@@ -57,7 +58,7 @@ class DedicatedWorker {
  }
 }
 export class H3PeerReplica {
- #genesis;#worker;#records=[];#committed=new Set();#nonces=new Map();#bytes=0;#tip=null;#closed=false;#busy=false
+ #genesis;#worker;#membership;#contracts;#rosters=[];#records=[];#committed=new Set();#nonces=new Map();#bytes=0;#tip=null;#closed=false;#busy=false
  constructor(token){if(token!==INTERNAL)throw Error('Create replica through the dedicated initializer')}
  static async open({genesisBytes,expectedChainId,workerURL}){
   return H3PeerReplica.#open({genesisBytes,expectedChainId,workerURL})
@@ -65,6 +66,8 @@ export class H3PeerReplica {
  static async #open({genesisBytes,expectedChainId,workerURL}){
   const replica=new H3PeerReplica(INTERNAL)
   replica.#genesis=validatePqH3Genesis(bounded(genesisBytes,4*1024*1024),expectedChainId)
+  if(replica.#genesis.validatorPolicy)replica.#membership=initializeH3Membership(replica.#genesis)
+  if(replica.#genesis.contractPolicy)replica.#contracts=Object.freeze({})
   replica.#worker=await DedicatedWorker.start(workerURL)
   try{if(await replica.#worker.request('initH3',{genesis:Uint8Array.from(genesisBytes),expectedChainId})!==true)throw Error('H3 worker init rejected');return replica}
   catch(e){replica.close();throw e}
@@ -72,6 +75,10 @@ export class H3PeerReplica {
  get chainId(){return this.#genesis.chainId}
  get tip(){return this.#tip?Object.freeze({...this.#tip}):null}
  get count(){return this.#records.length}
+ proofContextAt(index){
+  if(typeof index!=='bigint'||index<0n||index>=BigInt(this.#records.length))throw Error('H3 roster outside verified prefix')
+  return this.#membership?this.#rosters[Number(index)]:this.#genesis
+ }
  hasCommitted(id){return this.#committed.has(id)}
  nonce(account){return this.#nonces.get(account)??0}
  record(index){if(!Number.isSafeInteger(index)||index<0||index>=this.#records.length)return undefined;return this.#records[index].slice()}
@@ -79,15 +86,30 @@ export class H3PeerReplica {
   if(this.#closed||this.#busy)throw Error('Replica closed or busy')
   const parsed=parseH3PeerRecord(this.#genesis,raw)
   if(parsed.index!==BigInt(this.#records.length)||(this.#tip?parsed.previousHash!==this.#tip.id:parsed.previousHash!=='0x0')||this.#bytes+parsed.bytes.length>MAX_BYTES)throw Error('H3 replica ancestry or capacity mismatch')
-  const transfers=parsed.input.transactions.map(raw=>verifyH3Transfer(this.#genesis,raw))
+  const transfers=parsed.input.transactions.map(raw=>verifyH3Transaction(this.#genesis,raw))
   this.#busy=true
   try{
    const result=await this.#worker.request('applyH3',parsed.input)
    if(this.#closed||result?.index!==parsed.index||result?.id!==parsed.id||result?.transactions!==parsed.input.transactions.length)throw Error('Invalid independent worker acknowledgement')
+   if(this.#membership){
+    let next=this.#membership
+    this.#rosters.push(h3MembershipRoster(this.#genesis,next,parsed.index))
+    for(const tx of transfers)if(tx.method==='validator-admission')next=applyH3Admission(this.#genesis,next,tx,(1n<<256n)-1n).membership
+    this.#membership=advanceH3Membership(this.#genesis,next,parsed.index)
+    const snapshot=await this.#worker.request('snapshotH3')
+    if(!same(encodeValue(snapshot.membership),encodeValue(this.#membership)))throw Error('H3 membership replay differs from execution')
+   }
+   if(this.#contracts){
+    let next=this.#contracts
+    for(const tx of transfers)if(tx.method==='deploy-contract'){assertH3DeploymentAdmissible(this.#genesis,tx,next,1n);next=Object.freeze({...next,[tx.contract.address]:tx.contract})}
+    const snapshot=await this.#worker.request('snapshotH3')
+    if(!same(encodeValue(snapshot.contracts),encodeValue(next)))throw Error('H3 contract replay differs from execution')
+    this.#contracts=next
+   }
    this.#records.push(parsed.bytes);for(const tx of transfers){this.#committed.add(tx.id);this.#nonces.set(tx.from,tx.nonce)}this.#bytes+=parsed.bytes.length;this.#tip={index:parsed.index,id:parsed.id};return this.tip
   }catch(e){this.close();throw e}finally{this.#busy=false}
  }
- async snapshot(){if(this.#closed||this.#busy)throw Error('Replica closed or busy');const result=await this.#worker.request('snapshotH3');if(result?.chainId!==this.#genesis.chainId||result?.tip!==(this.#tip?.id??'0x0')){this.close();throw Error('Unexpected H3 snapshot')}return result}
+ async snapshot(){if(this.#closed||this.#busy)throw Error('Replica closed or busy');try{const result=await this.#worker.request('snapshotH3');if(result?.chainId!==this.#genesis.chainId||result?.tip!==(this.#tip?.id??'0x0')||(this.#contracts?!same(encodeValue(result.contracts),encodeValue(this.#contracts)):result.contracts!==undefined))throw Error('Unexpected H3 snapshot');return result}catch(error){this.close();throw error}}
  async balance(address){assertPqH3Address(address);const s=await this.snapshot(),balances=s.snapshot?.states?.[this.#genesis.addresses.nativeToken]?.balances;if(!balances||typeof balances!=='object')throw Error('Missing independently replayed balance state');const balance=Object.hasOwn(balances,address)?balances[address]:0n;if(typeof balance!=='bigint'||balance<0n)throw Error('Invalid independently replayed balance');return balance}
  close(){this.#closed=true;this.#worker?.close()}
 }

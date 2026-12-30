@@ -4,19 +4,19 @@ import {open,realpath,lstat,link,unlink} from 'node:fs/promises'
 import {join,resolve} from 'node:path'
 import {randomBytes} from 'node:crypto'
 import {decodeValue} from '@leofcoin/binary'
-import {inspectH3Block} from '@leofcoin/lib/pq-h3-consensus'
+import {inspectH3BlockIdentity} from '@leofcoin/lib/pq-h3-consensus'
 import {encodeH3LedgerRecord,decodeH3LedgerRecord,MAX_H3_RECORD_BYTES} from '@leofcoin/chain/pq-h3-ledger'
 export const MAX_RECORD_BYTES=MAX_H3_RECORD_BYTES
 const check=(x,msg)=>{if(!x)throw Error(msg)}
 export function parseIndex(s){check(typeof s==='string'&&/^(0|[1-9][0-9]{0,3})$/.test(s)&&Number(s)<1024,'Invalid H3 record index');return BigInt(s)}
 export function encodeRecord(genesis,index,input){
- check(inspectH3Block(genesis,input.block).index===index,'Invalid H3 record position');return encodeH3LedgerRecord(genesis,input)
+ check(inspectH3BlockIdentity(genesis,input.block).index===index,'Invalid H3 record position');return encodeH3LedgerRecord(genesis,input)
 }
 export function decodeRecord(genesis,raw){
  check(raw instanceof Uint8Array&&raw.length>0&&raw.length<=MAX_RECORD_BYTES,'Invalid bounded H3 record bytes')
  const d=decodeValue(Uint8Array.from(raw),{maxBytes:MAX_RECORD_BYTES,maxDepth:8,maxNodes:64})
  check(Array.isArray(d)&&d.length===6&&d[0]==='h3-ledger-block:v1','Invalid portable H3 record')
- const index=inspectH3Block(genesis,d[2]).index
+ const index=inspectH3BlockIdentity(genesis,d[2]).index
  const result=decodeH3LedgerRecord(genesis,index,raw)
  return {...result.tip,input:result.input}
 }

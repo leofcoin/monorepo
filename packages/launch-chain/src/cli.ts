@@ -24,9 +24,15 @@ Usage:
   leofcoin transfer <address> <LFC> [options] Send LFC and await finalization
   leofcoin batch [options]                   Interactive testnet burst using the local wallet
   leofcoin pq-wallet-init [options]          Create an encrypted OFFLINE PQ wallet (never replaces one)
+  leofcoin wallet-qr [options]               Show an encrypted H3 wallet QR (no private key/password)
+  leofcoin h3-genesis --output <new.bin>     Export the exact pinned H3 public genesis
 
 Options:
-  --network <name>        Network (default: leofcoin:pq; batch is Peach-only)
+  --network <name>        Network (default: H3 leofcoin:pq-research-h3; legacy: leofcoin:pq)
+  --chain-id <id>         Explicit H3 chain pin for offline wallet commands
+  --operator-config <file> Optional existing private H3 operator config
+  --initialize            Explicitly initialize a fresh H3 ledger and journal; never reset
+  --output <new.png>       Write an owner-only QR PNG instead of displaying it in a terminal
   --root <path>           Persistent data directory
   --password-file <path>  Read the identity password from a private file
   --genesis <path>        Custom PQ bundle instead of the pinned test chain (offline by default)
@@ -182,8 +188,33 @@ export const runCli = async (args = process.argv.slice(2)) => {
   const options = parseCliOptions(args)
   if (options.command === 'help') return void process.stdout.write(help)
   if (options.command === 'version') return void process.stdout.write(`${await packageVersion()}\n`)
-  const network = options.network ?? process.env.LEOFCOIN_NETWORK ??
-    (options.command === 'batch' ? 'leofcoin:peach' : PQ_NETWORK)
+  const network = options.network ?? (options.operatorConfig || ['wallet-qr','h3-genesis'].includes(options.command) ? 'leofcoin:pq-research-h3' : process.env.LEOFCOIN_NETWORK) ??
+    (options.command === 'batch' ? 'leofcoin:peach' : 'leofcoin:pq-research-h3')
+  if (network === 'leofcoin:pq-research-h3') {
+    if (options.command === 'validator') {
+      if (options.positionals.length || (options.operatorConfig && (options.root || options.passwordFile)) || options.genesisFile || options.outputFile ||
+          options.chainId || options.experimentalPqNetwork || options.stars || options.intervalMinutes ||
+          args.includes('--http-port') || args.includes('--ws-port'))
+        throw new Error('Use the private H3 operator config; legacy node settings are not accepted')
+      const { defaultH3OperatorConfig } = await import('./h3-profile.js')
+      const config=options.operatorConfig??await defaultH3OperatorConfig(options)
+      const { runH3Operator } = await import('../../../scripts/pq-h3-testnet-validator.js')
+      return runH3Operator([options.initialize ? 'init' : 'run', config], {shell: options.shell})
+    }
+    if ((options.operatorConfig && options.command!=='wallet-qr') || options.initialize) throw new Error('Operator configuration is only for the H3 validator or encrypted wallet QR')
+    if(['node','status','balance'].includes(options.command)){
+      if(options.outputFile||args.includes('--http-port')||args.includes('--ws-port'))throw Error('H3 is peer-to-peer, with no public HTTP/WebSocket API')
+      const {runH3ObserverCli}=await import('./h3-observer.js')
+      return runH3ObserverCli(options)
+    }
+    const { runH3WalletCli } = await import('./h3-profile.js')
+    return runH3WalletCli(options)
+  }
+  if (['wallet-qr','h3-genesis'].includes(options.command) || options.outputFile) throw new Error('wallet-qr and --output require H3')
+  if (options.operatorConfig || options.initialize) throw new Error('Operator configuration requires the H3 validator')
+  if (options.chainId) throw new Error('--chain-id is only supported for H3 offline wallets')
+  if (network === PQ_NETWORK && ['node', 'validator', 'account', 'pq-wallet-init'].includes(options.command))
+    process.stderr.write('Legacy PQ chain (lfc-pql: addresses), NOT compact H3. Use --network leofcoin:pq-research-h3 for H3 wallet commands.\n')
   if (options.experimentalPqNetwork && (network !== 'leofcoin:pq' || options.command === 'pq-wallet-init'))
     throw new Error('--experimental-pq-network requires a leofcoin:pq node or validator')
   const root = dataRootFor(options.root ?? (network === PQ_NETWORK

@@ -18,6 +18,9 @@ export class ValidatorView extends LitElement {
   @state() accessor error = ''
   @state() accessor message = ''
   @state() accessor query = ''
+  @state() accessor h3Status: {enabled:boolean;active:boolean;committee:string[];epoch?:bigint;minimumStake?:string;unbondingEpochs?:number;stake?:bigint;exitRequested?:boolean;removedAt?:bigint|null;claimable?:boolean}|null = null
+  @state() accessor stakeInput = ''
+  get #h3Chain(){const chain=globalThis.chain as any;return chain?.h3===true?chain:null}
 
   #request = 0
 
@@ -38,6 +41,17 @@ export class ValidatorView extends LitElement {
     this.loading = true
     this.error = ''
     try {
+      const h3=this.#h3Chain
+      if(h3){
+        const account=(globalThis.peernet as any)?.selectedAccount
+        if(typeof account!=='string'||!account)throw new Error('Unlock your wallet before viewing validator participation.')
+        const status=await h3.validatorStatus(account)
+        if(request!==this.#request)return
+        this.h3Status=status;this.validators=status.committee;this.selectedAccount=account;this.loaded=true
+        if(!this.stakeInput&&status.minimumStake)this.stakeInput=status.minimumStake
+        return
+      }
+      this.h3Status=null
       const contract = await client.lookup('LeofcoinValidators')
       const [validators, account] = await Promise.all([
         client.staticCall(contract.address, 'validators', []),
@@ -81,6 +95,49 @@ export class ValidatorView extends LitElement {
     }
   }
 
+  async #h3Action(kind:'bond'|'exit'|'claim'){
+    if(this.participating||this.loading||!this.h3Status?.enabled)return
+    const amount=this.stakeInput.trim()
+    if(kind==='bond'&&(!/^[1-9][0-9]{0,77}$/.test(amount)||BigInt(amount)<BigInt(this.h3Status.minimumStake!))){
+      this.error='Enter a whole number at or above the minimum stake.';return
+    }
+    const label=kind==='bond'?`Lock ${amount} test LFC and register as a candidate? Selection is not guaranteed.`:kind==='exit'?'Request to leave? Stake remains locked until certified removal and the unbonding period.':'Claim your unlocked test LFC?'
+    if(!window.confirm(label))return
+    this.participating=true;this.error='';this.message=''
+    try{
+      const result=await this.#h3Chain.submitH3Validator(kind,amount)
+      this.message='Submitted. Waiting for an independently certified block…'
+      await result.wait
+      this.message=kind==='bond'?'Stake confirmed. Your candidate is now registered.':kind==='exit'?'Exit request confirmed. Review the unlock status below.':'Stake released by a certified block.'
+      await this.refresh()
+    }catch(error){this.error=errorMessage(error)}finally{this.participating=false}
+  }
+
+  #renderH3(){
+    const s=this.h3Status,stake=s?.stake??0n
+    const label=!s?'Waiting for certified state':!s.enabled?'Registration unavailable':s.active?(s.exitRequested?'Active · exit requested':'Active committee member'):s.exitRequested?(s.claimable?'Stake ready to claim':'Unbonding'):stake>0n?'Registered candidate':'Not registered'
+    return html`<main>
+      ${viewHeader('validator','H3 TESTNET','Validator participation','Register test stake and follow your status from independently certified blocks.')}
+      <section class="metrics" aria-label="Validator overview">
+        <article class="card metric">${viewIllustration('validator')}<span class="muted">Active committee</span><strong>${s?.committee.length??'—'}</strong></article>
+        <article class="card metric">${viewIllustration('identity')}<span class="muted">Your status</span><strong class="account-status">${label}</strong></article>
+      </section>
+      <section class="card">
+        <h2>Your validator stake</h2><p class="address">${this.selectedAccount}</p>
+        ${s?.enabled?html`
+          <p>Locked stake: <strong>${stake.toString()} test LFC</strong></p><p class="muted">Epoch ${s.epoch?.toString()} · Minimum stake ${s.minimumStake} · Unlock delay ${s.unbondingEpochs} epochs after removal.</p>
+          ${stake===0n?html`<label class="muted" for="stake">Stake (whole test LFC)</label><input id="stake" inputmode="numeric" .value=${this.stakeInput} @input=${(event:InputEvent)=>{this.stakeInput=(event.target as HTMLInputElement).value}}><button @click=${()=>this.#h3Action('bond')} ?disabled=${this.participating||this.loading}>Lock stake and register</button>`:
+            s.exitRequested?html`<button @click=${()=>this.#h3Action('claim')} ?disabled=${!s.claimable||this.participating||this.loading}>Claim unlocked stake</button>`:
+              html`<button @click=${()=>this.#h3Action('exit')} ?disabled=${this.participating||this.loading}>Request exit</button>`}
+          <p class="muted">Registration and selection do not start a validator process or prove it is online. Run your own compatible validator node separately. No rewards on this test profile.</p>
+        `:html`<p class="muted">This H3 chain has a fixed genesis committee. Public validator registration is not enabled on this network.</p>`}
+        <button class="secondary" @click=${()=>this.refresh()} ?disabled=${this.loading||this.participating}>Refresh certified status</button>
+        <p role="status">${this.message}</p>${this.error?html`<p class="error" role="alert">${this.error}</p>`:''}
+      </section>
+      <section class="card"><h2>Certified active committee</h2>${this.validators.map(a=>html`<details><summary><code title=${a}>${a.slice(0,12)}…${a.slice(-10)}</code></summary><p class="address">${a}</p><button class="secondary" @click=${()=>this.#copy(a)}>Copy address</button></details>`)}</section>
+    </main>`
+  }
+
   async #copy(address: string) {
     this.error = ''
     try {
@@ -92,6 +149,7 @@ export class ValidatorView extends LitElement {
   }
 
   render() {
+    if(this.#h3Chain)return this.#renderH3()
     const registered = this.validators.includes(this.selectedAccount)
     const filtered = this.validators.filter(address => address.toLowerCase().includes(this.query.toLowerCase().trim()))
     return html`<main>

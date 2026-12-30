@@ -1,9 +1,9 @@
 {
   "name": "@leofcoin/lib",
-  "version": "1.4.9",
+  "version": "1.5.0-h3.0",
   "description": "",
   "type": "module",
-  "typings": "./exports/typings/index.d.ts",
+  "typings": "./exports/index.d.ts",
   "private": false,
   "engines": {
     "node": ">=24.15.0"
@@ -43,7 +43,7 @@
     },
     "./node-config.js": {
       "import": "./exports/node-config.js",
-      "types": "./exports/node-config.d.s"
+      "types": "./exports/node-config.d.ts"
     },
     "./bytecodes": {
       "import": "./src/bytecodes.json"
@@ -59,6 +59,10 @@
       "import": "./exports/pq-h3-profile.js",
       "types": "./exports/pq-h3-profile.d.ts"
     },
+    "./pq-h3-public-profile": {
+      "import": "./exports/pq-h3-public-profile.js",
+      "types": "./exports/pq-h3-public-profile.d.ts"
+    },
     "./pq-h3-genesis": {
       "import": "./exports/pq-h3-genesis.js",
       "types": "./exports/pq-h3-genesis.d.ts"
@@ -70,6 +74,10 @@
     "./pq-h3-consensus": {
       "import": "./exports/pq-h3-consensus.js",
       "types": "./exports/pq-h3-consensus.d.ts"
+    },
+    "./pq-h3-validator-admission": {
+      "import": "./exports/pq-h3-validator-admission.js",
+      "types": "./exports/pq-h3-validator-admission.d.ts"
     }
   },
   "files": [
@@ -86,23 +94,24 @@
   "author": "",
   "license": "MIT",
   "dependencies": {
-    "acorn": "8.19.2",
+    "acorn": "8.19.0",
     "@leofcoin/addresses": "^1.1.3",
-    "@leofcoin/messages": "^2.0.1",
-    "@leofcoin/multi-wallet": "^7.1.0",
-    "@leofcoin/peernet": "^4.2.0",
-    "@leofcoin/storage": "^3.5.41",
+    "@leofcoin/messages": "2.0.1",
+    "@leofcoin/multi-wallet": "^5.0.0",
+    "@leofcoin/peernet": "4.3.0-h3.0",
+    "@leofcoin/storage": "3.6.0-h3.0",
     "@leofcoin/utils": "^1.1.45",
-    "@noble/hashes": "2.5.1",
-    "@noble/post-quantum": "0.8.2",
+    "@noble/hashes": "2.4.0",
+    "@noble/post-quantum": "0.7.1",
     "@vandeurenglenn/base32": "^1.3.0",
     "@vandeurenglenn/base58": "^1.3.0",
-    "@vandeurenglenn/typed-array-utils": "^1.4.0"
+    "@vandeurenglenn/typed-array-utils": "^1.4.0",
+    "@leofcoin/binary": "1.1.0"
   },
   "devDependencies": {
     "@rollup/plugin-json": "^6.2.0",
-    "@rollup/plugin-typescript": "^12.4.0",
-    "rollup": "^5.2.1",
+    "@rollup/plugin-typescript": "^12.3.1",
+    "rollup": "^4.70.0",
     "tslib": "^2.9.1"
   },
   "repository": {

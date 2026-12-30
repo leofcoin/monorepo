@@ -1,5 +1,5 @@
 import { PQ_CHAIN_ID } from '@leofcoin/launch-chain/pq-defaults'
-import { publicChainId } from './pq-h3-peer/public-profile.js'
+import { publicChainId } from '@leofcoin/lib/pq-h3-public-profile'
 
 export const NETWORK_STORAGE_KEY = 'leofcoin:selected-network:v2'
 export const EXPLORER_SOURCE_STORAGE_KEY = 'leofcoin:explorer-source:v1'

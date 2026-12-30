@@ -1,4 +1,4 @@
-export type CliCommand = 'node' | 'validator' | 'account' | 'balance' | 'status' | 'transfer' | 'batch' | 'pq-wallet-init' | 'help' | 'version'
+export type CliCommand = 'node' | 'validator' | 'account' | 'balance' | 'status' | 'transfer' | 'batch' | 'pq-wallet-init' | 'wallet-qr' | 'h3-genesis' | 'help' | 'version'
 
 export type CliOptions = {
   command: CliCommand
@@ -7,6 +7,10 @@ export type CliOptions = {
   root?: string
   passwordFile?: string
   genesisFile?: string
+  chainId?: string
+  operatorConfig?: string
+  initialize?: boolean
+  outputFile?: string
   experimentalPqNetwork?: boolean
   intervalMinutes?: number
   httpPort: number | false
@@ -15,7 +19,7 @@ export type CliOptions = {
   stars?: string[]
 }
 
-const commands = new Set<CliCommand>(['node', 'validator', 'account', 'balance', 'status', 'transfer', 'batch', 'pq-wallet-init', 'help', 'version'])
+const commands = new Set<CliCommand>(['node', 'validator', 'account', 'balance', 'status', 'transfer', 'batch', 'pq-wallet-init', 'wallet-qr', 'h3-genesis', 'help', 'version'])
 
 const port = (name: string, value: string): number => {
   const parsed = Number(value)
@@ -41,6 +45,10 @@ export const parseCliOptions = (args: string[]): CliOptions => {
     else if (argument === '--network') options.network = value(index++, argument)
     else if (argument === '--root') options.root = value(index++, argument)
     else if (argument === '--password-file') options.passwordFile = value(index++, argument)
+    else if (argument === '--output') options.outputFile = value(index++, argument)
+    else if (argument === '--operator-config') options.operatorConfig = value(index++, argument)
+    else if (argument === '--initialize') options.initialize = true
+    else if (argument === '--chain-id') options.chainId = value(index++, argument)
     else if (argument === '--genesis') options.genesisFile = value(index++, argument)
     else if (argument === '--experimental-pq-network') options.experimentalPqNetwork = true
     else if (argument === '--interval') {

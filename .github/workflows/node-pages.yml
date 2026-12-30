@@ -61,9 +61,6 @@ jobs:
           CHROME_BIN: ''
         run: npm test -w @leofcoin/node -- --test-concurrency=2
 
-      - name: Build Monaco editor
-        run: npm run build:monaco -w @leofcoin/node
-
       - name: Build browser node
         run: npm run build -w @leofcoin/node
 

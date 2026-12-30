@@ -9,6 +9,7 @@ export default [
       './src/batch.ts',
       './src/validator.ts',
       './src/pq-profile.ts',
+      './src/h3-profile.ts',
       './src/cli-options.ts',
       './src/cli.ts',
       './src/validator-cli.ts'

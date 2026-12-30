@@ -5,11 +5,12 @@ import { encodeValue,decodeValue } from '@leofcoin/binary'
 import {bytesToHex,hexToBytes} from '@noble/hashes/utils.js'
 import { assertPinnedPqH3Genesis,type PqH3Genesis } from '@leofcoin/lib/pq-h3-genesis'
 import { PQ_H3_ID_PREFIX,PQ_H3_MAX_TRANSACTION_BYTES,assertPqH3Id } from '@leofcoin/lib/pq-h3-profile'
+import type {H3MembershipRoster} from '@leofcoin/lib/pq-h3-validator-admission'
 import { assertPqH3Address } from '@leofcoin/lib/pq-h3-address'
-import { verifyH3Transfer,verifiedH3TransferBytes,type VerifiedH3Transfer } from '@leofcoin/lib/pq-h3-transactions'
+import { verifyH3Transaction,verifiedH3TransactionBytes,assertH3DeploymentAdmissible,type VerifiedH3Transaction } from '@leofcoin/lib/pq-h3-transactions'
 import { H3_MAX_BLOCK_BYTES,H3_MAX_VOTE_BYTES,H3_MAX_CERTIFICATE_BYTES,H3_MAX_BLOCK_TRANSACTIONS,H3_MAX_ROUND_PROPOSAL_BYTES,
   signH3Block,verifyH3Block,h3BlockBytes,verifyH3Vote,createH3Certificate,verifyH3Certificate,h3CertificateBytes,h3DesignatedProposer,
-  encodeH3UnsignedBlock,inspectH3Block,inspectH3Vote,verifyH3RoundProposal,createH3PrevoteProof,h3PrevoteProofBytes,verifyH3PrevoteProof,
+  encodeH3UnsignedBlock,inspectH3BlockIdentity,inspectH3Vote,verifyH3RoundProposal,createH3PrevoteProof,h3PrevoteProofBytes,verifyH3PrevoteProof,
   type VerifiedH3Certificate,type VerifiedH3Block,type H3ProofSigner } from '@leofcoin/lib/pq-h3-consensus'
 import { PqH3Ledger,type PqH3LedgerBody,type PqH3LedgerCommit,type PqH3LedgerPreview } from './pq-h3-ledger.js'
 import { PqH3ValidatorJournal,type PqH3PhaseEvidence } from './pq-h3-validator-journal.js'
@@ -32,14 +33,14 @@ function proposalId(wire:Uint8Array){const d=decodeValue(wire) as unknown[],u=de
 function proofScope(wire:Uint8Array){const d=decodeValue(wire) as unknown[];return {round:d[2] as bigint,id:blockId(d[3])}}
 /** Local bounded verified transaction index; no repeated witness on wire. */
 class H3Pending {
-  #entries=new Map<string,VerifiedH3Transfer>()
-  #nonces=new Map<string,VerifiedH3Transfer>()
+  #entries=new Map<string,VerifiedH3Transaction>()
+  #nonces=new Map<string,VerifiedH3Transaction>()
   #bytes=0
-  admit(tx:VerifiedH3Transfer,committed:number){
-    const raw=verifiedH3TransferBytes(tx)
+  admit(tx:VerifiedH3Transaction,committed:number){
+    const raw=verifiedH3TransactionBytes(tx)
     check(tx.nonce>committed,'H3 nonce already committed')
     const key=tx.from+':'+tx.nonce,old=this.#nonces.get(key)
-    if(old){check(old.id===tx.id&&same(verifiedH3TransferBytes(old),raw),'H3 pending nonce conflict');return}
+    if(old){check(old.id===tx.id&&same(verifiedH3TransactionBytes(old),raw),'H3 pending nonce conflict');return}
     check(!this.#entries.has(tx.id)&&this.#entries.size<64&&this.#bytes+raw.length<=64*PQ_H3_MAX_TRANSACTION_BYTES,'H3 pending capacity exceeded')
     this.#entries.set(tx.id,tx);this.#nonces.set(key,tx);this.#bytes+=raw.length
   }
@@ -97,7 +98,14 @@ export function decodePqH3PrivateWire(genesis:PqH3Genesis,input:Uint8Array):PqH3
     default:throw new Error('Unknown H3 wire kind')
   }
 }
-export type PqH3PrivateTransport={send(account:string,bytes:Uint8Array):Promise<void>}
+export type PqH3PrivateTransport={
+  send(account:string,bytes:Uint8Array):Promise<void>
+  /** Isolated admission testnet: accounts explicitly authenticated by the
+   * transport adapter. Not a public discovery or TLS enrollment mechanism. */
+  peerAccounts?:readonly string[]
+  /** Trusted adapter derives live, wallet-authenticated accounts from actual PQ sessions. */
+  authenticatedAccounts?:()=>readonly string[]
+}
 type Phase='propose'|'prevote'|'precommit'
 type Vote={from:string;value:string;bytes:Uint8Array}
 type RoundVotes={prevote:Map<string,Vote>;precommit:Map<string,Vote>}
@@ -111,6 +119,9 @@ const timeoutMs=5000, voteTimeoutMs=2500
  * fixture can use real pinned native TLS without importing legacy Node. */
 export class PqH3PrivateConsensus {
   #genesis:PqH3Genesis
+  #context:PqH3Genesis|H3MembershipRoster
+  #peers:readonly string[]
+  #nextBlockAt=0
   #account:string
   #signer:H3ProofSigner
   #ledger:PqH3Ledger
@@ -127,7 +138,7 @@ export class PqH3PrivateConsensus {
   #own=new Map<string,Uint8Array>()
   #decisions=new Map<string,{blockId:string;hasWire:boolean}>()
   #recoverLock?:{id:string;proof:Uint8Array}
-  #pending=new Map<string,VerifiedH3Transfer>()
+  #pending=new Map<string,VerifiedH3Transaction>()
   #pool:H3Pending
   #state!:Snapshot
   #queue:Promise<unknown>=Promise.resolve()
@@ -136,19 +147,27 @@ export class PqH3PrivateConsensus {
   #received=0;#sent=0;#rejected=0;#failedSends=0
   #nilPrevotes=0;#nilPrecommits=0;#roundChanges=0;#syncCommits=0;#localCommits=0
   private constructor(genesis:PqH3Genesis,signer:H3ProofSigner,ledger:PqH3Ledger,journal:PqH3ValidatorJournal,transport:PqH3PrivateTransport){
-    this.#genesis=genesis;this.#account=signer.selectedAccount;this.#signer=signer;this.#ledger=ledger;this.#journal=journal;this.#transport=transport
+    this.#genesis=genesis;this.#context=genesis;this.#peers=Object.freeze([...(genesis.validatorPolicy?(transport.peerAccounts??[]):genesis.committee)]);this.#account=signer.selectedAccount;this.#signer=signer;this.#ledger=ledger;this.#journal=journal;this.#transport=transport
     this.#pool=new H3Pending()
   }
   static async create(genesis:PqH3Genesis,signer:H3ProofSigner,ledger:PqH3Ledger,journal:PqH3ValidatorJournal,transport:PqH3PrivateTransport){
     assertPinnedPqH3Genesis(genesis)
-    check(genesis.committee.includes(signer.selectedAccount)&&signer.chainId===genesis.chainId&&ledger.chainId===genesis.chainId&&
+    if(genesis.validatorPolicy){
+      const peers=transport.peerAccounts
+      if(typeof transport.authenticatedAccounts!=='function'){
+      check(Array.isArray(peers)&&peers.length>=4&&peers.length<=genesis.validatorPolicy.maxCandidates&&new Set(peers).size===peers.length&&genesis.committee.every(a=>peers.includes(a))&&peers.includes(signer.selectedAccount),'H3 admission driver requires bounded authenticated peer directory')
+      peers!.forEach(assertPqH3Address)
+      }else check(peers===undefined,'Choose either dynamic authenticated or pinned peer transport')
+    }
+    check((genesis.validatorPolicy||genesis.committee.includes(signer.selectedAccount))&&signer.chainId===genesis.chainId&&ledger.chainId===genesis.chainId&&
       (await journal.state()).validator===signer.selectedAccount&&typeof transport.send==='function','Invalid actual H3 private validator scope')
     const node=new PqH3PrivateConsensus(genesis,signer,ledger,journal,transport)
     const tip=await ledger.tip()
     for(let i=0n;i<=tip.index;i++){
-      const entry=await ledger.record(i),txs=entry.transactions.map(v=>verifyH3Transfer(genesis,v))
-      const block=verifyH3Block(genesis,entry.block,node.#parent,txs)
-      node.#parent=verifyH3Certificate(genesis,block,entry.round,entry.certificate)
+      const entry=await ledger.record(i),txs=entry.transactions.map(v=>verifyH3Transaction(genesis,v))
+      const context=await ledger.proofContextAt(i)
+      const block=verifyH3Block(context,entry.block,node.#parent,txs)
+      node.#parent=verifyH3Certificate(context,block,entry.round,entry.certificate)
     }
     await node.#resetHeight();return node
   }
@@ -173,11 +192,19 @@ export class PqH3PrivateConsensus {
     }catch{this.#failedSends++}
     finally{if(timer)clearTimeout(timer)}
   }
-  async #broadcast(wire:PqH3PrivateWire){await Promise.all(this.#genesis.committee.filter(a=>a!==this.#account).map(a=>this.#send(a,wire)))}
+  #authenticatedPeers(){
+    if(!this.#genesis.validatorPolicy||!this.#transport.authenticatedAccounts)return this.#peers
+    try{
+      const peers=this.#transport.authenticatedAccounts()
+      check(Array.isArray(peers)&&peers.length<=64&&new Set(peers).size===peers.length,'Invalid authenticated H3 peer directory')
+      peers.forEach(assertPqH3Address);return peers
+    }catch{return []}
+  }
+  async #broadcast(wire:PqH3PrivateWire){await Promise.all((this.#genesis.validatorPolicy&&['tx','tip','commit'].includes(wire.kind)?this.#authenticatedPeers():this.#context.committee).filter(a=>a!==this.#account).map(a=>this.#send(a,wire)))}
   #storeVote(kind:'prevote'|'precommit',bytes:Uint8Array,from:string){
-    const d=inspectH3Vote(this.#genesis,bytes)
+    const d=inspectH3Vote(this.#context,bytes)
     check(d.index===this.#height&&coordinate(d.round,MAX_ROUND)&&d.round+2n>=this.#round&&d.round<=this.#round+FUTURE,'H3 phase message outside bounded current scope')
-    const verified=verifyH3Vote(this.#genesis,kind,bytes,this.#scope(d.blockId,d.round))
+    const verified=verifyH3Vote(this.#context,kind,bytes,this.#scope(d.blockId,d.round))
     check(verified.from===from,'H3 vote signer does not match authenticated peer')
     const map=this.#rVotes(d.round)[kind],old=map.get(from)
     if(old){check(old.value===verified.blockId,'Conflicting H3 phase vote from peer');return}
@@ -206,22 +233,34 @@ export class PqH3PrivateConsensus {
   }
   async #refresh(){
     this.#state=await this.#ledger.snapshot()
-    const pool=new H3Pending(),pending=new Map<string,VerifiedH3Transfer>()
+    const pool=new H3Pending(),pending=new Map<string,VerifiedH3Transaction>()
     for(const tx of this.#pending.values())try{this.#checkTx(tx);pool.admit(tx,this.#nonce(tx.from));pending.set(tx.id,tx)}catch{}
     this.#pool=pool;this.#pending=pending
   }
   #nonce(account:string){return this.#state.nonces.find(([a])=>a===account)?.[1]??0}
-  #checkTx(tx:VerifiedH3Transfer){
-    verifiedH3TransferBytes(tx)
-    check(tx.chainId===this.#genesis.chainId&&tx.to===this.#genesis.addresses.nativeToken&&tx.method==='transfer'&&
-      tx.amount>0n&&tx.amount<=(1n<<256n)-1n,'Invalid restricted H3 transfer')
-    assertPqH3Address(tx.recipient)
+  #checkTx(tx:VerifiedH3Transaction){
+    verifiedH3TransactionBytes(tx)
+    check(tx.chainId===this.#genesis.chainId,'Invalid H3 transaction chain')
     const token=this.#state.snapshot.states[this.#genesis.addresses.nativeToken] as {balances:Record<string,bigint>}
     check(tx.nonce===this.#nonce(tx.from)+1&&tx.dependsOn.every(dep=>this.#state.committed.includes(dep))&&
-      (token.balances[tx.from]??0n)>=tx.amount,'H3 transfer not admissible against current committed state')
+      (token.balances[tx.from]??0n)>=tx.amount,'H3 transaction not admissible against current committed state')
+    if(tx.method==='transfer'){
+      check(tx.to===this.#genesis.addresses.nativeToken&&tx.amount>0n&&tx.amount<=(1n<<256n)-1n,'Invalid restricted H3 transfer')
+      assertPqH3Address(tx.recipient)
+    }else if(tx.method==='deploy-contract'){
+      if(!this.#state.contracts)throw Error('Missing certified H3 contract registry')
+      assertH3DeploymentAdmissible(this.#genesis,tx,this.#state.contracts,token.balances[tx.from]??0n)
+    }else{
+      const p=this.#genesis.validatorPolicy,m=this.#state.membership
+      if(!p||!m)throw new Error('H3 validator admission not enabled')
+      const c=m.candidates.find(c=>c.account===tx.from)
+      if(tx.kind==='bond')check(!c&&tx.amount>=BigInt(p.minimumStake)&&m.candidates.length<p.maxCandidates,'H3 bond not admissible')
+      else if(tx.kind==='exit')check(c&&!c.exitRequested,'H3 exit not admissible')
+      else check(c&&c.exitRequested&&c.removedAt!==null&&!m.committee.includes(tx.from)&&m.epoch>=c.removedAt+BigInt(p.unbondingEpochs),'H3 claim not admissible')
+    }
   }
   #admit(bytes:Uint8Array){
-    const tx=verifyH3Transfer(this.#genesis,bytes);this.#checkTx(tx)
+    const tx=verifyH3Transaction(this.#genesis,bytes);this.#checkTx(tx)
     this.#pool.admit(tx,this.#nonce(tx.from));this.#pending.set(tx.id,tx);this.#active=true
     return tx.id
   }
@@ -233,9 +272,12 @@ export class PqH3PrivateConsensus {
   async #resetHeight(){
     await this.#refresh()
     const state=await this.#journal.state()
+    this.#context=await this.#ledger.proofContextAt(state.height)
+    this.#nextBlockAt=Date.now()+1000
     this.#height=state.height;this.#round=state.round;this.#votes.clear();this.#proposals.clear();this.#validRemembered.clear();this.#wanted.clear()
     this.#active=this.#height===0n||this.#pending.size>0
-    await this.#enterRound(state.round)
+    if(this.#context.committee.includes(this.#account))await this.#enterRound(state.round)
+    else{this.#own.clear();this.#decisions.clear();this.#step='propose';this.#active=false}
   }
   async #enterRound(round:bigint){
     this.#round=round;this.#step='propose';this.#proposed=false;this.#own.clear();this.#decisions.clear();this.#recoverLock=undefined
@@ -263,16 +305,16 @@ export class PqH3PrivateConsensus {
     if(this.#step==='prevote'&&state.locked){
       const {round:r,id}=proofScope(state.locked)
       if(r===round){
-        verifyH3PrevoteProof(this.#genesis,this.#scope(id,r),state.locked)
+        verifyH3PrevoteProof(this.#context,this.#scope(id,r),state.locked)
         this.#recoverLock={id,proof:state.locked}
       }
     }
   }
   async #acceptProposal(body:PqH3LedgerPreview,from:string,relay:boolean){
-    const txs=body.transactions.map(v=>verifyH3Transfer(this.#genesis,v))
-    const block=verifyH3Block(this.#genesis,body.block,this.#parent,txs)
+    const txs=body.transactions.map(v=>verifyH3Transaction(this.#genesis,v))
+    const block=verifyH3Block(this.#context,body.block,this.#parent,txs)
     check(block.index===this.#height&&body.round+2n>=this.#round&&body.round<=this.#round+FUTURE,'H3 proposal outside bounded current height/round')
-    const p=verifyH3RoundProposal(this.#genesis,this.#scope(block.id,body.round),body.proposal)
+    const p=verifyH3RoundProposal(this.#context,this.#scope(block.id,body.round),body.proposal)
     check(relay||p.from===from,'H3 proposer does not match authenticated peer')
     const key=roundsKey(body.round),old=this.#proposals.get(key)
     if(old){check(old.block.id===block.id&&same(old.body.proposal,body.proposal),'Conflicting H3 proposal at same round');return}
@@ -285,8 +327,8 @@ export class PqH3PrivateConsensus {
     if(current?.block.id===id)return current
     for(const p of this.#proposals.values())if(p.block.id===id)return p
     try{
-      const body=await this.#journal.candidate(id,round),txs=body.transactions.map(v=>verifyH3Transfer(this.#genesis,v))
-      return {body,block:verifyH3Block(this.#genesis,body.block,this.#parent,txs)}
+      const body=await this.#journal.candidate(id,round),txs=body.transactions.map(v=>verifyH3Transaction(this.#genesis,v))
+      return {body,block:verifyH3Block(this.#context,body.block,this.#parent,txs)}
     }catch(error){
       if(/H3 archived candidate unavailable|Missing exact archived H3 proposal/.test(String(error)))return undefined
       throw error
@@ -299,7 +341,7 @@ export class PqH3PrivateConsensus {
     this.#wanted.set(key,now);await this.#broadcast({kind:'candidate-want',index:this.#height,round,id})
   }
   async #acceptCommit(body:PqH3LedgerCommit,local:boolean){
-    const d=inspectH3Block(this.#genesis,body.block)
+    const d=inspectH3BlockIdentity(this.#genesis,body.block)
     if(d.index<this.#height){
       const stored=await this.#ledger.record(d.index)
       check(same(encodeValue([stored.block,stored.round,stored.transactions,stored.certificate],limits),
@@ -307,9 +349,9 @@ export class PqH3PrivateConsensus {
       return
     }
     if(d.index>this.#height)return
-    const txs=body.transactions.map(v=>verifyH3Transfer(this.#genesis,v))
-    const block=verifyH3Block(this.#genesis,body.block,this.#parent,txs)
-    const proof=verifyH3Certificate(this.#genesis,block,body.round,body.certificate)
+    const txs=body.transactions.map(v=>verifyH3Transaction(this.#genesis,v))
+    const block=verifyH3Block(this.#context,body.block,this.#parent,txs)
+    const proof=verifyH3Certificate(this.#context,block,body.round,body.certificate)
     await this.#ledger.commit(body)
     this.#parent=proof
     if(local)this.#localCommits++;else this.#syncCommits++
@@ -322,7 +364,7 @@ export class PqH3PrivateConsensus {
       if(!q||q.id==='nil')continue
       const p=await this.#findBody(q.id,round)
       if(!p){await this.#requestCandidate(q.id,round);continue}
-      const proof=createH3Certificate(this.#genesis,p.block,round,q.votes.map(v=>v.bytes))
+      const proof=createH3Certificate(this.#context,p.block,round,q.votes.map(v=>v.bytes))
       await this.#acceptCommit({block:p.body.block,round,transactions:p.body.transactions,certificate:h3CertificateBytes(proof)},true)
       return true
     }
@@ -332,7 +374,7 @@ export class PqH3PrivateConsensus {
     for(const [key,p] of this.#proposals){
       const round=BigInt(key),q=this.#quorum('prevote',round)
       if(round>this.#round||!q||q.id==='nil'||q.id!==p.block.id||this.#validRemembered.has(key))continue
-      const proof=createH3PrevoteProof(this.#genesis,this.#scope(q.id,round),q.votes.map(v=>v.bytes))
+      const proof=createH3PrevoteProof(this.#context,this.#scope(q.id,round),q.votes.map(v=>v.bytes))
       await this.#journal.rememberValid(p.body,h3PrevoteProofBytes(proof));this.#validRemembered.add(key)
     }
   }
@@ -344,13 +386,13 @@ export class PqH3PrivateConsensus {
     if(decision)body=await this.#journal.candidateBody(decision.blockId,this.#round)
     else if(state.valid){
       const {round:r,id}=proofScope(state.valid)
-      verifyH3PrevoteProof(this.#genesis,this.#scope(id,r),state.valid)
+      verifyH3PrevoteProof(this.#context,this.#scope(id,r),state.valid)
       body=await this.#journal.candidateBody(id,this.#round)
     }else{
       const tx=this.#height===0n?undefined:[...this.#pending.values()].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0)[0]
       const txs=tx?[tx]:[],timestamp=Math.max((this.#parent?.block.timestamp??0)+1,tx?.timestamp??0)
-      const block=await signH3Block(this.#genesis,encodeH3UnsignedBlock(this.#genesis,{index:this.#height,previousHash:this.#parent?.block.id??'0x0',timestamp,transactionIds:txs.map(v=>v.id),producer:this.#account}),this.#parent,txs,this.#signer)
-      body={block:h3BlockBytes(block),round:this.#round,transactions:txs.map(verifiedH3TransferBytes)}
+      const block=await signH3Block(this.#context,encodeH3UnsignedBlock(this.#context,{index:this.#height,previousHash:this.#parent?.block.id??'0x0',timestamp,transactionIds:txs.map(v=>v.id),producer:this.#account}),this.#parent,txs,this.#signer)
+      body={block:h3BlockBytes(block),round:this.#round,transactions:txs.map(verifiedH3TransactionBytes)}
     }
     const proposal=await this.#journal.propose(body)
     this.#own.set('proposal',proposal)
@@ -359,12 +401,13 @@ export class PqH3PrivateConsensus {
   }
   async #vote(kind:'prevote'|'precommit',wire:Uint8Array){
     this.#own.set(kind,wire);this.#storeVote(kind,wire,this.#account);this.#step=kind
-    const d=inspectH3Vote(this.#genesis,wire)
+    const d=inspectH3Vote(this.#context,wire)
     if(d.blockId==='nil'){if(kind==='prevote')this.#nilPrevotes++;else this.#nilPrecommits++}
     await this.#broadcast({kind,bytes:wire})
   }
   async #drive(){
-    if(!this.#running||this.#fatal||this.#closed)return
+    if(!this.#running||this.#fatal||this.#closed||!this.#context.committee.includes(this.#account))return
+    if(this.#genesis.validatorPolicy&&!this.#active&&Date.now()>=this.#nextBlockAt){this.#active=true;this.#deadline=Date.now()+timeoutMs}
     if(await this.#tryCommit())return
     const higher=this.#higher()
     if(higher){await this.#journal.catchUp(higher.round,higher.proof);this.#roundChanges++;this.#active=true;await this.#enterRound(higher.round)}
@@ -376,7 +419,7 @@ export class PqH3PrivateConsensus {
         if(decision.blockId==='nil')await this.#vote('prevote',await this.#journal.prevoteNil())
         else await this.#vote('prevote',await this.#journal.prevote(await this.#journal.candidate(decision.blockId,this.#round)))
       }else{
-        if(!this.#proposed&&h3DesignatedProposer(this.#genesis,this.#height,this.#round)===this.#account&&!this.#current())await this.#propose()
+        if(!this.#proposed&&h3DesignatedProposer(this.#context,this.#height,this.#round)===this.#account&&!this.#current())await this.#propose()
         const p=this.#current()
         if(p)try{await this.#vote('prevote',await this.#journal.prevote(p.body))}
         catch(error){if(!String(error).includes('conflicts with durable round lock'))throw error}
@@ -403,7 +446,7 @@ export class PqH3PrivateConsensus {
         const q=this.#quorum('prevote',this.#round),p=q&&q.id!=='nil'?this.#current(q.id):undefined
         if(q&&q.id!=='nil'&&!p)await this.#requestCandidate(q.id,this.#round)
         if(q&&p)try{
-          const proof=createH3PrevoteProof(this.#genesis,this.#scope(q.id),q.votes.map(v=>v.bytes))
+          const proof=createH3PrevoteProof(this.#context,this.#scope(q.id),q.votes.map(v=>v.bytes))
           await this.#vote('precommit',await this.#journal.precommit(p.body,h3PrevoteProofBytes(proof)))
         }catch(error){if(!String(error).includes('conflicts with durable round lock'))throw error}
         if(this.#step==='prevote'){
@@ -430,7 +473,7 @@ export class PqH3PrivateConsensus {
   async #gossip(){
     const now=Date.now();if(now-this.#lastGossip<1500)return;this.#lastGossip=now
     const tip=await this.#ledger.tip();await this.#broadcast({kind:'tip',index:tip.index,id:tip.id})
-    for(const tx of this.#pending.values())await this.#broadcast({kind:'tx',bytes:verifiedH3TransferBytes(tx)})
+    for(const tx of this.#pending.values())await this.#broadcast({kind:'tx',bytes:verifiedH3TransactionBytes(tx)})
     for(const [kind,bytes] of this.#own){
       if(kind==='proposal'){
         const p=this.#current();if(p)await this.#broadcast({kind:'proposal',body:p.body})
@@ -446,21 +489,22 @@ export class PqH3PrivateConsensus {
     },100)
   }
   receive(from:string,input:Uint8Array):Promise<void>{
-    if(this.#closed||this.#fatal||!this.#genesis.committee.includes(from)||from===this.#account||this.#incoming>=128){this.#rejected++;return Promise.resolve()}
+    if(this.#closed||this.#fatal||!this.#authenticatedPeers().includes(from)||from===this.#account||this.#incoming>=128){this.#rejected++;return Promise.resolve()}
     let wire:PqH3PrivateWire
     try{wire=decodePqH3PrivateWire(this.#genesis,input)}catch{this.#rejected++;return Promise.resolve()}
     this.#incoming++
     return this.#run(async()=>{
       try{
-        if(!this.#running||this.#fatal||this.#closed)return
+        if(!this.#running||this.#fatal||this.#closed||!this.#authenticatedPeers().includes(from))return
         this.#received++
         try{
+          if(['proposal','candidate','prevote','precommit','candidate-want'].includes(wire.kind))check(this.#context.committee.includes(from),'Inactive H3 peer cannot participate in voting')
           switch(wire.kind){
             case 'tx':this.#admit(wire.bytes);break
             case 'proposal':case 'candidate':await this.#acceptProposal(wire.body,from,wire.kind==='candidate');break
             case 'prevote':case 'precommit':this.#storeVote(wire.kind,wire.bytes,from);break
             case 'commit':{
-              const d=inspectH3Block(this.#genesis,wire.body.block)
+              const d=inspectH3BlockIdentity(this.#genesis,wire.body.block)
               if(d.index>this.#height){const tip=await this.#ledger.tip();await this.#send(from,{kind:'want',index:tip.index+1n,id:tip.id})}
               else await this.#acceptCommit(wire.body,false)
               break
@@ -475,7 +519,7 @@ export class PqH3PrivateConsensus {
               const tip=await this.#ledger.tip()
               if(wire.index<=tip.index){
                 const record=await this.#ledger.record(wire.index)
-                check(inspectH3Block(this.#genesis,record.block).previousHash===wire.id,'H3 sync parent mismatch')
+                check(inspectH3BlockIdentity(this.#genesis,record.block).previousHash===wire.id,'H3 sync parent mismatch')
                 await this.#send(from,{kind:'commit',body:record})
               }
               break
@@ -498,7 +542,7 @@ export class PqH3PrivateConsensus {
   }
   status(){
     return this.#run(async()=>({chainId:this.#genesis.chainId,account:this.#account,tip:await this.#ledger.tip(),round:this.#round,step:this.#step,
-      pending:this.#pending.size,active:this.#active,fatal:this.#fatal,received:this.#received,sent:this.#sent,rejected:this.#rejected,
+      pending:this.#pending.size,active:this.#active,...(this.#genesis.validatorPolicy?{validatorActive:this.#context.committee.includes(this.#account)}:{}),fatal:this.#fatal,received:this.#received,sent:this.#sent,rejected:this.#rejected,
       failedSends:this.#failedSends,nilPrevotes:this.#nilPrevotes,nilPrecommits:this.#nilPrecommits,roundChanges:this.#roundChanges,
       localCommits:this.#localCommits,syncCommits:this.#syncCommits,snapshot:await this.#ledger.snapshot()}))
   }

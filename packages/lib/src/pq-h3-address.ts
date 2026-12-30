@@ -1,7 +1,7 @@
 /** Compact account identity for the separately versioned H3 research network.
  * An address is a digest, not a public key or proof of its possession. */
 import {sha3_384} from '@noble/hashes/sha3.js'
-export const PQ_H3_ADDRESS_PREFIX='lfc3'
+export const PQ_H3_ADDRESS_PREFIX='lfc:'
 export const PQ_H3_ACCOUNT_DIGEST_BYTES=48
 export const PQ_H3_ACCOUNT_KEY_BYTES=2592
 const CHECKSUM_BYTES=4, ALPHABET='123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'

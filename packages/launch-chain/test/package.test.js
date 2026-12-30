@@ -9,7 +9,7 @@ import test from 'node:test'
 
 const run = promisify(execFile)
 
-test('default CLI and repository validator select the pinned SPQ network without Peach credentials', async () => {
+test('explicit legacy CLI and repository validator select the pinned SPQ network without Peach credentials', async () => {
   const cli = fileURLToPath(new URL('../exports/cli.js', import.meta.url))
   const script = fileURLToPath(new URL('../../../scripts/run-validator.js', import.meta.url))
   const urls = ['node', 'validator'].map(name => new URL(`../exports/${name}.js`, import.meta.url).href)
@@ -23,7 +23,7 @@ test('default CLI and repository validator select the pinned SPQ network without
     } })`
   const env = { ...process.env, LEOFCOIN_DATA_ROOT: '/old', LEOFCOIN_PASSWORD_FILE: '/old/password' }
   for (const key of ['LEOFCOIN_NETWORK', 'LEOFCOIN_PQ_PASSWORD_FILE', 'LEOFCOIN_PQ_DATA_ROOT']) delete env[key]
-  for (const args of [[cli, 'node'], [cli, 'validator'], [script]]) {
+  for (const args of [[cli, 'node', '--network','leofcoin:pq'], [cli, 'validator','--network','leofcoin:pq'], [script,'--network','leofcoin:pq']]) {
     const { stdout } = await run(process.execPath, [
       '--import', `data:text/javascript,${encodeURIComponent(hook)}`, ...args
     ], { env, timeout: 10000 })
@@ -105,7 +105,7 @@ test('parses commands and common node options in any order', async () => {
     for (const entry of ['cli.js', 'validator-cli.js']) {
       await assert.rejects(run(process.execPath, [
         '--import', `data:text/javascript,${encodeURIComponent(hook)}`,
-        fileURLToPath(new URL(`../exports/${entry}`, import.meta.url)), 'validator'
+        fileURLToPath(new URL(`../exports/${entry}`, import.meta.url)), 'validator','--network','leofcoin:pq'
       ], { timeout: 5000 }), error => {
         assert.equal(error.killed, false, `${entry} must exit without the test killing it`)
         assert.equal(error.code, 1)

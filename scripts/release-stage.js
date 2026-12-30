@@ -70,7 +70,11 @@ export const stagePackages = ({ ordered, skipped }, run, dryRun = false) => {
     if (!dryRun) {
       console.log(`\nStaging ${name}@${version}...`)
       try {
-        run('npm', ['stage', 'publish', workspace.directory, '--access', 'public', '--provenance'], {
+        // An H3 prerelease is an explicitly isolated network release. Never
+        // allow a CI stage approval to promote it to the stable npm tag.
+        const h3Tag=/^\d+\.\d+\.\d+-h3\.\d+$/.test(version)&&name.startsWith('@leofcoin/')
+          ? ['--tag','h3-lfc-testnet'] : []
+        run('npm', ['stage', 'publish', workspace.directory, '--access', 'public', '--provenance', ...h3Tag], {
           stdio: 'inherit',
         })
         status = 'staged'

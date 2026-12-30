@@ -54,7 +54,7 @@ export async function readBoundedFile(file: string, maximumBytes: number, privat
   } finally { await handle.close() }
 }
 
-async function privateDirectory(root: string) {
+export async function privateDirectory(root: string) {
   await mkdir(root, { recursive: true, mode: 0o700 })
   const metadata = await lstat(root)
   if (!metadata.isDirectory() || metadata.isSymbolicLink()) throw new Error('PQ data root must be a real directory')
@@ -62,11 +62,11 @@ async function privateDirectory(root: string) {
 }
 
 // Hard-link publication is atomic and refuses an existing destination, unlike rename.
-async function writePrivateExclusive(file: string, content: string) {
+export async function writePrivateExclusive(file: string, content: string | Uint8Array) {
   const temporary = `${file}.tmp-${globalThis.crypto.randomUUID()}`
   const handle = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600)
   try {
-    await handle.writeFile(content, 'utf8')
+    await handle.writeFile(content)
     await handle.sync()
     await handle.close()
     await link(temporary, file)

@@ -1,350 +1,115 @@
-import { encodeWire, BINARY_CONTENT_TYPE } from '@leofcoin/binary'
-import { readBinaryResponse } from '@leofcoin/endpoint-clients/transport'
-import palenightItalic from '../vs-themes/palenight-italic.json' with { type: 'json' }
-import { Storage } from '@leofcoin/storage'
-import { convertTheme } from '@vandeurenglenn/monaco-utils'
-import { LiteElement, html } from '@vandeurenglenn/lite'
-// import 'monaco-editor/esm/vs/basic-languages/javascript/javascript.contribution'
-// import 'monaco-editor/esm/vs/basic-languages/typescript/typescript.contribution'
+import { LitElement, html, css } from 'lit'
+import { customElement, state } from 'lit/decorators.js'
+import { getSelectedNetwork } from '../network-selection.js'
+import { errorMessage } from '../controllers/transfer.js'
+import { H3_CONTRACT_EXAMPLE, LEGACY_CONTRACT_EXAMPLE, publicationStatus, reviewContractPublication, submitContractPublication } from '../controllers/contract-publication.js'
+import { viewHeader, viewPolish } from './view-polish.js'
 
-export default customElements.define(
-  'editor-view',
-  class editorView extends LiteElement {
-    #editor
-    #enterAmount = 0
-    #setupPromise?: Promise<void>
-    editorStore: Storage
-
-    dependencies = ['@leofcoin:standards']
-    ready = new Promise((resolve) => {
-      globalThis.pubsub.subscribe('node:ready', () => {
-        resolve(true)
-      })
-    })
-
-    toPathname(path: string) {
-      return path.replaceAll('$__sep__', '/')
-    }
-
-    toAccessPathname(path) {
-      return path.replaceAll('/', '$__sep__')
-    }
-
-    async setupStore() {
-      await this.ready
-      await globalThis.peernet.addStore('editor', 'lfc', '.leofcoin', true)
-
-      this.editorStore = globalThis.editorStore
-      await this.editorStore.init()
-    }
-
-    async #loadMonaco() {
-      if (!globalThis.monaco) {
-        const monacoUrl = new URL('./monaco/monaco-loader.js', document.baseURI).href
-        const importee = await import(monacoUrl)
-
-        globalThis.monaco = importee.default
-      }
-
-      let span = document.createElement('span')
-      span.classList.add('container')
-      document.body.querySelector('app-shell').appendChild(span)
-    }
-
-    async #setupContracts() {
-      const contracts: { [index: string]: ArrayBuffer } = {}
-
-      let fetcher
-
-      try {
-        contracts.token = await this.editorStore.get(this.toAccessPathname('templates/wizard/my-token.js'))
-      } catch (error) {
-        const contract = `
-      import Token from '@leofcoin/standards/token.js'
-
-      export default class MyToken extends Token {
-        constructor(state) {
-          super('MyToken', 'MTK', 18, state)
-        }
-      }
-      `
-        await this.editorStore.put(this.toAccessPathname('templates/wizard/my-token.js'), contract)
-        contracts.token = await this.editorStore.get(this.toAccessPathname('templates/wizard/my-token.js'))
-      }
-
-      try {
-        contracts.standard = await this.editorStore.get(this.toAccessPathname('templates/standards/token.js'))
-      } catch (error) {
-        fetcher = await fetch('https://raw.githubusercontent.com/leofcoin/standards/main/exports/token.js')
-        await this.editorStore.put(this.toAccessPathname('templates/standards/token.js'), await fetcher.text())
-        contracts.standard = await this.editorStore.get(this.toAccessPathname('templates/standards/token.js'))
-      }
-
-      try {
-        contracts.roles = await this.editorStore.get(this.toAccessPathname('templates/standards/roles.js'))
-      } catch (error) {
-        fetcher = await fetch('https://raw.githubusercontent.com/leofcoin/standards/main/exports/roles.js')
-        await this.editorStore.put(this.toAccessPathname('templates/standards/roles.js'), await fetcher.text())
-        contracts.roles = await this.editorStore.get(this.toAccessPathname('templates/standards/roles.js'))
-      }
-
-      return contracts
-    }
-
-    async connectedCallback() {
-      super.connectedCallback()
-      this.#setupPromise ??= this.#initialize()
-      return this.#setupPromise
-    }
-
-    async #initialize() {
-      try {
-        await this.setupStore()
-        await this.#loadMonaco()
-        const { token, roles, standard } = await this.#setupContracts()
-
-        monaco.languages.typescript.javascriptDefaults.setDiagnosticsOptions({
-          ...monaco.languages.typescript.javascriptDefaults.getDiagnosticsOptions(),
-          noSemanticValidation: false,
-          noSuggestionDiagnostics: false,
-          noSyntaxValidation: false
-        })
-
-        monaco.languages.typescript.javascriptDefaults.setCompilerOptions({
-          ...monaco.languages.typescript.javascriptDefaults.getCompilerOptions(),
-          target: monaco.languages.typescript.ScriptTarget.Latest,
-          allowNonTsExtensions: true,
-          moduleResolution: monaco.languages.typescript.ModuleResolutionKind.NodeJs,
-          module: monaco.languages.typescript.ModuleKind.ESNext,
-          esModuleInterop: true,
-          allowJs: true,
-          checkJs: true,
-          isolatedModules: true
-        })
-
-        monaco.languages.typescript.javascriptDefaults.addExtraLib(
-          `
-    class Roles {
-      #private;
-      constructor(roles: {});
-      /**
-       *
-       */
-      get state(): {};
-      get roles(): {};
-      /**
-       * @param {address} address
-       * @param {string} role
-       * @returns true | false
-       */
-      hasRole(address: address, role: string): boolean;
-      grantRole(address: address, role: string): void;
-      revokeRole(address: address, role: string): void;
+/** Source stays in the normal node. No remote compiler, HTML injection, or
+ * optimistic success; only explicit, signed and independently confirmed work. */
+@customElement('editor-view')
+export class ContractEditorView extends LitElement {
+  @state() accessor source = getSelectedNetwork().key==='h3'?H3_CONTRACT_EXAMPLE:LEGACY_CONTRACT_EXAMPLE
+  @state() accessor parametersText = getSelectedNetwork().key==='h3'?'["Example", "Published immutable record"]':'["Example"]'
+  @state() accessor busy = false
+  @state() accessor review: Awaited<ReturnType<typeof reviewContractPublication>>|undefined
+  @state() accessor receipt:{address:string;hash:string}|undefined
+  @state() accessor message = ''
+  @state() accessor error = ''
+  #revision=0
+  #events=['node:ready','identity-change','connection-status','lastBlock']
+  #refresh=()=>this.requestUpdate()
+  static styles=[viewPolish,css`
+    main { max-width:1100px; }
+    .layout { display:grid; grid-template-columns:minmax(0,1.4fr) minmax(0,1fr); gap:18px; align-items:start; }
+    .stack { display:grid; gap:14px; }
+    label { display:grid; gap:8px; font-size:13px; font-weight:600; }
+    textarea { box-sizing:border-box; width:100%; min-width:0; resize:vertical; border:1px solid var(--lfc-glass-border,#51474e); border-radius:12px;
+      background:var(--md-sys-color-surface-container,#171619); color:inherit; font:14px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace; padding:14px; }
+    .source { min-height:300px; tab-size:2; }
+    .parameters { min-height:86px; }
+    .address { overflow-wrap:anywhere; font:13px/1.5 ui-monospace,monospace; }
+    dl { display:grid; gap:9px; margin:0; font-size:13px; }
+    dt { color:var(--md-sys-color-on-surface-variant,#ccc); }
+    dd { margin:2px 0 0; overflow-wrap:anywhere; }
+    .error { color:var(--md-sys-color-error,#ffb4ab); }
+    .confirmation { border-color:var(--md-sys-color-primary,#8dbbff); }
+    @media(max-width:800px){.layout{grid-template-columns:1fr}.source{min-height:240px}}
+  `]
+  connectedCallback(){
+    super.connectedCallback()
+    for(const event of this.#events)globalThis.pubsub?.subscribe(event,this.#refresh)
   }
-
-    declare module '@leofcoin/standards/roles.js' {
-      export default Roles
-    };
-
-    declare module '@leofcoin/standards/token.js' {
-      export default class Token extends Roles {
-        #private;
-        constructor(name: string, symbol: string, decimals: number, state: {
-            roles?: {};
-        });
-        /**
-         * @return {Object} {holders, balances, ...}
-         */
-        get state(): {};
-        get totalSupply(): any;
-        get name(): string;
-        get symbol(): string;
-        get holders(): number;
-        get balances(): {};
-        mint(to: any, amount: any): void;
-        burn(from: address, amount: BigInt): void;
-        balanceOf(address: address): BigInt;
-        setApproval(operator: address, amount: BigInt): void;
-        approved(owner: address, operator: address, amount: BigInt): boolean;
-        transfer(from: address, to: address, amount: BigInt): void;
-    }
-    };
-  }`,
-          'index.d.ts'
-        )
-        // monaco.languages.typescript.javascriptDefaults.addExtraLib(`
-        // declare class Token {
-        //   private #name: string;
-        //   constructor(name: string, symbol: string, decimals = 18, state: object)
-        // }
-        // `, 'token.d.ts')
-
-        const tokenModel = monaco.editor.createModel(
-          new TextDecoder().decode(token),
-          'javascript',
-          monaco.Uri.parse('file://templates/my-token.js')
-        )
-
-        const standardModel = monaco.editor.createModel(
-          new TextDecoder().decode(standard),
-          'javascript',
-          monaco.Uri.parse('file://templates/node_modules/@leofcoin/standards/token.js')
-        )
-        const standarRolesdModel = monaco.editor.createModel(
-          new TextDecoder().decode(roles),
-          'javascript',
-          monaco.Uri.parse('file://templates/node_modules/@leofcoin/standards/roles.js')
-        )
-
-        monaco.editor.defineTheme('palenight-italic', convertTheme(palenightItalic))
-
-        this.#editor = monaco.editor.create(document.querySelector('.container'), {
-          theme: 'palenight-italic'
-        })
-
-        this.#editor.setModel(standardModel)
-        this.#editor.setModel(standarRolesdModel)
-        this.#editor.setModel(tokenModel)
-
-        this.#editor.onKeyUp((e) => {
-          const position = this.#editor.getPosition()
-          const text = this.#editor.getModel().getLineContent(position.lineNumber).trim()
-
-          if (e.keyCode !== monaco.KeyCode.Enter) this.#enterAmount = 0
-          if (e.keyCode === monaco.KeyCode.Enter && !text) {
-            this.#enterAmount += 1
-            if (this.#enterAmount === 2) {
-              this.#editor.trigger('', 'editor.action.triggerSuggest', '')
-              this.#enterAmount = 0
-            }
-          }
-        })
-
-        pubsub.subscribe('deployment-dependencies', this.ondependencies.bind(this))
-
-        this.shadowRoot.querySelector('button').addEventListener('click', this.deploy.bind(this))
-      } catch (error) {
-        this.#setupPromise = undefined
-        console.error('Error during editor setup:', error)
-      }
-    }
-
-    ondependencies(dependencies) {
-      this.show(`found ${dependencies.length} dependencies
-        ${JSON.stringify(dependencies)}
-      `)
-
-      setTimeout(() => {
-        this.show('rolling up')
-      }, 3000)
-    }
-
-    async deploy() {
-      this.show('deploying')
-      let code = monaco.editor.getModels()[0].getLinesContent().join('\n')
-      let response = await fetch('https://deployer.leofcoin.org/bundle', {
-        method: 'POST',
-        headers: { 'Content-Type': BINARY_CONTENT_TYPE },
-        body: encodeWire('rpc', { code, dependencies: this.dependencies }) as any,
-        signal: AbortSignal.timeout(30000)
-      })
-
-      if (!response.ok) throw new Error(`Binary compiler request failed (HTTP ${response.status})`)
-      const compiled = await readBinaryResponse(response, 2 * 1024 * 1024)
-      if (typeof compiled?.code !== 'string') throw new Error('Compiler must return a binary RPC code response')
-      code = compiled.code
-      console.log(code)
-
-      this.show(`
-    <flex-row style="width: 100%; max-width: 640px; align-items: center;">
-      <h4>${result.name}</h4>
-      <flex-one></flex-one>
-      <custom-svg-icon icon="close"></custom-svg-icon>
-    </flex-row>
-    <flex-row style="width: 100%; max-width: 640px; align-items: center; padding-bottom: 48px;">
-      <h5>${result.address}</h5>
-    </flex-row>
-
-    <p style="width: 100%; max-width: 640px; overflow-y: auto;">${result.code}</p>
-    `)
-
-      this.shadowRoot.querySelector('custom-svg-icon[icon="close"]').addEventListener('click', this.hide.bind(this))
-    }
-
-    show(value) {
-      this.shadowRoot.querySelector('.updates').setAttribute('shown', '')
-      this.shadowRoot.querySelector('.updates').innerHTML = value
-    }
-
-    hide() {
-      this.shadowRoot.querySelector('.updates').removeAttribute('shown')
-      this.shadowRoot.querySelector('custom-svg-icon[icon="close"]').removeEventListener('click', this.hide.bind(this))
-    }
-
-    render() {
-      return html`
-        <style>
-          :host {
-            display: flex;
-            flex-direction: column;
-            width: 100%;
-            height: 100%;
-            align-items: center;
-            justify-content: center;
-            pointer-events: auto;
-          }
-
-          .container {
-            width: 100%;
-            height: 100%;
-          }
-
-          .fab {
-            border-radius: 24px;
-            height: 40px;
-            position: absolute;
-            bottom: 24px;
-            right: 24px;
-            z-index: 10000;
-            padding: 12px 24px;
-            box-sizing: border-box;
-            align-items: center;
-            justify-content: center;
-            display: flex;
-            border: 1px solid rgb(4 49 250 / 30%);
-            background: #5b6f93;
-            text-transform: capitalize;
-            color: #eee;
-          }
-
-          .updates {
-            align-items: center;
-            justify-content: center;
-            opacity: 0;
-            pointer-events: none;
-            position: absolute;
-            top: 0;
-            left: 0;
-            right: 0;
-            bottom: 0;
-            background: #fff;
-            z-index: 1;
-            padding: 24px;
-          }
-
-          .updates[shown] {
-            opacity: 1;
-            pointer-events: auto;
-            transition: 0.25;
-          }
-        </style>
-
-        <flex-column class="updates"></flex-column>
-        <button class="fab">publish</button>
-        <flex-column class="container">
-          <slot></slot>
-        </flex-column>
-      `
-    }
+  disconnectedCallback(){
+    for(const event of this.#events)globalThis.pubsub?.unsubscribe(event,this.#refresh)
+    this.#revision++;super.disconnectedCallback()
   }
-)
+  #context(){
+    const shell=document.querySelector('app-shell') as any
+    return {chain:globalThis.chain,peernet:globalThis.peernet,identity:globalThis.identityController,account:shell?.wallet?.selectedAccount||'',network:getSelectedNetwork().network}
+  }
+  #invalidate(){
+    this.#revision++;this.review=undefined;this.receipt=undefined;this.error='';this.message=''
+  }
+  #edit(field:'source'|'parametersText',event:InputEvent){
+    this[field]=(event.target as HTMLTextAreaElement).value;this.#invalidate()
+  }
+  async #review(){
+    if(this.busy)return
+    this.#invalidate();this.busy=true
+    const context=this.#context(),source=this.source,parametersText=this.parametersText,revision=this.#revision
+    const checkCurrent=()=>{const current=this.#context();if(!this.isConnected||revision!==this.#revision||current.chain!==context.chain||current.account!==context.account||current.network!==context.network)throw Error('Account, network or contract changed. Review again.')}
+    try{this.review=await reviewContractPublication({...context,source,parametersText,checkCurrent});checkCurrent()}
+    catch(error){this.error=errorMessage(error)}
+    finally{this.busy=false}
+  }
+  async #publish(){
+    if(this.busy||!this.review)return
+    const reviewed=this.review,revision=this.#revision,context=this.#context(),source=this.source,parametersText=this.parametersText
+    this.busy=true;this.error='';this.message=''
+    const checkCurrent=()=>{const current=this.#context();if(!this.isConnected||revision!==this.#revision||current.chain!==context.chain||current.account!==context.account||current.network!==context.network)throw Error('Account, network or contract changed. Check the chain before retrying.')}
+    try{
+      this.receipt=await submitContractPublication({...context,source,parametersText,checkCurrent},reviewed,p=>{
+        this.message=p.phase==='approving'?'Signing the exact registration allowance…':p.phase==='approval-pending'?'Waiting for approval confirmation…':p.phase==='publishing'?'Submitting signed contract…':p.phase==='pending'?'Submitted. Waiting for verified confirmation…':'Contract publication confirmed.'
+      })
+      this.review=undefined
+    }catch(error){this.error=errorMessage(error);this.review=undefined}
+    finally{this.busy=false}
+  }
+  #template(){
+    const h3=getSelectedNetwork().key==='h3'
+    this.source=h3?H3_CONTRACT_EXAMPLE:LEGACY_CONTRACT_EXAMPLE
+    this.parametersText=h3?'["Example", "Published immutable record"]':'["Example"]'
+    this.#invalidate()
+  }
+  render(){
+    const context=this.#context(),status=publicationStatus(context.chain,context.peernet,context.account,context.network),h3=getSelectedNetwork().key==='h3'
+    return html`<main>
+      ${viewHeader('accounts','TESTNET · DEVELOPMENT','Contracts','Write a contract, review its exact address and parameters, then sign and publish from your own node.')}
+      <section class="layout">
+       <article class="card stack">
+        <div class="section-title"><h2>1. Contract source</h2><button class="secondary" ?disabled=${this.busy} @click=${()=>this.#template()}>Load example</button></div>
+        <p class="muted">${h3?'H3 supports only bounded immutable record declarations on an explicitly enabled test chain. Arbitrary code execution and mutation are unavailable.':'Use a self-contained JavaScript class. The PQ chain also supports its pinned contract linker. No remote compiler is contacted.'}</p>
+        <label>JavaScript source<textarea class="source" spellcheck="false" .value=${this.source} ?disabled=${this.busy} @input=${(event:InputEvent)=>this.#edit('source',event)}></textarea></label>
+        <label>Constructor arguments (JSON array)<textarea class="parameters" spellcheck="false" .value=${this.parametersText} ?disabled=${this.busy} @input=${(event:InputEvent)=>this.#edit('parametersText',event)}></textarea></label>
+        <p class="muted">Published source and arguments are public. Never put secrets in them.</p>
+        <button ?disabled=${this.busy||!status.ready} @click=${()=>this.#review()}>Review contract</button>
+       </article>
+       <article class="card stack">
+        <h2>2. Review and publish</h2>
+        <p role="status">${status.reason}</p>
+        <dl><div><dt>Network</dt><dd>${getSelectedNetwork().label}</dd></div><div><dt>Creator</dt><dd class="address">${context.account||'Wallet locked'}</dd></div></dl>
+        ${this.review?html`
+          <dl><div><dt>Contract address</dt><dd class="address">${this.review.address}</dd></div>
+          <div><dt>Registration payment</dt><dd>${this.review.cost.toString()} base units${this.review.h3?' · no fees in this isolated research profile':' + network fees'}</dd></div>
+          <div><dt>Approval</dt><dd>${this.review.allowance<this.review.cost?'One exact registration allowance will also be signed and confirmed.':'No additional allowance required.'}</dd></div></dl>
+          <button ?disabled=${this.busy||!status.ready} @click=${()=>this.#publish()}>Sign and publish contract</button>
+        `:html`<p class="muted">Review the source first to obtain the exact address and current registration requirements. Publishing is not available until the node is synced.</p>`}
+        ${this.message?html`<p role="status">${this.message}</p>`:''}
+        ${this.error?html`<p role="alert" class="error">${this.error}</p>`:''}
+        ${this.receipt?html`<div class="stack"><h3>Verified publication</h3><span class="address">${this.receipt.address}</span><span class="muted address">Transaction: ${this.receipt.hash}</span><button class="secondary" @click=${()=>navigator.clipboard.writeText(this.receipt!.address).catch(error=>this.error=errorMessage(error))}>Copy contract address</button></div>`:''}
+       </article>
+      </section>
+    </main>`
+  }
+}
