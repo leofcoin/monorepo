@@ -11,7 +11,7 @@ const require = createRequire(import.meta.url)
 const { init, parse } = createRequire(require.resolve('rollup-plugin-esbuild'))('es-module-lexer')
 const defaultRoot = join(import.meta.dirname, '..', 'www')
 const routes = {
-  'shell.js': ['wallet','dex','address-book','identity','explorer','validator','stats','editor','chat','faucet','settings'],
+  'shell.js': ['wallet','dex','address-book','identity','explorer','validator','stats','editor','chat','browser','faucet','settings'],
   'wallet.js': ['wallet-send','wallet-receive','wallet-pay','wallet-transactions'],
   'identity.js': ['identity-dashboard','identity-accounts','identity-account','identity-actions'],
   'explorer.js': ['explorer-dashboard','explorer-blocks','explorer-block','explorer-block-transactions','explorer-transactions','explorer-transaction','explorer-pool']
@@ -86,20 +86,20 @@ export async function validateStaticBuild(directory = defaultRoot) {
   }
   // Also cover the URL-computed imports of the node runtimes and worker; those
   // would otherwise not appear as literal specifiers in the module lexer.
-  const shell=modules.get('shell.js').source, editor=modules.get('editor.js').source, chat=modules.get('chat.js').source
+  const shell=modules.get('shell.js').source, editor=modules.get('editor.js').source, chat=modules.get('chat.js').source, browser=modules.get('browser.js').source
   const resolveFromBase = new Set([...shell.matchAll(/new URL\(\s*["'](\.\/[^"']+)["']\s*,\s*document\.baseURI\s*\)/g)].map(match=>match[1].slice(2)))
   for(const name of ['chain/node-browser.js','chain/chain.js','chain/pq.js','chain/pq-genesis.json','workers/machine-worker.js']){
     if(!resolveFromBase.has(name))throw Error(`Browser node no longer resolves ${name} from the deployed site base URL`)
     requireFile(name,'document.baseURI')
   }
   for(const name of resolveFromBase)requireFile(name,'document.baseURI')
-  for(const bundle of [shell,editor,chat])if(bundle.includes('/packages/node/'))throw Error('Static bundle contains a source-tree asset URL')
+  for(const bundle of [shell,editor,chat,browser])if(bundle.includes('/packages/node/'))throw Error('Static bundle contains a source-tree asset URL')
   const h3Routes=shell.match(/\bh3Supported\s*=\s*(?:\/\*[^*]*\*\/\s*)?new Set\(\s*(\[[^\]]+\])\s*\)/)?.[1]
-  if(!h3Routes || !['wallet','validator','chat','editor'].every(route=>JSON.parse(h3Routes).includes(route)))throw Error('Required H3 routes are not enabled in the built shell')
+  if(!h3Routes || !['wallet','validator','chat','editor','browser'].every(route=>JSON.parse(h3Routes).includes(route)))throw Error('Required H3 routes are not enabled in the built shell')
   // Monaco has been replaced by the self-contained contract review/publish
   // view. Validate that view and its actual imports, not an unused editor SDK.
   for(const [bundle,markers,label] of [[editor,['Review contract','Sign and publish contract'],'contract editor'],
-    [chat,['Offline encrypted file exchange'],'H3 chat'],[shell,['wallet-qr-camera','wallet-qr-file','wallet-import-confirm'],'wallet QR import']])
+    [chat,['Offline encrypted file exchange'],'H3 chat'],[browser,['Pairing link','Connect node','Start browser','Open local browser companion'],'local Browser tab'],[shell,['wallet-qr-camera','wallet-qr-file','wallet-import-confirm'],'wallet QR import']])
     if(!markers.every(marker=>bundle.includes(marker)))throw Error(`Missing ${label} controls in built browser node`)
 
   const pinned=Buffer.from(publicGenesisBase64,'base64')
@@ -118,7 +118,7 @@ export async function validateStaticBuild(directory = defaultRoot) {
   if(!/<script\b[^>]*\bsrc=["']\.\/shell\.js["'][^>]*\btype=["']module["'][^>]*>/i.test(index))throw Error('Static index does not load the normal browser node from a relative URL')
   if(/<html\b[^>]*\bmanifest=/i.test(index))throw Error('Legacy HTML application cache is not allowed')
   if(sw!==await readFile(join(import.meta.dirname,'../src/sw.js'),'utf8')||/\b(?:fetch|respondWith|caches)\b/.test(sw))throw Error('Service worker must remain current and passive, without stale asset caching')
-  console.log(`Validated ${requiredFiles.length} required static assets, ${relativeImports} relative module imports, ${visited.size} eager browser modules and shared H3 pin ${publicChainId.slice(-12)}; QR, Chat and Contracts are present; service worker is passive.`)
+  console.log(`Validated ${requiredFiles.length} required static assets, ${relativeImports} relative module imports, ${visited.size} eager browser modules and shared H3 pin ${publicChainId.slice(-12)}; QR, Chat, Contracts and Browser tab are present; service worker is passive.`)
   return {files:files.size,relativeImports,eagerModules:visited.size,chainId:publicChainId}
 }
 

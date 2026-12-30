@@ -130,7 +130,7 @@ export class BrowserView extends LitElement {
     const request = new AbortController()
     const abort = () => request.abort()
     controller.signal.addEventListener('abort', abort, { once: true })
-    const timeout = setTimeout(abort, frame ? 7000 : 35000)
+    const timeout = setTimeout(abort, frame ? 7000 : op === 'start' ? 65000 : 35000)
     try {
       const response = await fetch(`${pair.origin}/api/${op}`, { method:'POST', headers: { Authorization:`Bearer ${pair.token}`, 'Content-Type':'application/json' }, body:JSON.stringify(body), mode:'cors', credentials:'omit', cache:'no-store', redirect:'error', referrerPolicy:'no-referrer', signal:request.signal })
       if (!response.ok) throw Error('Local request rejected')
@@ -156,7 +156,7 @@ export class BrowserView extends LitElement {
     if (this.connecting || this.paired) return
     const input = this.renderRoot.querySelector<HTMLInputElement>('#pairing')!
     const pair = parseBrowserPairing(input.value)
-    if (!pair) { this.error = 'Paste the complete loopback pairing link printed by the local node.'; return }
+    if (!pair) { this.error = 'Paste the complete loopback pairing link from the private pairing file shown by the local node.'; return }
     this.#forget(); this.#pair = pair; input.value = ''; this.#abort = new AbortController()
     const epoch = this.#epoch
     this.connecting = true; this.error = ''; this.message = 'Pairing with the running native node…'
@@ -287,7 +287,7 @@ export class BrowserView extends LitElement {
       <header class="browser-header"><div><h1>Browser</h1><p>Browse HTTPS websites through your invited gateway, using your own local node.</p></div><span class="badge" role="status">${active?'● Browser running':this.paired?'● Node paired':'○ Not paired'}</span></header>
       <section class="card connection-card">
         <h2>Local node connection</h2>
-        ${!this.paired?html`<p class="muted">Start your native node with <code>leofcoin node --gateway-ui</code> and paste its private pairing link here. Never share that link.</p>
+        ${!this.paired?html`<p class="muted">Start your native node with <code>leofcoin node --gateway-ui</code> then open the private pairing file path shown in your terminal and paste its pairingUrl here. Never share that link.</p>
           <form class="control-row" @submit=${this.#connect}><label>Pairing link<input id="pairing" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="http://127.0.0.1:…/#…" ?disabled=${this.connecting}></label><button ?disabled=${this.connecting}>${this.connecting?'Connecting…':'Connect node'}</button></form>
           ${this.localFallback?html`<button class="secondary" @click=${this.#openCompanion}>Open local browser companion ↗</button>`:''}`:html`
           <span class="peer">Your invitation ID: ${this.remote?.peerId??''}</span>
