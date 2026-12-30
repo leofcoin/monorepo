@@ -41,11 +41,9 @@ let h3Genesis:PqH3Genesis|undefined
 let h3Parent:VerifiedH3Certificate|null=null
 let h3Nonces=new Map<string,number>()
 let h3Committed=new Set<string>()
-let h3Accounts=new Set<string>()
 let h3Membership:H3Membership|undefined
 // Separate canonical registry, never instantiate or evaluate deployment source.
 let h3Contracts:Readonly<Record<string,H3PublishedContract>>=Object.freeze({})
-const H3_MAX_BLOCKS=1024,H3_MAX_ACCOUNTS=256,H3_MAX_TRANSACTIONS=H3_MAX_BLOCKS*H3_MAX_BLOCK_TRANSACTIONS
 type H3Body={block:Uint8Array;round:bigint;transactions:Uint8Array[]}
 type H3Apply=H3Body&{certificate:Uint8Array}
 type H3Preview=H3Body&{proposal:Uint8Array}
@@ -746,9 +744,6 @@ const _ = {
         })
         h3Membership=initial
       }
-      const native=await get({contract:nativeToken,method:'state',params:[]})
-      h3Accounts=new Set(Object.keys(native.balances))
-      if(h3Accounts.size>H3_MAX_ACCOUNTS)throw new Error('H3 account capacity exceeded')
       h3Ready=true;return true
     }catch(error){h3Failed=true;throw error}
   },
@@ -762,8 +757,7 @@ const _ = {
   executeH3:async(input:H3Apply|H3Preview,preview:boolean)=>{
     const genesis=requireH3()
     if(!h3Exact(input,['block','round',preview?'proposal':'certificate','transactions'])||!Array.isArray(input.transactions)||
-      input.transactions.length>H3_MAX_BLOCK_TRANSACTIONS||blocks.length>=H3_MAX_BLOCKS||
-      h3Committed.size+input.transactions.length>H3_MAX_TRANSACTIONS)throw new Error('Invalid bounded H3 block execution request')
+      input.transactions.length>H3_MAX_BLOCK_TRANSACTIONS)throw new Error('Invalid bounded H3 block execution request')
     const transactions=input.transactions.map(raw=>verifyH3Transaction(genesis,raw))
     const context=h3Membership?h3MembershipRoster(genesis,h3Membership,(h3Parent?.block.index??-1n)+1n):genesis
     const block=verifyH3Block(context,input.block,h3Parent,transactions)
@@ -773,17 +767,16 @@ const _ = {
       if(proposal.validRound===null&&proposal.from!==block.producer)throw new Error('H3 preview requires block from designated proposer')
     }else if(!preview&&'certificate' in input)certificate=verifyH3Certificate(context,block,input.round,input.certificate)
     else throw new Error('Invalid H3 proof purpose')
-    const nonces=new Map(h3Nonces),committed=new Set(h3Committed),accounts=new Set(h3Accounts)
+    const nonces=new Map(h3Nonces),committed=new Set(h3Committed)
     for(const tx of transactions){
       if(tx.timestamp>block.timestamp)throw new Error('H3 transaction timestamp exceeds block')
-      assertPqH3Address(tx.from);accounts.add(tx.from)
+      assertPqH3Address(tx.from)
       if(tx.method==='transfer'){
         if(tx.to!==genesis.addresses.nativeToken||tx.amount<=0n||tx.amount>H3_MAX_AMOUNT)throw new Error('Invalid H3 native transfer')
-        assertPqH3Address(tx.recipient);accounts.add(tx.recipient)
+        assertPqH3Address(tx.recipient)
       }else if(tx.method==='validator-admission'){
         if(!h3Membership)throw new Error('H3 admission not enabled')
       }else if(!genesis.contractPolicy)throw new Error('H3 deployment not enabled')
-      if(accounts.size>H3_MAX_ACCOUNTS)throw new Error('H3 account capacity exceeded')
       if(tx.nonce!==(nonces.get(tx.from)??0)+1||committed.has(tx.id)||!tx.dependsOn.every(dep=>committed.has(dep)))
         throw new Error('Invalid authoritative H3 nonce or dependency')
       nonces.set(tx.from,tx.nonce);committed.add(tx.id)
@@ -833,10 +826,12 @@ const _ = {
       const loaded={index:block.index,previousHash:block.previousHash,timestamp:block.timestamp,producer:block.producer,
         transactions:[...block.transactionIds],protocolVersion:PQ_H3_VERSION,reward:0n,fees:0n,hash:block.id}
       if(nextMembership)nextMembership=advanceH3Membership(genesis,nextMembership,block.index)
-      blocks.push(loaded);lastBlock=loaded;totalBlocks+=1n
+      // H3 history lives in the certified durable ledger; the isolated execution
+      // worker needs only the current tip, not every empty block in memory.
+      blocks.length=0;blocks.push(loaded);lastBlock=loaded;totalBlocks+=1n
       h3Membership=nextMembership
       h3Contracts=nextContracts
-      h3Nonces=nonces;h3Committed=committed;h3Parent=certificate;h3Accounts=accounts
+      h3Nonces=nonces;h3Committed=committed;h3Parent=certificate
       return {id:block.id,index:block.index,transactions:transactions.length}
     }catch(error){h3Failed=true;throw error}
   },

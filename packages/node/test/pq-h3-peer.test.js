@@ -10,7 +10,7 @@ import {makeFixture} from './pq-h3-peer-fixture.js'
 const dir=process.env.LEOFCOIN_PQ_H3_WALLET_PACKAGE_DIR
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
 test('actual Swarm SPQ peers independently execute H3 history and re-serve it without HTTP backend',{skip:!dir,timeout:60000},async t=>{
- const fixture=await makeFixture(dir),tmp=await mkdtemp(join(tmpdir(),'h3-p2p-')),file=join(tmp,'fixture.json'),wire=x=>Buffer.from(x).toString('base64')
+ const fixture=await makeFixture(dir,34),tmp=await mkdtemp(join(tmpdir(),'h3-p2p-')),file=join(tmp,'fixture.json'),wire=x=>Buffer.from(x).toString('base64')
  const children=[]
  let star
  t.after(async()=>{
@@ -37,8 +37,10 @@ test('actual Swarm SPQ peers independently execute H3 history and re-serve it wi
  }
  const a=await peer(true),b=await peer(),c=await peer()
  for(let n=0;n<50;n++){const peers=await b.call('peers');if(peers.includes(a.id)&&peers.includes(c.id))break;if(n===49)throw Error('SPQ peers unavailable');await sleep(200)}
- const expectation={index:'1',id:fixture.tip,creator:'230',recipient:'20'}
+ const expectation={index:'33',id:fixture.tip,creator:'230',recipient:'20'}
+ assert.deepEqual(await b.call('sync',{peer:a.id}),{partial:true,count:32})
  assert.deepEqual(await b.call('sync',{peer:a.id}),expectation)
+ assert.deepEqual(await c.call('sync',{peer:b.id}),{partial:true,count:32})
  assert.deepEqual(await c.call('sync',{peer:b.id}),expectation) // second replica serves independently, no central archive
  const result=await b.call('submit',{peer:a.id,bytes:wire(fixture.next)});assert.equal(result.finalized,false);assert.equal(result.queued,true)
  const queue=await a.call('queue');assert.equal(queue.length,1);assert.equal(queue[0].id,result.id)

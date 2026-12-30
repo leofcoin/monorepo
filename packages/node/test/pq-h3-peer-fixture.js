@@ -5,7 +5,7 @@ import {createPqH3Genesis,encodePqH3Genesis,validatePqH3Genesis} from '@leofcoin
 import {encodeH3UnsignedTransfer,signH3Transfer,verifiedH3TransferBytes} from '@leofcoin/lib/pq-h3-transactions'
 import * as C from '@leofcoin/lib/pq-h3-consensus'
 import {encodeH3LedgerRecord} from '@leofcoin/chain/pq-h3-ledger'
-export async function makeFixture(walletDir){
+export async function makeFixture(walletDir,recordCount=2){
  const {PqH3Wallet}=await import(pathToFileURL(join(walletDir,'exports/pq-h3-wallet.js')).href)
  const wallets=Array.from({length:5},(_,i)=>PqH3Wallet.fromSeed(createHash('sha512').update('synthetic-only-h3-p2p-'+i).digest(),i))
  try{
@@ -21,6 +21,8 @@ export async function makeFixture(walletDir){
    return {cert,raw}
   }
   const zero=await record(null,[]),one=await record(zero.cert,[await tx(1,20n)]),next=verifiedH3TransferBytes(await tx(2,5n)),invalid=verifiedH3TransferBytes(await tx(1,3n))
-  return {genesisBytes,chainId:genesis.chainId,records:[zero.raw,one.raw],tip:one.cert.block.id,creator:creator.selectedAccount,recipient:recipient.selectedAccount,nativeToken:genesis.addresses.nativeToken,next,invalid}
+  const records=[zero.raw,one.raw];let parent=one.cert
+  for(let i=2;i<recordCount;i++){const item=await record(parent,[]);records.push(item.raw);parent=item.cert}
+  return {genesisBytes,chainId:genesis.chainId,records,tip:parent.block.id,creator:creator.selectedAccount,recipient:recipient.selectedAccount,nativeToken:genesis.addresses.nativeToken,next,invalid}
  }finally{wallets.forEach(w=>w.destroy())}
 }

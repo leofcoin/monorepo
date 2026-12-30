@@ -8,7 +8,7 @@ import {inspectH3BlockIdentity} from '@leofcoin/lib/pq-h3-consensus'
 import {encodeH3LedgerRecord,decodeH3LedgerRecord,MAX_H3_RECORD_BYTES} from '@leofcoin/chain/pq-h3-ledger'
 export const MAX_RECORD_BYTES=MAX_H3_RECORD_BYTES
 const check=(x,msg)=>{if(!x)throw Error(msg)}
-export function parseIndex(s){check(typeof s==='string'&&/^(0|[1-9][0-9]{0,3})$/.test(s)&&Number(s)<1024,'Invalid H3 record index');return BigInt(s)}
+export function parseIndex(s){check(typeof s==='string'&&/^(0|[1-9][0-9]{0,15})$/.test(s)&&Number.isSafeInteger(Number(s)),'Invalid H3 record index');return BigInt(s)}
 export function encodeRecord(genesis,index,input){
  check(inspectH3BlockIdentity(genesis,input.block).index===index,'Invalid H3 record position');return encodeH3LedgerRecord(genesis,input)
 }

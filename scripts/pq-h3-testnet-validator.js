@@ -47,7 +47,7 @@ async function discovered(mode,config,shell){
  const root=config.dataRoot
  check(typeof root==='string'&&resolve(root)===root&&basename(root)==='lfc-h3-discovered-'+config.account&&await realpath(dirname(root))===dirname(root),'Explicit isolated canonical operator root required')
  let anchor
- if(config.minimumTip!==null){fields(config.minimumTip,['index','id']);check(typeof config.minimumTip.index==='string'&&/^(0|[1-9][0-9]{0,3})$/.test(config.minimumTip.index),'Invalid external minimum tip');anchor={index:BigInt(config.minimumTip.index),id:config.minimumTip.id}}
+ if(config.minimumTip!==null){fields(config.minimumTip,['index','id']);check(typeof config.minimumTip.index==='string'&&/^(0|[1-9][0-9]{0,15})$/.test(config.minimumTip.index),'Invalid external minimum tip');anchor={index:BigInt(config.minimumTip.index),id:config.minimumTip.id}}
  check(mode!=='init'||!anchor,'Cannot initialize with an existing tip anchor')
  const walletDir=await resolveH3WalletPackageDir(),manifest=JSON.parse(text(await readPrivate(join(walletDir,'package.json'),65536,false)))
  check(manifest.name==='@leofcoin/multi-wallet'&&manifest.exports?.['./pq-h3']?.import==='./exports/pq-h3-wallet.js','Explicit H3 provider required')
@@ -100,7 +100,7 @@ export async function runH3Operator(args,{shell=true}={}){
  for(const row of config.peerPorts){fields(row,['peerId','port']);check(row.peerId!==self.peerId&&validators.some(v=>v.peerId===row.peerId)&&!ports.has(row.peerId),'Invalid or duplicate peer port mapping');const p=port(row.port);check(p!==listenPort&&![...ports.values()].includes(p),'Duplicate local port');ports.set(row.peerId,p)}
  const root=config.dataRoot;check(typeof root==='string'&&resolve(root)===root&&basename(root)==='lfc-h3-testnet-'+self.peerId&&await realpath(dirname(root))===dirname(root),'Explicit isolated canonical operator root required')
  let anchor
- if(config.minimumTip!==null){fields(config.minimumTip,['index','id']);check(typeof config.minimumTip.index==='string'&&/^(0|[1-9][0-9]{0,3})$/.test(config.minimumTip.index),'Invalid external minimum tip');anchor={index:BigInt(config.minimumTip.index),id:config.minimumTip.id}}
+ if(config.minimumTip!==null){fields(config.minimumTip,['index','id']);check(typeof config.minimumTip.index==='string'&&/^(0|[1-9][0-9]{0,15})$/.test(config.minimumTip.index),'Invalid external minimum tip');anchor={index:BigInt(config.minimumTip.index),id:config.minimumTip.id}}
  check(mode!=='init'||!anchor,'Cannot initialize with an existing tip anchor')
  const walletDir=await resolveH3WalletPackageDir(),manifest=JSON.parse(text(await readPrivate(join(walletDir,'package.json'),65536,false)))
  check(manifest.name==='@leofcoin/multi-wallet'&&manifest.exports?.['./pq-h3']?.import==='./exports/pq-h3-wallet.js','Explicit H3 provider required')

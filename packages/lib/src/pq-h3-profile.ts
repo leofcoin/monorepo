@@ -63,3 +63,7 @@ export function pqH3SignatureContext(chainId: string): Uint8Array {
   if(result.length>255)throw new TypeError('Invalid H3 signature context length')
   return result
 }
+
+/** Implementation-representable height, not a testnet lifetime/quota. The same
+ * canonical uint64 signed block coordinates and chain IDs remain unchanged. */
+export const PQ_H3_HEIGHT_LIMIT = BigInt(Number.MAX_SAFE_INTEGER)

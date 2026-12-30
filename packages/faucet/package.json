@@ -31,8 +31,8 @@
   },
   "dependencies": {
     "@leofcoin/binary": "^1.1.0",
-    "@leofcoin/launch-chain": "0.7.0-h3.0",
-    "@leofcoin/lib": "1.5.0-h3.0",
+    "@leofcoin/launch-chain": "0.7.0-h3.1",
+    "@leofcoin/lib": "1.5.0-h3.1",
     "@leofcoin/utils": "^1.1.45",
     "@vandeurenglenn/wrtc": "^0.7.2"
   }
