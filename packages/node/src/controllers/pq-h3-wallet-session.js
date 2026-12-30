@@ -4,15 +4,9 @@ import { assertPqH3Id } from '@leofcoin/lib/pq-h3-profile'
 import { validatePqH3Genesis } from '@leofcoin/lib/pq-h3-genesis'
 import { encodeH3UnsignedTransfer, signH3Transfer, verifiedH3TransferBytes } from '@leofcoin/lib/pq-h3-transactions'
 
-export const H3_PROFILE_FORMAT='leofcoin:pq-h3-research-wallet-profile'
+import { H3_PROFILE_FORMAT, assertPqH3WalletPackage } from './pq-h3-wallet-provider.js'
+export { H3_PROFILE_FORMAT, assertPqH3WalletPackage } from './pq-h3-wallet-provider.js'
 const NETWORK='leofcoin:pq-research-h3',SCHEME='ML-DSA-87:pure:h3-research:v1'
-export function assertPqH3WalletPackage(provider){
-  if(provider?.PQ_H3_NETWORK!==NETWORK||provider.PQ_H3_SCHEME!==SCHEME||provider.PQ_H3_RECOVERY_FORMAT!=='LFR4'||
-    provider.PQ_H3_WALLET_PROFILE_FORMAT!==H3_PROFILE_FORMAT||typeof provider.PqH3Wallet!=='function'||
-    typeof provider.PqH3Wallet.prototype.signPreimage!=='function'||typeof provider.PqH3Wallet.prototype.importProfile!=='function')
-    throw new Error('Exact built H3 compact-address wallet is required. No legacy fallback.')
-  return provider.PqH3Wallet
-}
 export function normalizeH3Profile(input){
   if(typeof input==='string'){if(!input.length||input.length>16000)throw new Error('Invalid bounded H3 profile');input=JSON.parse(input)}
   if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).sort().join(',')!=='accountIndex,address,chainId,encryptedBackup,format,network,scheme,version'||
