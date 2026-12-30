@@ -11,6 +11,14 @@ export type CliOptions = {
   operatorConfig?: string
   initialize?: boolean
   newTransfer?: boolean
+  gateway?: boolean
+  gatewayExit?: boolean
+  gatewayClient?: string
+  gatewayAllow?: string[]
+  gatewayBrowser?: boolean
+  gatewayPort?: number
+  gatewayChrome?: string
+  gatewayUrl?: string
   outputFile?: string
   experimentalPqNetwork?: boolean
   intervalMinutes?: number
@@ -50,6 +58,14 @@ export const parseCliOptions = (args: string[]): CliOptions => {
     else if (argument === '--operator-config') options.operatorConfig = value(index++, argument)
     else if (argument === '--initialize') options.initialize = true
     else if (argument === '--new-transfer') options.newTransfer = true
+    else if (argument === '--gateway' || argument === '--gateway-id') options.gateway = true
+    else if (argument === '--gateway-exit') options.gatewayExit = true
+    else if (argument === '--gateway-client') options.gatewayClient = value(index++, argument)
+    else if (argument === '--gateway-allow') (options.gatewayAllow ??= []).push(value(index++, argument))
+    else if (argument === '--gateway-browser') options.gatewayBrowser = true
+    else if (argument === '--gateway-port') options.gatewayPort = port(argument, value(index++, argument))
+    else if (argument === '--gateway-chrome') options.gatewayChrome = value(index++, argument)
+    else if (argument === '--gateway-url') options.gatewayUrl = value(index++, argument)
     else if (argument === '--chain-id') options.chainId = value(index++, argument)
     else if (argument === '--genesis') options.genesisFile = value(index++, argument)
     else if (argument === '--experimental-pq-network') options.experimentalPqNetwork = true

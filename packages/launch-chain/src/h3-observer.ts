@@ -14,6 +14,7 @@ import {H3PeerReplica} from '../../../packages/node/src/pq-h3-peer/replica.js'
 import {openH3PeerLink} from '../../../packages/node/src/pq-h3-peer/link-native.js'
 import {runH3WalletCli,ownerRoot} from './h3-profile.js'
 import {runH3Transfer} from './h3-transfer.js'
+import {openH3NodeGateway} from './h3-gateway.js'
 import type {CliOptions} from './cli-options.js'
 export async function runH3ObserverCli(options:CliOptions){
  if(options.command==='transfer'){
@@ -38,14 +39,20 @@ export async function runH3ObserverCli(options:CliOptions){
  const recordStorage=await openNativeCertifiedRecordStorage(join(resolve(homedir(),options.root??'.leofcoin/h3-lfc'),'certified',g.chainId.slice(-128)))
  if(process.stderr.isTTY)process.stderr.write('Verifying local certified history…\n')
  const replica=await H3PeerReplica.open({genesisBytes:bytes,expectedChainId:g.chainId,recordStorage,workerURL:fileURLToPath(import.meta.resolve('@leofcoin/workers/machine-worker'))})
- let link,stopped=false
+ let link,gateway:Awaited<ReturnType<typeof openH3NodeGateway>>,stopped=false
  const stop=()=>{stopped=true}
  process.once('SIGINT',stop);process.once('SIGTERM',stop)
  try{
   if(process.stderr.isTTY&&stars.length)process.stderr.write('Connecting to authenticated PQ peers…\n')
   if(stars.length)link=await openH3PeerLink({replica,genesisBytes:bytes,expectedChainId:g.chainId,stars,allowLoopback:Boolean(options.genesisFile&&options.experimentalPqNetwork)})
   if(options.command==='transfer'){await runH3Transfer({options,genesis:g,replica,link,stopped:()=>stopped});return}
-  if(options.command==='node')process.stdout.write(`H3 node (read-only, required PQ peer sessions): ${g.chainId}\n`)
+  if(options.command==='node'){
+   process.stdout.write(`H3 node (read-only, required PQ peer sessions): ${g.chainId}\n`)
+   if(options.gateway||options.gatewayClient||options.gatewayExit){
+    const root=resolve(homedir(),options.root??'.leofcoin/h3-lfc');await ownerRoot(root)
+    gateway=await openH3NodeGateway(options,root,stars,Boolean(options.genesisFile&&options.experimentalPqNetwork))
+   }
+  }
   let previous='',deadline=Date.now()+60000,lastProgressAt=0
   while(!stopped){
    const before=replica.count;let syncedCount=-1
@@ -62,5 +69,5 @@ export async function runH3ObserverCli(options:CliOptions){
    if(options.command!=='node'&&Date.now()>deadline)throw Error('No certified H3 history available yet')
    await delay(1000)
   }
- }finally{process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);await link?.close();replica.close()}
+ }finally{process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);try{await gateway?.close()}finally{try{await link?.close()}finally{replica.close()}}}
 }
