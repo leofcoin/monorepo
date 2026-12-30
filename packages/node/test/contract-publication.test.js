@@ -44,7 +44,7 @@ test('editor never announces success for transaction without confirmed registrat
  await assert.rejects(submitContractPublication(options,reviewed,p=>states.push(p.phase)),/registration was not independently confirmed/)
  assert.deepEqual(states,['publishing','pending']);assert.equal(state.registered,false)
 })
-test('legacy registration confirms only an exact allowance before deployment',async()=>{
+test('legacy registration confirms only an exact allowance before deployment',{timeout:10000},async()=>{
  const {options,state}=fixture(false)
  let allowance=0n,approvalResolve,approvedRaw
  options.chain.staticCall=async(_contract,method)=>method==='isRegistered'?state.registered:method==='tokenToReceive'?'token':method==='tokenAmountToReceive'?5n:method==='allowance'?allowance:undefined
@@ -56,12 +56,17 @@ test('legacy registration confirms only an exact allowance before deployment',as
  }
  const review=await reviewContractPublication(options),phases=[]
  assert.equal(review.allowance,0n);assert.equal(review.cost,5n)
- const pending=submitContractPublication(options,review,p=>phases.push(p.phase))
- await new Promise(resolve=>setImmediate(resolve))
+ let approvalPending,publicationPending
+ const reachedApproval=new Promise(resolve=>approvalPending=resolve),reachedPublication=new Promise(resolve=>publicationPending=resolve)
+ const pending=submitContractPublication(options,review,p=>{phases.push(p.phase);if(p.phase==='approval-pending')approvalPending();if(p.phase==='pending')publicationPending()})
+ // Signature/fee calculations can cross async crypto turn boundaries (Node24
+ // and Node26 differ). Observe the actual state transition, not one tick.
+ const premature=pending.then(()=>{throw Error('Deployment completed before expected confirmation')})
+ await Promise.race([reachedApproval,premature])
  assert.deepEqual(approvedRaw,{from:options.account,to:'token',method:'approve',params:['factory','5']})
  assert.deepEqual(phases,['approving','approval-pending']);assert.equal(state.submitted,0)
  approvalResolve()
- await new Promise(resolve=>setImmediate(resolve))
+ await Promise.race([reachedPublication,premature])
  assert.deepEqual(phases,['approving','approval-pending','publishing','pending']);assert.equal(state.submitted,1)
  state.finish();await pending
  assert.equal(phases.at(-1),'confirmed')
