@@ -42,7 +42,7 @@ const count=b=>{if(b.length!==2)throw Error('Invalid H3 peer height');const n=b[
 const validId=x=>typeof x==='string'&&/^pq-peer1:[0-9a-f]{128}$/.test(x)
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
 class H3PeerLink {
- #client;#identity;#bus;#listen;#replica;#genesis;#accept;#pending=new Map();#nonces=new Set();#rates=new Map();#busy=false;#closed=false;#validator;#bindings=new Map();#authPending=new Set();#authAt=new Map();#authTimer;#authCursor=0;#signWindow=0;#signCount=0;#batchWindow=0;#batchRecords=0;#connectionTimer;#reconnectTask;#healthyAt=Date.now();#retryAt=0
+ #client;#identity;#bus;#listen;#replica;#genesis;#accept;#pending=new Map();#nonces=new Set();#rates=new Map();#busy=false;#closed=false;#validator;#bindings=new Map();#authPending=new Set();#authAt=new Map();#authTimer;#authCursor=0;#signWindow=0;#signCount=0;#batchWindow=0;#batchRecords=0
  constructor(token,{Client,createIdentity,createProvider,replica,genesisBytes,expectedChainId,stars,allowLoopback,acceptTransfers,validator}){
   if(token!==INTERNAL||!replica||replica.chainId!==expectedChainId)throw Error('Verified dedicated H3 replica required')
   this.#genesis=validatePqH3Genesis(genesisBytes,expectedChainId)
@@ -59,24 +59,7 @@ class H3PeerLink {
   this.#listen=msg=>{void this.#receive(msg).catch(()=>{})}
   this.#bus.subscribe('peer:data',this.#listen)
  }
- static async open(options){const p=new H3PeerLink(INTERNAL,options);try{await p.#client.ready;p.#markHealthy();p.#connectionTimer=setInterval(()=>p.#refreshConnection(),4000);if(p.#validator)p.#authTimer=setInterval(()=>p.#refreshBindings(),400);return p}catch(e){await p.close();throw e}}
- #retryDelay(){return 25000+Math.floor(Math.random()*10000)}
- #markHealthy(){this.#healthyAt=Date.now();this.#retryAt=this.#healthyAt+this.#retryDelay()}
- #refreshConnection(){
-  // Swarm's initial/reconnect attempts are bounded; if Star was unavailable
-  // for longer than that budget, explicitly re-initialize the same required-PQ
-  // client. No legacy fallback, new wallet, chain reset, or unbounded retry loop.
-  // Give its built-in reconnect a full window and stagger inactive peers.
-  // Stale circuit objects can still claim connected after a Star restart;
-  // only actual authenticated message activity postpones this recovery.
-  const now=Date.now()
-  if(this.#closed||this.#reconnectTask||now<this.#retryAt||now-this.#healthyAt<25000)return
-  this.#bindings.clear();this.#authAt.clear()
-  this.#retryAt=now+this.#retryDelay()
-  this.#reconnectTask=Promise.resolve().then(()=>this.#client.reinit()).catch(()=>{}).finally(()=>{
-   this.#reconnectTask=undefined;this.#retryAt=Date.now()+this.#retryDelay()
-  })
- }
+ static async open(options){const p=new H3PeerLink(INTERNAL,options);try{await p.#client.ready;if(p.#validator)p.#authTimer=setInterval(()=>p.#refreshBindings(),400);return p}catch(e){await p.close();throw e}}
  get peerId(){return this.#client.peerId}
  get peers(){return Object.entries(this.#client.connections).filter(([id,peer])=>validId(id)&&peer.connected===true).map(([id])=>id)}
  /** Only current authenticated Swarm connections and fresh challenge proofs.
@@ -131,7 +114,6 @@ class H3PeerLink {
      }
     }
     this.#bindings.set(id,{account,peer,expires:Date.now()+45000})
-    if(preferred.has(account))this.#markHealthy()
    }).catch(()=>{}).finally(()=>this.#authPending.delete(id))
   }
   this.#authCursor=(this.#authCursor+8)%Math.max(1,connected.length)
@@ -148,7 +130,6 @@ class H3PeerLink {
    if(!previous||now-previous.at>=1000){if(!previous&&this.#rates.size>=256)return;this.#rates.set(key,{at:now,n:0})}
    else if(previous.n>=32)return
    this.#rates.get(key).n++
-   if((this.#validator.priorityAccounts?.()??this.#genesis.committee).includes(binding.account))this.#markHealthy()
    void Promise.resolve(this.#validator.receive(binding.account,data.slice(5))).catch(()=>{})
    return
   }
@@ -196,7 +177,7 @@ class H3PeerLink {
     else {this.#pending.set(tx.id,{tx,key,bytes:p.body});this.#nonces.add(key);r=frame(0x83,Uint8Array.of(1))}
    }else r=frame(0xff,Uint8Array.of(3))
   }catch{r=frame(0xff,Uint8Array.of(3))}
-  if(!this.#closed&&this.#client.getPeer(from)===peer){if(!this.#validator&&r&&r[4]!==0xff)this.#markHealthy();await peer.send(r,id)}
+  if(!this.#closed&&this.#client.getPeer(from)===peer)await peer.send(r,id)
  }
  async #request(peerId,request,max,kind){
   if(this.#closed||!validId(peerId))throw Error('H3 link unavailable')
@@ -204,7 +185,6 @@ class H3PeerLink {
   const response=parse(await peer.request(request),max)
   if(this.#client.getPeer(peerId)!==peer)throw Error('H3 peer rejected or returned incompatible response')
   if(response.kind!==kind)throw Error('H3 peer rejected or returned incompatible response')
-  if(!this.#validator)this.#markHealthy()
   return response.body
  }
  async syncFrom(peerId){
@@ -241,7 +221,7 @@ class H3PeerLink {
   if(![1,2].includes(response[0])||response.length!==1)throw Error('Unexpected peer admission receipt')
   return {id:tx.id,queued:true,finalized:false,durable:false}
  }
- async close(){if(this.#closed)return;this.#closed=true;clearInterval(this.#authTimer);clearInterval(this.#connectionTimer);this.#bus?.unsubscribe('peer:data',this.#listen);if(this.#reconnectTask)await this.#reconnectTask;this.#bindings.clear();this.#authAt.clear();this.#pending.clear();this.#nonces.clear();this.#rates.clear();try{await this.#client.close()}finally{this.#identity.destroy()}}
+ async close(){if(this.#closed)return;this.#closed=true;clearInterval(this.#authTimer);this.#bus?.unsubscribe('peer:data',this.#listen);this.#bindings.clear();this.#authAt.clear();this.#pending.clear();this.#nonces.clear();this.#rates.clear();try{await this.#client.close()}finally{this.#identity.destroy()}}
 }
 const INTERNAL=Symbol('explicit H3 peer link')
 /** Local composition boundary. Browser and native entry points import the exact
