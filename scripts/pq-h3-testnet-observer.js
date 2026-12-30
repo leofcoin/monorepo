@@ -26,7 +26,7 @@ async function main(args){
  const ledger=mode==='init'?await PqH3Ledger.create(cfg.dataRoot,artifact,genesis.chainId):await PqH3Ledger.open(cfg.dataRoot,artifact,genesis.chainId,anchor)
  let server,rl,stopping=false
  const sockets=new Set()
- const status=async()=>{const s=await ledger.snapshot(),tip=await ledger.tip(),balances=s.snapshot.states[genesis.addresses.nativeToken].balances;return {type:'status',chainId:genesis.chainId,tip,balances:validators.map(v=>({peerId:v.peerId,balance:balances[v.account]??0n,nonce:s.nonces.find(([a])=>v.account===a)?.[1]??0}))}}
+ const status=async()=>{const s=await ledger.snapshot(),tip=await ledger.tip(),balances=s.snapshot.states[genesis.addresses.nativeToken].balances;return {type:'status',chainId:genesis.chainId,tip,...(genesis.validatorPolicy?{membership:s.membership}:{}),balances:validators.map(v=>({peerId:v.peerId,balance:balances[v.account]??0n,nonce:s.nonces.find(([a])=>v.account===a)?.[1]??0}))}}
  try{
   if(mode==='init'){print({type:'initialized',chainId:genesis.chainId});return}
   let busy=false,windowStart=0,requests=0

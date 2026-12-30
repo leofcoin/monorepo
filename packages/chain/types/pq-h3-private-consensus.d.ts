@@ -25,6 +25,8 @@ export declare function encodePqH3PrivateWire(genesis: PqH3Genesis, message: PqH
 export declare function decodePqH3PrivateWire(genesis: PqH3Genesis, input: Uint8Array): PqH3PrivateWire;
 export type PqH3PrivateTransport = {
     send(account: string, bytes: Uint8Array): Promise<void>;
+    peerAccounts?: readonly string[];
+    authenticatedAccounts?: () => readonly string[];
 };
 type Phase = 'propose' | 'prevote' | 'precommit';
 /** No externally supplied round transition, checkpoint, quorum or private
@@ -45,6 +47,7 @@ export declare class PqH3PrivateConsensus {
         step: Phase;
         pending: number;
         active: boolean;
+        validatorActive?: boolean;
         fatal: string | null;
         received: number;
         sent: number;

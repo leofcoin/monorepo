@@ -7,9 +7,11 @@ import { encodeValue,decodeValue } from '@leofcoin/binary'
 import {bytesToHex,hexToBytes} from '@noble/hashes/utils.js'
 import Store from '@leofcoin/storage/store'
 import { PQ_H3_PROFILE,PQ_H3_NETWORK,PQ_H3_SCHEME,PQ_H3_ID_PREFIX,PQ_H3_MAX_TRANSACTION_BYTES,assertPqH3Id,pqH3ContentId } from '@leofcoin/lib/pq-h3-profile'
+import {decodePqH3Address,assertPqH3Address} from '@leofcoin/lib/pq-h3-address'
+import {isH3MembershipRoster,type H3MembershipRoster} from '@leofcoin/lib/pq-h3-validator-admission'
 import { validatePqH3Genesis,type PqH3Genesis } from '@leofcoin/lib/pq-h3-genesis'
 import { H3_MAX_BLOCK_BYTES,H3_MAX_VOTE_BYTES,H3_MAX_BLOCK_TRANSACTIONS,H3_MAX_CERTIFICATE_BYTES,H3_MAX_ROUND_PROPOSAL_BYTES,
-  signH3Vote,verifyH3Vote,h3VoteBytes,encodeH3UnsignedVote,inspectH3Vote,inspectH3Block,
+  signH3Vote,verifyH3Vote,h3VoteBytes,encodeH3UnsignedVote,inspectH3Vote,inspectH3Block,inspectH3BlockIdentity,
   verifyH3PrevoteProof,h3PrevoteProofBytes,encodeH3UnsignedRoundProposal,signH3RoundProposal,verifyH3RoundProposal,h3RoundProposalBytes,inspectH3UnsignedRoundProposal,
   permitsH3Prevote,type H3ProofSigner,type H3VoteScope,type VerifiedH3PrevoteProof,type VerifiedH3RoundProposal } from '@leofcoin/lib/pq-h3-consensus'
 import { PqH3Ledger,type PqH3LedgerBody,type PqH3LedgerPreview,type PqH3LedgerTip } from './pq-h3-ledger.js'
@@ -81,7 +83,7 @@ function snapshotEvidence(input:readonly PqH3PhaseEvidence[]):PqH3PhaseEvidence[
   })
 }
 function scopeFromBlock(genesis:PqH3Genesis,body:PqH3LedgerBody):H3VoteScope {
-  const d=inspectH3Block(genesis,body.block)
+  const d=inspectH3BlockIdentity(genesis,body.block)
   check(coordinate(d.index,MAX_HEIGHT),'Invalid H3 proposed block bytes')
   return {index:d.index,round:body.round,blockId:d.id}
 }
@@ -103,6 +105,7 @@ function heightFromTip(tip:Readonly<PqH3LedgerTip>):Height{
  * cloned key/root remains an operational risk. Never exposes raw signing. */
 export class PqH3ValidatorJournal {
   #genesis:PqH3Genesis
+  #context:PqH3Genesis|H3MembershipRoster
   #validator:string
   #signer:H3ProofSigner
   #store:Store
@@ -110,7 +113,7 @@ export class PqH3ValidatorJournal {
   #queue:Promise<unknown>=Promise.resolve()
   #closed=false
   private constructor(genesis:PqH3Genesis,validator:string,signer:H3ProofSigner,ledger:PqH3Ledger,store:Store){
-    this.#genesis=genesis;this.#validator=validator;this.#signer=signer;this.#ledger=ledger;this.#store=store
+    this.#genesis=genesis;this.#context=genesis;this.#validator=validator;this.#signer=signer;this.#ledger=ledger;this.#store=store
   }
   static create(root:string,genesisBytes:Uint8Array,chainId:string,validator:string,signer:H3ProofSigner,ledger:PqH3Ledger){
     return PqH3ValidatorJournal.#start(root,genesisBytes,chainId,validator,signer,ledger,true)
@@ -120,13 +123,14 @@ export class PqH3ValidatorJournal {
   }
   static async #start(root:string,genesisBytes:Uint8Array,chainId:string,validator:string,signer:H3ProofSigner,ledger:PqH3Ledger,create:boolean){
     const genesis=validatePqH3Genesis(bounded(genesisBytes,4*1024*1024),chainId)
-    check(genesis.committee.includes(validator)&&ledger instanceof PqH3Ledger&&ledger.chainId===chainId,'H3 signing requires pinned validator and actual matching ledger')
+    assertPqH3Address(validator)
+    check((genesis.validatorPolicy||genesis.committee.includes(validator))&&ledger instanceof PqH3Ledger&&ledger.chainId===chainId,'H3 signing requires pinned validator and actual matching ledger')
     const directory=await rootDirectory(root,create),store=new Store()
     const result=new PqH3ValidatorJournal(genesis,validator,signer,ledger,store)
     try{
       result.#checkSigner()
       await store.init(DB,directory,1,false,false);await store.db.open()
-      const marker=frame(['h3-validator-root:v1',digest(chainId,'chain'),digest(genesis.addresses.validators,'contract'),genesis.committee.indexOf(validator)])
+      const marker=frame(['h3-validator-root:v1',digest(chainId,'chain'),digest(genesis.addresses.validators,'contract'),genesis.validatorPolicy?decodePqH3Address(validator):genesis.committee.indexOf(validator)])
       if(create){
         check((await store.keys(1)).length===0,'H3 signing store must be empty')
         check(await store.reserveUnique(ROOT,marker)==='new','H3 signing root already initialized')
@@ -145,16 +149,16 @@ export class PqH3ValidatorJournal {
     this.#queue=operation.then(()=>{},()=>{})
     return operation
   }
-  #heightRecord(h:Height){return frame(['h3-validator-height:v1',h.height,parentDigest(h.parent)])}
+  #heightRecord(h:Height){return frame(['h3-validator-height:v1',h.height,parentDigest(h.parent),...(isH3MembershipRoster(this.#context)?[hexToBytes(this.#context.rosterDigest)]:[])])}
   #enterRecord(h:Height,r:bigint){return frame(['h3-validator-round:v1',h.height,parentDigest(h.parent),r])}
   #decision(h:Height,kind:PqH3JournalPhase,scope:H3VoteScope,unsigned:Uint8Array){
-    return frame(['h3-validator-decision:v1',digest(this.#genesis.chainId,'chain'),this.#genesis.committee.indexOf(this.#validator),h.height,parentDigest(h.parent),scope.round,kind,valueDigest(scope.blockId),unsigned])
+    return frame(['h3-validator-decision:v1',digest(this.#genesis.chainId,'chain'),this.#genesis.validatorPolicy?decodePqH3Address(this.#validator):this.#genesis.committee.indexOf(this.#validator),h.height,parentDigest(h.parent),scope.round,kind,valueDigest(scope.blockId),unsigned])
   }
   #unsigned(scope:H3VoteScope,kind:PqH3JournalPhase,value:Uint8Array) {
     if(kind==='proposal'){
-      const d=inspectH3UnsignedRoundProposal(this.#genesis,scope,value)
+      const d=inspectH3UnsignedRoundProposal(this.#context,scope,value)
       check(d.from===this.#validator,'Invalid unsigned H3 proposal decision')
-    }else check(same(value,encodeH3UnsignedVote(this.#genesis,kind,scope,this.#validator)),'Invalid unsigned H3 phase decision')
+    }else check(same(value,encodeH3UnsignedVote(this.#context,kind,scope,this.#validator)),'Invalid unsigned H3 phase decision')
   }
   #decodeDecision(h:Height,kind:PqH3JournalPhase,r:bigint,bytes:Uint8Array):Slot{
     const d=unframe(bytes)
@@ -168,17 +172,18 @@ export class PqH3ValidatorJournal {
   }
   #verifyWire(slot:Slot,value:Uint8Array){
     const wire=bounded(value,slot.kind==='proposal'?H3_MAX_ROUND_PROPOSAL_BYTES:H3_MAX_VOTE_BYTES)
-    const verified=slot.kind==='proposal'?verifyH3RoundProposal(this.#genesis,slot.scope,wire):verifyH3Vote(this.#genesis,slot.kind,wire,slot.scope)
+    const verified=slot.kind==='proposal'?verifyH3RoundProposal(this.#context,slot.scope,wire):verifyH3Vote(this.#context,slot.kind,wire,slot.scope)
     const d=unframe(wire)
     check(verified.from===this.#validator&&Array.isArray(d)&&d.length===3&&same(bounded(d[1],MAX_RECORD),slot.unsigned),'H3 outgoing does not match reservation')
     return wire
   }
   #proofFromBytes(h:Height,r:bigint,bytes:Uint8Array){
     const d=unframe(bytes)
-    check(Array.isArray(d)&&d.length===5,'Invalid durable H3 prevote proof')
-    return verifyH3PrevoteProof(this.#genesis,{index:h.height,round:r,blockId:valueId(d[3])},bytes)
+    check(Array.isArray(d)&&d.length===(this.#genesis.validatorPolicy?6:5),'Invalid durable H3 prevote proof')
+    return verifyH3PrevoteProof(this.#context,{index:h.height,round:r,blockId:valueId(d[3])},bytes)
   }
-  async #load(tip:Readonly<PqH3LedgerTip>):Promise<State>{
+  async #load(tip:Readonly<PqH3LedgerTip>,context:PqH3Genesis|H3MembershipRoster):Promise<State>{
+    this.#context=context
     const h=heightFromTip(tip),keys=await this.#store.keys(MAX_KEYS+1)
     check(keys.length<=MAX_KEYS&&keys.includes(ROOT),'H3 signing journal capacity or root invalid')
     const allKeys=new Set(keys)
@@ -194,6 +199,13 @@ export class PqH3ValidatorJournal {
       if(at===h.height)relevant.push(key)
     }
     check(highest<=h.height,'H3 signer refuses ledger rollback behind durable signing height')
+    // A joining or departed account follows finality without reserving or
+    // signing a slot. The next committee comes exclusively from ledger replay.
+    if(!context.committee.includes(this.#validator)){
+      check(!relevant.length,'Inactive H3 validator has current-height signing records')
+      return {...h,round:0n,entered:new Set(),locked:null,valid:null,proofs:new Map(),locks:new Map(),slots:new Map(),bodies:new Set(),candidates:new Set()}
+    }
+
     if(!relevant.includes(heightKey(h.height))){
       check(relevant.length===0,'Missing H3 durable height reservation')
       await this.#store.reserveUnique(heightKey(h.height),this.#heightRecord(h))
@@ -242,7 +254,7 @@ export class PqH3ValidatorJournal {
         if(slot.kind!=='proposal')check(state.candidates.has(candidateKey(h.height,slot.scope.round,slot.scope.blockId)),'H3 phase decision lost archived proposal')
       }
       if(slot.kind==='proposal'){
-        const d=inspectH3UnsignedRoundProposal(this.#genesis,slot.scope,slot.unsigned),r=d.validRound
+        const d=inspectH3UnsignedRoundProposal(this.#context,slot.scope,slot.unsigned),r=d.validRound
         if(r!==null){
           // A reservation that justified a re-proposal must retain the
           // earlier durable evidence, even when its wire is already signed.
@@ -267,24 +279,24 @@ export class PqH3ValidatorJournal {
     return {height:s.height,parent:s.parent,round:s.round,validator:this.#validator,
       locked:s.locked?h3PrevoteProofBytes(s.locked):null,valid:s.valid?h3PrevoteProofBytes(s.valid):null}
   }
-  state(){return this.#run(()=>PqH3Ledger.withCurrentTip(this.#ledger,async tip=>this.#stateView(await this.#load(tip))))}
+  state(){return this.#run(()=>PqH3Ledger.withCurrentTip(this.#ledger,async (tip,context)=>this.#stateView(await this.#load(tip,context))))}
   /** Recover an unfinished local coordinate without guessing its value. */
   decision(kind:PqH3JournalPhase,round:bigint){
-    return this.#run(()=>PqH3Ledger.withCurrentTip(this.#ledger,async tip=>{
+    return this.#run(()=>PqH3Ledger.withCurrentTip(this.#ledger,async (tip,context)=>{
       check(phaseAllowed(kind)&&coordinate(round,MAX_ROUND),'Invalid H3 decision query')
-      const s=await this.#load(tip),slot=s.slots.get(slotName(round,kind))
+      const s=await this.#load(tip,context),slot=s.slots.get(slotName(round,kind))
       return slot?{...slot.scope,parent:slot.parent,kind:slot.kind,hasWire:!!slot.wire}:undefined
     }))
   }
   outgoing(kind:PqH3JournalPhase,round:bigint){
-    return this.#run(()=>PqH3Ledger.withCurrentTip(this.#ledger,async tip=>{
+    return this.#run(()=>PqH3Ledger.withCurrentTip(this.#ledger,async (tip,context)=>{
       check(phaseAllowed(kind)&&coordinate(round,MAX_ROUND),'Invalid H3 outgoing scope')
-      const s=await this.#load(tip),wire=s.slots.get(slotName(round,kind))?.wire
+      const s=await this.#load(tip,context),wire=s.slots.get(slotName(round,kind))?.wire
       return wire?Uint8Array.from(wire):undefined
     }))
   }
   #bodyFrame(s:Height,id:string,body:PqH3LedgerBody){
-    const value=snapshotBody(body),scope=scopeFromBlock(this.#genesis,value),d=inspectH3Block(this.#genesis,value.block)
+    const value=snapshotBody(body),scope=scopeFromBlock(this.#genesis,value),d=inspectH3Block(this.#context,value.block)
     check(scope.index===s.height&&scope.blockId===id&&d.previousHash===s.parent&&
       Array.isArray(d.transactionIds)&&d.transactionIds.length===value.transactions.length,'Invalid H3 archived block ancestry or transaction count')
     for(let i=0;i<value.transactions.length;i++)
@@ -292,6 +304,7 @@ export class PqH3ValidatorJournal {
     return encodeValue(['h3-candidate-body:v1',value.block,value.transactions],bodyLimits)
   }
   async #archiveBody(s:State,scope:H3VoteScope,body:PqH3LedgerBody){
+    check(this.#context.committee.includes(this.#validator),'Inactive H3 validator cannot archive signing candidates')
     const key=bodyKey(s.height,scope.blockId)
     check(s.bodies.has(key)||s.bodies.size<128,'H3 candidate body archive capacity exceeded')
     await this.#store.reserveUnique(key,this.#bodyFrame(s,scope.blockId,body))
@@ -299,7 +312,7 @@ export class PqH3ValidatorJournal {
   }
   async #archivePreview(s:State,scope:H3VoteScope,body:PqH3LedgerPreview){
     await this.#archiveBody(s,scope,body)
-    verifyH3RoundProposal(this.#genesis,scope,body.proposal)
+    verifyH3RoundProposal(this.#context,scope,body.proposal)
     const key=candidateKey(s.height,scope.round,scope.blockId)
     check(s.candidates.has(key)||s.candidates.size<256,'H3 candidate proposal archive capacity exceeded')
     await this.#store.reserveUnique(key,body.proposal)
@@ -318,14 +331,14 @@ export class PqH3ValidatorJournal {
   /** Exact archived body for a current-height local valid value or
    * interrupted proposal. Never substitutes missing transaction bytes. */
   candidateBody(id:string,round:bigint):Promise<PqH3LedgerBody>{
-    return this.#run(()=>PqH3Ledger.withCurrentTip(this.#ledger,async tip=>this.#readBody(await this.#load(tip),id,round)))
+    return this.#run(()=>PqH3Ledger.withCurrentTip(this.#ledger,async (tip,context)=>this.#readBody(await this.#load(tip,context),id,round)))
   }
   candidate(id:string,round:bigint):Promise<PqH3LedgerPreview>{
-    return this.#run(()=>PqH3Ledger.withCurrentTip(this.#ledger,async tip=>{
-      const s=await this.#load(tip),body=await this.#readBody(s,id,round),key=candidateKey(s.height,round,id)
+    return this.#run(()=>PqH3Ledger.withCurrentTip(this.#ledger,async (tip,context)=>{
+      const s=await this.#load(tip,context),body=await this.#readBody(s,id,round),key=candidateKey(s.height,round,id)
       check(s.candidates.has(key),'Missing exact archived H3 proposal')
       const proposal=bounded(await this.#store.get(key),H3_MAX_ROUND_PROPOSAL_BYTES)
-      verifyH3RoundProposal(this.#genesis,{index:s.height,round,blockId:id},proposal)
+      verifyH3RoundProposal(this.#context,{index:s.height,round,blockId:id},proposal)
       return {...body,proposal}
     }))
   }
@@ -334,12 +347,13 @@ export class PqH3ValidatorJournal {
     const members=new Set<string>()
     for(const vote of votes){
       check(!kind||vote.kind===kind,'Unexpected H3 round evidence phase')
-      const d=inspectH3Vote(this.#genesis,vote.bytes)
-      const verified=verifyH3Vote(this.#genesis,vote.kind,vote.bytes,{index:s.height,round,blockId:d.blockId})
+      const d=inspectH3Vote(this.#context,vote.bytes)
+      const verified=verifyH3Vote(this.#context,vote.kind,vote.bytes,{index:s.height,round,blockId:d.blockId})
       check(!members.has(verified.from),'Duplicate H3 round evidence member');members.add(verified.from)
     }
   }
   async #enter(s:State,r:bigint){
+    check(this.#context.committee.includes(this.#validator),'Inactive H3 validator cannot enter round')
     check(coordinate(r,MAX_ROUND)&&r>=s.round,'Cannot regress or exceed H3 durable round')
     await this.#store.reserveUnique(keyed('enter',s.height,r),this.#enterRecord(s,r))
     return r
@@ -348,25 +362,26 @@ export class PqH3ValidatorJournal {
    * proposal or unauthenticated round number. */
   async catchUp(round:bigint,evidence:readonly PqH3PhaseEvidence[]){
     const votes=snapshotEvidence(evidence)
-    return this.#run(()=>PqH3Ledger.withCurrentTip(this.#ledger,async tip=>{
-      const s=await this.#load(tip);check(coordinate(round,MAX_ROUND)&&round>s.round,'H3 catch-up must advance round')
+    return this.#run(()=>PqH3Ledger.withCurrentTip(this.#ledger,async (tip,context)=>{
+      const s=await this.#load(tip,context);check(coordinate(round,MAX_ROUND)&&round>s.round,'H3 catch-up must advance round')
       this.#evidence(s,votes,round,2);return this.#enter(s,round)
     }))
   }
   /** Local driver calls only after its precommit timeout, armed by quorum. */
   async advanceAfterPrecommit(evidence:readonly PqH3PhaseEvidence[]){
     const votes=snapshotEvidence(evidence)
-    return this.#run(()=>PqH3Ledger.withCurrentTip(this.#ledger,async tip=>{
-      const s=await this.#load(tip)
+    return this.#run(()=>PqH3Ledger.withCurrentTip(this.#ledger,async (tip,context)=>{
+      const s=await this.#load(tip,context)
       this.#evidence(s,votes,s.round,3,'precommit')
       return this.#enter(s,s.round+1n)
     }))
   }
   #checkProposal(s:State,body:PqH3LedgerPreview,scope:H3VoteScope):VerifiedH3RoundProposal{
     check(scope.index===s.height&&scope.round===s.round,'Stale H3 proposal height or round')
-    return verifyH3RoundProposal(this.#genesis,scope,body.proposal)
+    return verifyH3RoundProposal(this.#context,scope,body.proposal)
   }
   async #remember(s:State,proof:VerifiedH3PrevoteProof,lock:boolean){
+    check(this.#context.committee.includes(this.#validator),'Inactive H3 validator cannot reserve proof')
     check(proof.index===s.height&&proof.chainId===this.#genesis.chainId&&proof.round<=s.round&&(!lock||proof.round===s.round),'Invalid H3 durable prevote evidence')
     const old=s.proofs.get(proof.round)
     check(!old||old.blockId===proof.blockId,'Conflicting H3 proof at the same round')
@@ -381,19 +396,21 @@ export class PqH3ValidatorJournal {
   }
   async rememberValid(input:PqH3LedgerPreview,proofBytes:Uint8Array){
     const body=snapshotPreview(input),bytes=bounded(proofBytes,H3_MAX_CERTIFICATE_BYTES),scope=scopeFromBlock(this.#genesis,body)
-    return this.#run(()=>PqH3Ledger.withVerifiedPreview(this.#ledger,body,async(result,tip)=>{
-      const s=await this.#load(tip)
+    return this.#run(()=>PqH3Ledger.withVerifiedPreview(this.#ledger,body,async(result,tip,context)=>{
+      const s=await this.#load(tip,context)
       check(result.id===scope.blockId&&scope.index===s.height&&scope.round<=s.round,'Invalid H3 valid-value preview')
-      const proof=verifyH3PrevoteProof(this.#genesis,scope,bytes)
+      const proof=verifyH3PrevoteProof(this.#context,scope,bytes)
       await this.#archivePreview(s,scope,body)
       await this.#remember(s,proof,false)
-      return this.#stateView(await this.#load(tip))
+      return this.#stateView(await this.#load(tip,context))
     }))
   }
   #phaseUnsigned(scope:H3VoteScope,kind:'prevote'|'precommit'){
-    return encodeH3UnsignedVote(this.#genesis,kind,scope,this.#validator)
+    check(this.#context.committee.includes(this.#validator),'Inactive H3 validator cannot sign')
+    return encodeH3UnsignedVote(this.#context,kind,scope,this.#validator)
   }
   async #prepare(s:State,kind:PqH3JournalPhase,scope:H3VoteScope,unsigned:Uint8Array){
+    check(this.#context.committee.includes(this.#validator),'Inactive H3 validator cannot sign')
     check(scope.index===s.height&&scope.round===s.round,'Stale H3 signing coordinate')
     this.#unsigned(scope,kind,unsigned)
     const bytes=this.#decision(s,kind,scope,unsigned),key=keyed('vote',s.height,scope.round,kind)
@@ -412,11 +429,12 @@ export class PqH3ValidatorJournal {
     }
     // No outgoing bytes may leave the journal before the durable decision.
     const wire=kind==='proposal'
-      ?h3RoundProposalBytes(await signH3RoundProposal(this.#genesis,scope,unsigned,this.#signer))
-      :h3VoteBytes(await signH3Vote(this.#genesis,kind,unsigned,scope,this.#signer))
+      ?h3RoundProposalBytes(await signH3RoundProposal(this.#context,scope,unsigned,this.#signer))
+      :h3VoteBytes(await signH3Vote(this.#context,kind,unsigned,scope,this.#signer))
     return {slot,wire:this.#verifyWire(slot,wire)}
   }
   async #publish(slot:Slot,wire:Uint8Array){
+    check(this.#context.committee.includes(this.#validator),'Inactive H3 validator cannot publish')
     const key=keyed('vote',slot.scope.index,slot.scope.round,slot.kind)
     check(same(await this.#store.get(key),slot.bytes),'H3 outgoing has no matching durable decision')
     const verified=this.#verifyWire(slot,wire),out=keyed('wire',slot.scope.index,slot.scope.round,slot.kind)
@@ -429,21 +447,21 @@ export class PqH3ValidatorJournal {
   async propose(input:PqH3LedgerBody){
     const body=snapshotBody(input),scope=scopeFromBlock(this.#genesis,body)
     return this.#run(async()=>{
-      const prepared=await PqH3Ledger.withCurrentTip(this.#ledger,async tip=>{
-        const s=await this.#load(tip)
+      const prepared=await PqH3Ledger.withCurrentTip(this.#ledger,async (tip,context)=>{
+        const s=await this.#load(tip,context)
         check(scope.index===s.height&&scope.round===s.round,'Stale H3 proposal coordinate')
         let validRound:bigint|null=null,proof:Uint8Array|null=null
         if(s.valid){
           check(s.valid.round<s.round&&s.valid.blockId===scope.blockId,'H3 proposer must reuse durable valid value')
           validRound=s.valid.round;proof=h3PrevoteProofBytes(s.valid)
         }
-        const unsigned=encodeH3UnsignedRoundProposal(this.#genesis,scope,this.#validator,validRound,proof)
+        const unsigned=encodeH3UnsignedRoundProposal(this.#context,scope,this.#validator,validRound,proof)
         await this.#archiveBody(s,scope,body)
         return this.#prepare(s,'proposal',scope,unsigned)
       })
       const request={...body,proposal:prepared.wire}
-      return PqH3Ledger.withVerifiedPreview(this.#ledger,request,async(result,tip)=>{
-        const s=await this.#load(tip)
+      return PqH3Ledger.withVerifiedPreview(this.#ledger,request,async(result,tip,context)=>{
+        const s=await this.#load(tip,context)
         check(result.id===scope.blockId&&scope.index===s.height&&scope.round===s.round,'H3 proposal preview no longer current')
         await this.#archivePreview(s,scope,request)
         return this.#publish(prepared.slot,prepared.wire)
@@ -452,9 +470,9 @@ export class PqH3ValidatorJournal {
   }
   async prevote(input:PqH3LedgerPreview){
     const body=snapshotPreview(input),scope=scopeFromBlock(this.#genesis,body)
-    return this.#run(()=>PqH3Ledger.withVerifiedPreview(this.#ledger,body,async(result,tip)=>{
-      const s=await this.#load(tip),proposal=this.#checkProposal(s,body,scope)
-      check(result.id===scope.blockId&&permitsH3Prevote(this.#genesis,proposal,s.locked,s.round),'H3 proposal conflicts with durable round lock')
+    return this.#run(()=>PqH3Ledger.withVerifiedPreview(this.#ledger,body,async(result,tip,context)=>{
+      const s=await this.#load(tip,context),proposal=this.#checkProposal(s,body,scope)
+      check(result.id===scope.blockId&&permitsH3Prevote(this.#context,proposal,s.locked,s.round),'H3 proposal conflicts with durable round lock')
       await this.#archivePreview(s,scope,body)
       const prepared=await this.#prepare(s,'prevote',scope,this.#phaseUnsigned(scope,'prevote'))
       return this.#publish(prepared.slot,prepared.wire)
@@ -462,11 +480,11 @@ export class PqH3ValidatorJournal {
   }
   async precommit(input:PqH3LedgerPreview,proofBytes:Uint8Array){
     const body=snapshotPreview(input),scope=scopeFromBlock(this.#genesis,body),bytes=bounded(proofBytes,H3_MAX_CERTIFICATE_BYTES)
-    return this.#run(()=>PqH3Ledger.withVerifiedPreview(this.#ledger,body,async(result,tip)=>{
-      const s=await this.#load(tip),proposal=this.#checkProposal(s,body,scope)
-      check(result.id===scope.blockId&&permitsH3Prevote(this.#genesis,proposal,s.locked,s.round),'H3 precommit conflicts with durable round lock')
+    return this.#run(()=>PqH3Ledger.withVerifiedPreview(this.#ledger,body,async(result,tip,context)=>{
+      const s=await this.#load(tip,context),proposal=this.#checkProposal(s,body,scope)
+      check(result.id===scope.blockId&&permitsH3Prevote(this.#context,proposal,s.locked,s.round),'H3 precommit conflicts with durable round lock')
       check(s.slots.get(slotName(s.round,'prevote'))?.wire,'H3 precommit requires own previous prevote')
-      const proof=verifyH3PrevoteProof(this.#genesis,scope,bytes)
+      const proof=verifyH3PrevoteProof(this.#context,scope,bytes)
       await this.#archivePreview(s,scope,body)
       await this.#remember(s,proof,true)
       const prepared=await this.#prepare(s,'precommit',scope,this.#phaseUnsigned(scope,'precommit'))
@@ -475,8 +493,8 @@ export class PqH3ValidatorJournal {
   }
   /** Local driver invokes after its propose timeout. No lock is removed. */
   prevoteNil(){
-    return this.#run(()=>PqH3Ledger.withCurrentTip(this.#ledger,async tip=>{
-      const s=await this.#load(tip),scope={index:s.height,round:s.round,blockId:'nil'}
+    return this.#run(()=>PqH3Ledger.withCurrentTip(this.#ledger,async (tip,context)=>{
+      const s=await this.#load(tip,context),scope={index:s.height,round:s.round,blockId:'nil'}
       const prepared=await this.#prepare(s,'prevote',scope,this.#phaseUnsigned(scope,'prevote'))
       return this.#publish(prepared.slot,prepared.wire)
     }))
@@ -484,8 +502,8 @@ export class PqH3ValidatorJournal {
   /** Local driver invokes after its quorum-armed prevote timeout. */
   async precommitNil(evidence:readonly PqH3PhaseEvidence[]){
     const votes=snapshotEvidence(evidence)
-    return this.#run(()=>PqH3Ledger.withCurrentTip(this.#ledger,async tip=>{
-      const s=await this.#load(tip)
+    return this.#run(()=>PqH3Ledger.withCurrentTip(this.#ledger,async (tip,context)=>{
+      const s=await this.#load(tip,context)
       check(s.slots.get(slotName(s.round,'prevote'))?.wire,'H3 nil precommit requires own previous prevote')
       check(!s.locks.has(s.round),'H3 nil precommit cannot replace durable non-nil lock')
       this.#evidence(s,votes,s.round,3,'prevote')

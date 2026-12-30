@@ -11,7 +11,7 @@ import Store from '@leofcoin/storage/store'
 import BinaryWorker from '@leofcoin/workers/binary-worker'
 import { validatePqH3Genesis, type PqH3Genesis } from '@leofcoin/lib/pq-h3-genesis'
 import { PQ_H3_PROFILE, PQ_H3_ID_PREFIX, PQ_H3_MAX_TRANSACTION_BYTES, assertPqH3Id } from '@leofcoin/lib/pq-h3-profile'
-import { H3_MAX_BLOCK_BYTES, H3_MAX_CERTIFICATE_BYTES, H3_MAX_BLOCK_TRANSACTIONS, H3_MAX_ROUND_PROPOSAL_BYTES, inspectH3Block } from '@leofcoin/lib/pq-h3-consensus'
+import { H3_MAX_BLOCK_BYTES, H3_MAX_CERTIFICATE_BYTES, H3_MAX_BLOCK_TRANSACTIONS, H3_MAX_ROUND_PROPOSAL_BYTES, inspectH3BlockIdentity } from '@leofcoin/lib/pq-h3-consensus'
 
 export type PqH3LedgerBody={block:Uint8Array;round:bigint;transactions:Uint8Array[]}
 export type PqH3LedgerCommit=PqH3LedgerBody & {certificate:Uint8Array}
@@ -19,8 +19,12 @@ export type PqH3LedgerPreview=PqH3LedgerBody & {proposal:Uint8Array}
 export type PqH3LedgerTip={index:bigint;id:string}
 export type PqH3LedgerResult=PqH3LedgerTip & {transactions:number}
 export type PqH3LedgerPreviewResult=PqH3LedgerResult & {round:bigint;parent:string;preview:true}
+import { advanceH3Membership,applyH3Admission,h3MembershipRoster,initializeH3Membership,type H3Membership,type H3MembershipRoster } from '@leofcoin/lib/pq-h3-validator-admission'
+import { verifyH3Transaction,assertH3DeploymentAdmissible,type H3PublishedContract } from '@leofcoin/lib/pq-h3-transactions'
 export type PqH3LedgerSnapshot={
   profile:typeof PQ_H3_PROFILE;chainId:string;tip:string;nonces:[string,number][];committed:string[]
+  membership?:H3Membership
+  contracts?:Record<string,H3PublishedContract>
   snapshot:{lastBlock:{index:number|bigint;hash:string;previousHash:string};states:Record<string,unknown>;info:Record<string,bigint>}
 }
 const DB_NAME='h3-ledger'
@@ -51,7 +55,7 @@ function previewSnapshot(input:PqH3LedgerPreview):PqH3LedgerPreview {
   return {...bodySnapshot(input),proposal:bounded(input.proposal,H3_MAX_ROUND_PROPOSAL_BYTES)}
 }
 function blockIdentity(genesis:PqH3Genesis,block:Uint8Array):PqH3LedgerTip {
-  const d=inspectH3Block(genesis,block)
+  const d=inspectH3BlockIdentity(genesis,block)
   check(d.index>=0n&&d.index<BigInt(MAX_BLOCKS),'Invalid bounded H3 ledger block position')
   return {index:d.index,id:d.id}
 }
@@ -165,11 +169,14 @@ export class PqH3Ledger {
   #genesis:PqH3Genesis
   #store:Store
   #worker:H3Worker
+  #membership:H3Membership|undefined
+  #contracts:Readonly<Record<string,H3PublishedContract>>|undefined
+  #rosters:H3MembershipRoster[]=[]
   #records:(PqH3LedgerTip & {receipt:Uint8Array})[]=[]
   #queue:Promise<unknown>=Promise.resolve()
   #closed=false
   #poisoned=false
-  private constructor(genesis:PqH3Genesis,store:Store,worker:H3Worker){this.#genesis=genesis;this.#chainId=genesis.chainId;this.#store=store;this.#worker=worker}
+  private constructor(genesis:PqH3Genesis,store:Store,worker:H3Worker){this.#genesis=genesis;this.#chainId=genesis.chainId;this.#store=store;this.#worker=worker;if(genesis.validatorPolicy)this.#membership=initializeH3Membership(genesis);if(genesis.contractPolicy)this.#contracts=Object.freeze({})}
   static create(root:string,genesisBytes:Uint8Array,expectedChainId:string) {
     return PqH3Ledger.#start(root,genesisBytes,expectedChainId,true)
   }
@@ -197,6 +204,28 @@ export class PqH3Ledger {
       return ledger
     }catch(error){worker?.close();try{await store.db?.close()}catch{};throw error}
   }
+  #advanceMembership(record:ReturnType<typeof makeRecord>){
+    if(!this.#membership&&!this.#contracts)return
+    let next=this.#membership,registry=this.#contracts
+    const index=record.tip.index
+    if(next)this.#rosters.push(h3MembershipRoster(this.#genesis,next,index))
+    for(const raw of record.input.transactions){
+      const tx=verifyH3Transaction(this.#genesis,raw)
+      // The independent native execution worker already checked spendable
+      // balances atomically. This local replay derives only the proof context.
+      if(tx.method==='validator-admission'){check(next,'Missing H3 admission state');next=applyH3Admission(this.#genesis,next!,tx,(1n<<256n)-1n).membership}
+      else if(tx.method==='deploy-contract'){check(registry,'Missing H3 contract registry');assertH3DeploymentAdmissible(this.#genesis,tx,registry!,1n);registry=Object.freeze({...registry,[tx.contract.address]:tx.contract})}
+    }
+    if(next)this.#membership=advanceH3Membership(this.#genesis,next,index)
+    this.#contracts=registry
+  }
+  #contextAt(height:bigint):PqH3Genesis|H3MembershipRoster{
+    const next=BigInt(this.#records.length)
+    check(typeof height==='bigint'&&height>=0n&&height<=next,'H3 roster outside verified ledger prefix')
+    if(!this.#membership)return this.#genesis
+    return height===next?h3MembershipRoster(this.#genesis,this.#membership,height):this.#rosters[Number(height)]
+  }
+  proofContextAt(height:bigint){return this.#run(async()=>{await this.#snapshot();return this.#contextAt(height)})}
   async #recover(anchor?:PqH3LedgerTip){
     const keys=new Set(await this.#store.keys(MAX_BLOCKS*2+2))
     check(keys.delete(GENESIS_KEY)&&keys.size<=MAX_BLOCKS*2,'Invalid bounded H3 durable key set')
@@ -211,10 +240,12 @@ export class PqH3Ledger {
       else check(i===blocks.length-1,'Missing H3 durable receipt before later block')
       matchResult(await this.#worker.request('applyH3',record.input),record.tip,record.input.transactions.length)
       if(!receiptPresent)missingReceipt={key:receiptKey,bytes:record.receipt}
+      this.#advanceMembership(record)
       this.#records.push({...record.tip,receipt:Uint8Array.from(record.receipt)})
     }
     check(keys.size===0,'Unknown H3 durable key or orphan receipt')
     if(anchor)check(this.#records[Number(anchor.index)]?.id===anchor.id,'H3 durable prefix does not contain independently pinned tip')
+    await this.#snapshot()
     if(missingReceipt)await this.#store.reserveUnique(missingReceipt.key,missingReceipt.bytes)
   }
   get chainId(){return this.#chainId}
@@ -235,6 +266,8 @@ export class PqH3Ledger {
       snapshot.snapshot?.lastBlock?.hash===tip.id&&BigInt(snapshot.snapshot.lastBlock.index)===tip.index&&
       snapshot.snapshot?.info?.totalBlocks===BigInt(this.#records.length)&&Array.isArray(snapshot.nonces)&&
       Array.isArray(snapshot.committed),'H3 worker state does not match durable tip')
+    check(this.#membership?same(encodeValue(this.#membership),encodeValue(snapshot.membership)):snapshot.membership===undefined,'H3 independent membership replay mismatch')
+    check(this.#contracts?same(encodeValue(this.#contracts),encodeValue(snapshot.contracts)):snapshot.contracts===undefined,'H3 independent contract replay mismatch')
     return snapshot
   }
   snapshot(){return this.#run(async()=>{try{return await this.#snapshot()}catch(error){this.#poison();throw error}})}
@@ -276,16 +309,16 @@ export class PqH3Ledger {
   }
   /** Trusted local validator integration, not peer-facing callbacks. Hold
    * the ledger queue through the action, so a commit cannot race signing. */
-  static async withCurrentTip<T>(ledger:PqH3Ledger,action:(tip:Readonly<PqH3LedgerTip>)=>Promise<T>):Promise<T>{
+  static async withCurrentTip<T>(ledger:PqH3Ledger,action:(tip:Readonly<PqH3LedgerTip>,context:PqH3Genesis|H3MembershipRoster)=>Promise<T>):Promise<T>{
     return ledger.#run(async()=>{
       try{await ledger.#snapshot()}catch(error){ledger.#poison();throw error}
-      return action(Object.freeze(ledger.#tip()))
+      return action(Object.freeze(ledger.#tip()),ledger.#contextAt(BigInt(ledger.#records.length)))
     })
   }
   static async withVerifiedPreview<T>(ledger:PqH3Ledger,input:PqH3LedgerPreview,
-    action:(preview:Readonly<PqH3LedgerPreviewResult>,tip:Readonly<PqH3LedgerTip>)=>Promise<T>):Promise<T>{
+    action:(preview:Readonly<PqH3LedgerPreviewResult>,tip:Readonly<PqH3LedgerTip>,context:PqH3Genesis|H3MembershipRoster)=>Promise<T>):Promise<T>{
     const request=previewSnapshot(input),expected=blockIdentity(ledger.#genesis,request.block)
-    return ledger.#run(async()=>action(Object.freeze(await ledger.#preview(request,expected)),Object.freeze(ledger.#tip())))
+    return ledger.#run(async()=>action(Object.freeze(await ledger.#preview(request,expected)),Object.freeze(ledger.#tip()),ledger.#contextAt(BigInt(ledger.#records.length))))
   }
   async commit(input:PqH3LedgerCommit):Promise<PqH3LedgerResult>{
     const record=makeRecord(this.#genesis,input)
@@ -310,7 +343,8 @@ export class PqH3Ledger {
       try{
         await this.#store.reserveUnique(key,record.bytes)
         await this.#store.reserveUnique(receipt,record.receipt)
-        this.#records.push({...record.tip,receipt:Uint8Array.from(record.receipt)})
+        this.#advanceMembership(record)
+      this.#records.push({...record.tip,receipt:Uint8Array.from(record.receipt)})
         await this.#snapshot()
         return result
       }catch(error){this.#poison();throw error}

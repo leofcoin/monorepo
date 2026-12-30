@@ -26,6 +26,7 @@ import {
 } from '../controllers/chat-security.js'
 import { errorMessage } from '../controllers/transfer.js'
 import { getSelectedNetwork } from '../network-selection.js'
+import '../elements/h3-chat-panel.js'
 import { ChatSpaces, canSendToSpace, canReceiveSpaceMessage, parseSpaceInvitation, spaceInvitationLink, spaceChannels, spaceRole } from '../controllers/chat-spaces.js'
 
 interface ChatWallet {
@@ -132,10 +133,11 @@ export class ChatView extends LitElement {
   @state() accessor archiveCount = 0
   @state() accessor device: ChatDevice | undefined
   @state() accessor search = ''
+  @state() accessor conversationFilter: 'all' | 'direct' | 'space' = 'all'
   @state() accessor mobileConversation = false
   @state() accessor sending = false
   @state() accessor connected = false
-  @state() accessor panel: 'friend' | 'space' | 'settings' | 'join' | 'manage' | '' = ''
+  @state() accessor panel: 'friend' | 'space' | 'settings' | 'join' | 'manage' | 'contact' | '' = ''
   @state() accessor inviteInput = ''
   @state() accessor invitePreview: any = undefined
   @state() accessor generatedInvite = ''
@@ -159,6 +161,8 @@ export class ChatView extends LitElement {
   #stickToBottom = true
   #drafts = new Map<string, string>()
 
+  get #h3() { return getSelectedNetwork().key === 'h3' }
+
   #conversationKey() {
     return this.channel === 'space' ? `space:${this.selectedSpaceId}:${this.selectedChannelId}` : `direct:${this.selectedFriendPeerId}`
   }
@@ -179,10 +183,11 @@ export class ChatView extends LitElement {
     this.#stickToBottom = true
   }
 
-  #openPanel = async (panel: 'friend' | 'space' | 'settings' | 'join' | 'manage') => {
+  #openPanel = async (panel: 'friend' | 'space' | 'settings' | 'join' | 'manage' | 'contact') => {
     this.panel = panel
     await this.updateComplete
-    this.renderRoot.querySelector<HTMLDialogElement>('dialog')?.showModal()
+    const dialog = this.renderRoot.querySelector<HTMLDialogElement>('dialog')
+    if (dialog && !dialog.open) dialog.showModal()
   }
 
   #closePanel = () => {
@@ -197,6 +202,7 @@ export class ChatView extends LitElement {
       this.generatedInvite = ''; this.inviteQr = ''; this.selectedChannelId = 'general'; this.#resetChannelForm()
     }
     this.channel = 'space'
+    if (this.conversationFilter === 'direct') this.conversationFilter = 'all'
     this.selectedSpaceId = spaceId
     this.#restoreDraft()
     this.mobileConversation = true
@@ -288,6 +294,9 @@ export class ChatView extends LitElement {
   }
 
   async #initialize() {
+    // H3 has its own chain-bound temporary-device chat; never initialize the
+    // legacy transport or certificate profile on this network.
+    if (this.#h3) return
     const account = this.wallet?.selectedAccount
     if (!this.#connected || !account || !globalThis.peernet) {
       if (!globalThis.peernet) this.status = 'Waiting for the Peernet node…'
@@ -399,8 +408,9 @@ export class ChatView extends LitElement {
       if (device !== this.device) return
       this.devices = known
       await this.#spaces?.flush()
-      if (this.selectedFriendPeerId === (event.certificate.peerId || event.certificate.account))
-        this.selectedDeviceId = event.certificate.deviceId
+      const recipients = this.#recipientDevices(this.selectedFriendPeerId)
+      if (!recipients.some(candidate => candidate.deviceId === this.selectedDeviceId))
+        this.selectedDeviceId = recipients[0]?.deviceId || ''
       return
     }
     if (
@@ -531,10 +541,9 @@ export class ChatView extends LitElement {
 
   #selectFriend = (peerId: string) => {
     this.#rememberDraft()
-    const certificate = this.devices.find(
-      (device) => (device.peerId || device.account) === peerId || device.account === peerId
-    )
+    const certificate = this.#recipientDevices(peerId)[0]
     this.channel = 'direct'
+    if (this.conversationFilter === 'space') this.conversationFilter = 'all'
     this.selectedSpaceId = ''
     this.selectedFriendPeerId = peerId
     this.selectedDeviceId = certificate?.deviceId || ''
@@ -598,7 +607,7 @@ export class ChatView extends LitElement {
   }
 
   applyRouteParameters(params: Record<string, string>) {
-    if (!params.invite) return
+    if (!params.invite || this.#h3) return
     this.inviteInput = params.invite
     void this.#previewInvitation()
   }
@@ -752,7 +761,7 @@ export class ChatView extends LitElement {
       }
       return
     }
-    const recipientCertificate = this.devices.find((device) => device.deviceId === this.selectedDeviceId)
+    const recipientCertificate = this.#recipientDevices(this.selectedFriendPeerId).find(device => device.deviceId === this.selectedDeviceId)
     if (!recipientCertificate) {
       this.error = 'Choose a discovered device before sending a message.'
       return
@@ -849,9 +858,25 @@ export class ChatView extends LitElement {
     return value.length > 22 ? `${value.slice(0, 10)}…${value.slice(-6)}` : value
   }
 
+  #recipientDevices(friend: string) {
+    if (!friend) return []
+    const devices = this.devices.filter(device => device.account !== this.device?.account &&
+      (!this.device?.network || device.network === this.device.network))
+    const matching = devices.filter(device => device.peerId === friend || device.account === friend)
+    const accounts = new Set(matching.map(device => device.account))
+    // A Peernet ID is only useful after discovery proves the account. Never
+    // choose between conflicting account bindings, and never send to another
+    // conversation's stale device selection.
+    return accounts.size === 1 ? devices.filter(device => accounts.has(device.account)) : []
+  }
+
   #sameConversation(message: ChatMessage, friend: string) {
-    const account = this.devices.find(device => (device.peerId || device.account) === friend)?.account || friend
-    return !message.spaceId && (message.conversationId === friend || message.conversationAccount === account)
+    if (message.spaceId) return false
+    const account = this.#recipientDevices(friend)[0]?.account
+    // Persisted account identities are authoritative when present. A stale
+    // routing ID must not attach another account's transcript to a contact.
+    if (account && message.conversationAccount) return message.conversationAccount === account
+    return message.conversationId === friend || message.conversationAccount === friend
   }
 
   #preview(messages: ChatMessage[], fallback: string) {
@@ -860,6 +885,7 @@ export class ChatView extends LitElement {
   }
 
   static styles = css`
+    h3-chat-panel { flex: 1; min-height: 0; min-width: 0; }
     :host {
       display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; box-sizing: border-box;
       padding: clamp(8px, 1.6vw, 24px); color: var(--md-sys-color-on-surface, #eceef4);
@@ -890,6 +916,18 @@ export class ChatView extends LitElement {
     .icon-button { padding: 10px; width: 42px; flex: 0 0 42px; }
     .sidebar-header { display: flex; align-items: center; justify-content: space-between; padding: 22px 18px 16px; gap: 10px; }
     .sidebar-header p { margin-top: 3px; }
+    .sidebar-header .primary { flex-shrink: 0; }
+    .filter-strip { display: flex; margin: 0 16px 12px; gap: 5px; }
+    .filter-strip button { flex: 1; border-color: transparent; padding: 8px; min-height: 38px; border-radius: 9px; font-size: 12px; color: var(--chat-muted); }
+    .filter-strip button[aria-pressed="true"] { background: color-mix(in srgb, var(--chat-accent) 15%, transparent); color: var(--chat-accent); font-weight: 700; }
+    .contact-actions { display: flex; gap: 8px; flex-wrap: wrap; padding: 0 16px 12px; }
+    .contact-actions button { min-height: 40px; padding: 8px 10px; font-size: 12px; }
+    .contact-actions button:first-child { flex: 1; }
+    .channel-picker { display: grid; align-items: center; grid-template-columns: auto minmax(0, 1fr); gap: 10px; margin: 6px 22px 0; color: var(--chat-muted); font-size: 12px; }
+    .channel-picker select { min-height: 42px; }
+    .known-contact-list { display: grid; gap: 6px; max-height: 180px; overflow: auto; }
+    .known-contact-list button { justify-content: flex-start; text-align: left; min-width: 0; overflow-wrap: anywhere; }
+    .empty-conversation .actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
     .search { display: flex; align-items: center; gap: 8px; margin: 0 16px 16px; padding: 0 12px;
       border: 1px solid var(--chat-border); border-radius: 12px; color: var(--chat-muted); }
     .search input { width: 100%; min-width: 0; border: 0; background: transparent; outline-offset: 0; padding: 12px 0; font-size: 13px; }
@@ -912,6 +950,7 @@ export class ChatView extends LitElement {
     .sidebar-footer > div { flex: 1; min-width: 0; }
     .sidebar-footer strong { display: block; font-size: 12px; }
     .sidebar-footer .icon-button { border: 0; }
+    .sidebar-feedback { margin: 0 12px 10px; padding: 8px; border-radius: 9px; font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; color: var(--chat-muted); }
     .connection-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 5px; background: var(--chat-muted); }
     .connection-dot.ready { background: #86d9b0; }
     .conversation { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: color-mix(in srgb, #10131b 18%, var(--chat-surface)); }
@@ -1000,12 +1039,17 @@ export class ChatView extends LitElement {
       .compose-hint .keyboard-hint { display: none; }
       .notice { margin: 8px 10px 0; }
       .sidebar-header { padding: 20px 18px; }
+      .channel-picker { margin: 6px 12px 0; }
+      .filter-strip button { min-height: 44px; }
+      .space-actions button, .contact-actions button { min-height: 44px; }
       dialog { padding: 20px; }
     }
   `
 
   render() {
-    const selectedCertificate = this.devices.find(device => device.deviceId === this.selectedDeviceId)
+    if (this.#h3) return html`<h3-chat-panel .account=${this.wallet?.selectedAccount || ''}></h3-chat-panel>`
+    const recipientDevices = this.#recipientDevices(this.selectedFriendPeerId)
+    const selectedCertificate = recipientDevices.find(device => device.deviceId === this.selectedDeviceId)
     const selectedSpace = this.spaces.find(space => space.spaceId === this.selectedSpaceId)
     const channels = spaceChannels(selectedSpace)
     const selectedChannel = channels.find(item => item.id === this.selectedChannelId)
@@ -1023,17 +1067,33 @@ export class ChatView extends LitElement {
     const conversationMessages = active ? this.messages.filter(message => this.channel === 'space'
       ? message.spaceId === this.selectedSpaceId && (message.channelId ?? 'general') === this.selectedChannelId
       : this.#sameConversation(message, this.selectedFriendPeerId)) : []
-    const recipientDevices = this.devices.filter(certificate => certificate.account !== this.device?.account &&
-      ((certificate.peerId || certificate.account) === this.selectedFriendPeerId || certificate.account === this.selectedFriendPeerId))
-    const friends = [...new Set([...this.friends, ...this.messages.filter(message => !message.spaceId)
+    const friendIds = [...new Set([...this.friends, ...this.messages.filter(message => !message.spaceId)
       .map(message => message.conversationId || message.conversationAccount).filter(Boolean)])] as string[]
+    // One visible conversation per proven account even if its device/routing
+    // IDs differ. Keep the currently selected alias to avoid losing its draft.
+    if (friendIds.includes(this.selectedFriendPeerId)) {
+      friendIds.splice(friendIds.indexOf(this.selectedFriendPeerId), 1)
+      friendIds.unshift(this.selectedFriendPeerId)
+    }
+    const seenAccounts = new Set<string>()
+    const friends = friendIds.filter(friend => {
+      const account = this.#recipientDevices(friend)[0]?.account
+      if (!account) return true
+      if (seenAccounts.has(account)) return false
+      seenAccounts.add(account); return true
+    })
     friends.sort((a, b) => (this.messages.findLast(message => this.#sameConversation(message, b))?.timestamp || 0)
       - (this.messages.findLast(message => this.#sameConversation(message, a))?.timestamp || 0))
     const search = this.search.trim().toLowerCase()
     const filteredFriends = friends.filter(friend => friend.toLowerCase().includes(search) ||
+      this.#recipientDevices(friend).some(device => device.account.toLowerCase().includes(search)) ||
       this.messages.some(message => this.#sameConversation(message, friend) && message.text.toLowerCase().includes(search)))
     const filteredSpaces = this.spaces.filter(space => space.name.toLowerCase().includes(search) ||
       this.messages.some(message => message.spaceId === space.spaceId && message.text.toLowerCase().includes(search)))
+    const showDirect = this.conversationFilter !== 'space'
+    const showSpaces = this.conversationFilter !== 'direct'
+    const knownContacts = [...new Map(this.devices.filter(device => device.account !== this.device?.account &&
+      (!this.device?.network || device.network === this.device.network)).map(device => [device.account,device])).values()]
     const canSend = this.connected && Boolean(this.device) && !this.sending && Boolean(this.draft.trim()) &&
       (this.channel === 'space' ? spaceWritable : Boolean(selectedCertificate))
     const dateLabel = (timestamp: number) => {
@@ -1049,21 +1109,26 @@ export class ChatView extends LitElement {
       <main class=${`layout ${this.mobileConversation ? 'show-conversation' : ''}`}>
         <aside class="sidebar" aria-label="Conversations">
           <header class="sidebar-header">
-            <div><h1>Messages</h1><p class="muted">Your people. Your conversations.</p></div>
-            <button class="icon-button primary" type="button" aria-label="New conversation" title="New conversation"
-              @click=${() => this.#openPanel('friend')}>${this.#icon('plus')}</button>
+            <div><h1>Chat</h1><p class="muted">Private messages and groups</p></div>
+            <button class="primary" type="button" aria-label="New conversation" title="New message"
+              ?disabled=${!this.device} @click=${() => { if(this.conversationFilter === 'space') this.conversationFilter = 'all'; void this.#openPanel('friend') }}>${this.#icon('plus')}New chat</button>
           </header>
           <label class="search">${this.#icon('search')}
             <input type="search" placeholder="Search conversations" aria-label="Search conversations" .value=${this.search}
               @input=${(event: Event) => this.search = (event.currentTarget as HTMLInputElement).value} />
           </label>
-          <div class="space-actions"><button type="button" @click=${() => this.#openPanel('space')}>${this.#icon('plus')}Create Space</button>
-            <button type="button" @click=${() => { this.invitePreview = undefined; this.inviteInput = ''; void this.#openPanel('join') }}>Join Space</button></div>
+          <div class="filter-strip" role="group" aria-label="Conversation types">
+            ${(['all','direct','space'] as const).map(type => html`<button type="button" aria-pressed=${this.conversationFilter === type ? 'true' : 'false'}
+              @click=${() => this.conversationFilter = type}>${type === 'all' ? 'All' : type === 'direct' ? 'Direct' : 'Spaces'}</button>`)}
+          </div>
+          <div class="contact-actions"><button type="button" ?disabled=${!this.device} @click=${this.#copyOwnPeernetId}>${this.#icon('copy')}Share my chat ID</button></div>
+          ${showSpaces ? html`<div class="space-actions"><button type="button" ?disabled=${!this.device} @click=${() => this.#openPanel('space')}>${this.#icon('plus')}Create Space</button>
+            <button type="button" @click=${() => { this.invitePreview = undefined; this.inviteInput = ''; void this.#openPanel('join') }}>Join Space</button></div>` : ''}
           <div class="conversation-list">
-            <div class="section-title"><span>Direct messages · ${friends.length}</span></div>
+            ${showDirect ? html`<div class="section-title"><span>Direct messages · ${friends.length}</span></div>
             ${filteredFriends.map(friend => {
               const messages = this.messages.filter(message => this.#sameConversation(message, friend))
-              const known = this.devices.some(device => (device.peerId || device.account) === friend || device.account === friend)
+              const known = this.#recipientDevices(friend).length > 0
               return html`<button class="conversation-item friend-item" type="button" title=${friend}
                 aria-current=${this.channel === 'direct' && this.selectedFriendPeerId === friend ? 'true' : 'false'}
                 @click=${() => this.#selectFriend(friend)}>
@@ -1071,10 +1136,8 @@ export class ChatView extends LitElement {
                 <span class="item-copy"><strong>${this.#short(friend)}</strong><small>${this.#preview(messages, known ? 'Start a conversation' : 'Waiting for device')}</small></span>
               </button>`
             })}
-            ${!filteredFriends.length ? html`<p class="empty-list">${search ? 'No matching direct messages.' : 'Start with a friend’s Peernet ID. New conversations will appear here.'}</p>` : ''}
-            <div class="section-title"><span>Spaces · ${this.spaces.length}</span>
-              <button type="button" aria-label="Create Space" title="Create Space" @click=${() => this.#openPanel('space')}>${this.#icon('plus')}</button>
-            </div>
+            ${!filteredFriends.length ? html`<p class="empty-list">${search ? 'No matching direct messages.' : 'No conversations yet. Use + to add a contact.'}</p>` : ''}` : ''}
+            ${showSpaces ? html`<div class="section-title"><span>Spaces · ${this.spaces.length}</span></div>
             ${filteredSpaces.map(space => html`<div class="space-entry"><button class="conversation-item space-item" type="button"
               aria-current=${this.channel === 'space' && this.selectedSpaceId === space.spaceId ? 'true' : 'false'}
               @click=${() => this.#selectSpace(space.spaceId)}>
@@ -1089,7 +1152,7 @@ export class ChatView extends LitElement {
                 @click=${() => this.#selectSpaceChannel(space.spaceId, item.id)}><span aria-hidden="true">#</span>${item.name}${item.archived ? html`<small>Archived</small>` : ''}</button>`)}
               ${managesChannels ? html`<button class="channel-item" type="button" @click=${() => { this.#resetChannelForm(); void this.#openPanel('manage') }}>+ Manage channels</button>` : ''}
             </nav>` : ''}</div>`)}
-            ${!filteredSpaces.length ? html`<p class="empty-list">${search ? 'No matching Spaces.' : 'A private place for your group. Create a Space or receive an invitation.'}</p>` : ''}
+            ${!filteredSpaces.length ? html`<p class="empty-list">${search ? 'No matching Spaces.' : 'No groups yet. Create a Space or use an invitation link.'}</p>` : ''}` : ''}
           </div>
           <footer class="sidebar-footer">
             <span class="avatar" aria-hidden="true">${this.#icon('shield')}</span>
@@ -1097,6 +1160,8 @@ export class ChatView extends LitElement {
               <span class="muted">${this.pendingCount ? `${this.pendingCount} pending delivery` : 'End-to-end encrypted'}</span></div>
             <button class="icon-button" type="button" aria-label="Chat settings" title="Chat settings" @click=${() => this.#openPanel('settings')}>${this.#icon('settings')}</button>
           </footer>
+          ${this.status.startsWith('Your Peernet ID was copied') ? html`<p class="sidebar-feedback" role="status">${this.status}</p>` : ''}
+          ${this.error && !this.mobileConversation ? html`<p class="sidebar-feedback error" role="alert">${this.error}</p>` : ''}
         </aside>
 
         <section class="conversation" aria-label="Conversation">
@@ -1105,11 +1170,13 @@ export class ChatView extends LitElement {
               @click=${() => this.mobileConversation = false}>${this.#icon('back')}</button>
             <span class=${`avatar ${this.channel === 'space' ? 'space' : ''}`} aria-hidden="true">${this.channel === 'space' ? '#' : this.#icon('chat')}</span>
             <div class="heading"><h2 title=${this.channel === 'direct' ? this.selectedFriendPeerId : ''}>${title || 'Your conversations'}${this.channel === 'space' && selectedChannel ? html` · #${selectedChannel.name}` : ''}</h2>
-              <span class="encryption">${this.#icon('shield')}${active ? 'End-to-end encrypted' : 'Private by design'}</span>
+              <span class="encryption">${this.#icon('shield')}${active && (this.channel === 'space' ? joinedSpace : Boolean(selectedCertificate)) ? 'End-to-end encrypted' : 'Private conversations'}</span>
               ${this.channel === 'space' && selectedChannel?.topic ? html`<p class="channel-topic">${selectedChannel.topic}</p>` : ''}</div>
-            ${active ? html`<button class="icon-button" type="button" aria-label="Conversation settings" title="Devices and invitations"
-              @click=${() => this.#openPanel(this.channel === 'space' ? 'manage' : 'settings')}>${this.#icon('settings')}</button>` : ''}
+            ${active ? html`<button class="icon-button" type="button" aria-label="Conversation settings" title=${this.channel === 'space' ? 'Space settings' : 'Contact details'}
+              @click=${() => this.#openPanel(this.channel === 'space' ? 'manage' : 'contact')}>${this.#icon('settings')}</button>` : ''}
           </header>
+          ${this.channel === 'space' && active && joinedSpace && channels.length > 1 ? html`<label class="channel-picker">Channel
+            <select aria-label="Current Space channel" .value=${this.selectedChannelId} @change=${(event: Event) => this.#selectSpaceChannel(this.selectedSpaceId, (event.currentTarget as HTMLSelectElement).value)}>${channels.filter(item => !item.archived || item.id === this.selectedChannelId).map(item => html`<option value=${item.id}># ${item.name}${item.archived ? ' (archived)' : ''}</option>`)}</select></label>` : ''}
           ${this.error ? html`<p class="notice error" role="alert">${this.error}</p>` : ''}
           ${active && !this.connected ? html`<p class="notice" role="status">${this.status}</p>` : ''}
           ${this.channel === 'space' && active && !spaceWritable ? html`<section class="notice" role="status">
@@ -1125,7 +1192,7 @@ export class ChatView extends LitElement {
           ${this.channel === 'space' && pendingChannels ? html`<p class="notice" role="status">${pendingChannels} channel change(s) awaiting the owner device. Keep Chat open; the owner must be online to authorize them.</p>` : ''}
           ${this.channel === 'space' && lastChannelRequest?.status === 'rejected' ? html`<p class="notice error" role="alert">Channel change declined: ${lastChannelRequest.error}</p>` : ''}
           ${this.channel === 'direct' && active && !selectedCertificate
-            ? html`<p class="notice">Waiting for a recipient device. Keep Chat open on the same network to discover each other.</p>` : ''}
+            ? html`<p class="notice">The recipient’s verified device is not available yet. Both people should open Chat on the same network. Your draft will stay here while you wait.</p>` : ''}
           <div class="messages" role="log" aria-label="Messages" aria-live="polite" aria-relevant="additions text"
             @scroll=${(event: Event) => {
               const list = event.currentTarget as HTMLElement
@@ -1142,12 +1209,12 @@ export class ChatView extends LitElement {
                 </footer>
               </article>`)
               : html`<div class="empty-conversation"><span class="avatar" aria-hidden="true">${this.#icon('chat')}</span>
-                  <h3>${active ? 'Say hello' : 'A little closer, wherever you are.'}</h3>
+                  <h3>${active ? 'No messages yet' : this.connected ? 'Start a conversation' : 'Chat is not connected'}</h3>
                   <p class="muted">${active ? this.channel === 'space'
                     ? 'Only invited members can read this Space. Send the first message while they’re online.'
                     : 'Your conversation starts here. Messages are encrypted between your device keys.'
-                    : 'Message a friend or bring your people together in a private Space.'}</p>
-                  ${!active ? html`<button class="primary" type="button" @click=${() => this.#openPanel('friend')}>${this.#icon('plus')}New conversation</button>` : ''}
+                    : this.connected ? 'Add a contact for a private message, or create a Space for a group.' : this.status}</p>
+                  ${!active ? html`<div class="actions"><button class="primary" type="button" ?disabled=${!this.device} @click=${() => this.#openPanel('friend')}>${this.#icon('plus')}New conversation</button><button type="button" ?disabled=${!this.device} @click=${() => this.#openPanel('space')}>Create a Space</button></div>` : ''}
                 </div>`}
           </div>
           ${active && (this.channel === 'direct' || spaceWritable) ? html`<form class="composer" @submit=${this.#send} aria-label="Send message">
@@ -1157,7 +1224,7 @@ export class ChatView extends LitElement {
               </select></label></div>` : ''}
             <div class="compose"><textarea .value=${this.draft} rows="1" maxlength="4000" placeholder="Write a message…"
               aria-label="Message" @input=${this.#composerInput} @keydown=${this.#composerKeydown}
-              ?disabled=${!this.connected || this.sending || (this.channel === 'direct' && !selectedCertificate)}></textarea>
+              ?disabled=${this.sending}></textarea>
               <button class="send primary" type="submit" aria-label=${this.sending ? 'Sending message' : 'Send message'} title="Send message"
                 ?disabled=${!canSend}>${this.#icon('send')}</button></div>
             <div class="compose-hint"><span class="keyboard-hint">Enter to send · Shift + Enter for a new line</span><span>${this.sending ? 'Sending…' : `${this.draft.length} / 4000`}</span></div>
@@ -1169,12 +1236,13 @@ export class ChatView extends LitElement {
         const dialog = event.currentTarget as HTMLDialogElement
         if (!dialog.open && dialog === this.renderRoot.querySelector('dialog')) this.panel = ''
       }}>
-        <header class="dialog-header"><h2 id="chat-dialog-title">${this.panel === 'friend' ? 'New conversation' : this.panel === 'space' ? 'Create a Space' : this.panel === 'join' ? 'Join a Space' : this.panel === 'manage' ? selectedSpace?.name || 'Space settings' : 'Chat settings'}</h2>
+        <header class="dialog-header"><h2 id="chat-dialog-title">${this.panel === 'friend' ? 'New conversation' : this.panel === 'space' ? 'Create a Space' : this.panel === 'join' ? 'Join a Space' : this.panel === 'manage' ? selectedSpace?.name || 'Space settings' : this.panel === 'contact' ? 'Contact details' : 'Chat settings'}</h2>
           <button class="icon-button" type="button" aria-label="Close dialog" @click=${this.#closePanel}>${this.#icon('close')}</button></header>
         ${this.panel === 'friend' ? html`<form class="dialog-form" @submit=${this.#addFriend}>
           <label>Friend’s Peernet ID<input .value=${this.friendAddressDraft} autofocus required maxlength="128" autocomplete="off"
             placeholder="Paste a Peernet ID" @input=${(event: Event) => this.friendAddressDraft = (event.currentTarget as HTMLInputElement).value} /></label>
-          <p class="muted">Ask your friend to copy their ID from Chat settings. Both devices need to open Chat on the same network to discover each other.</p>
+          <p class="muted">Ask your friend to use Share my chat ID in Chat. Both devices need to open Chat on the same network to discover each other.</p>
+          ${knownContacts.length ? html`<div><h3>Discovered contacts</h3><p class="muted">Choose a contact you recognize. Discovery does not mean they are online.</p><div class="known-contact-list">${knownContacts.map(certificate => html`<button type="button" title=${certificate.peerId || certificate.account} @click=${() => this.friendAddressDraft = certificate.peerId || certificate.account}>${this.#short(certificate.peerId || certificate.account)}</button>`)}</div></div>` : ''}
           <div class="dialog-actions"><button type="button" @click=${this.#closePanel}>Cancel</button><button class="primary" type="submit"
             ?disabled=${!this.device || !this.friendAddressDraft.trim()}>Start conversation</button></div></form>` : ''}
         ${this.panel === 'space' ? html`<form class="dialog-form" @submit=${this.#createSpace}>
@@ -1238,6 +1306,7 @@ export class ChatView extends LitElement {
                 ${this.inviteQr ? html`<img class="invite-qr" src=${this.inviteQr} alt="QR code for the Space invitation" />` : ''}` : ''}
               ${(selectedSpace.invites || []).map(invite => html`<div class="member-row"><div><strong>Invitation ${invite.id.slice(0,8)}</strong><p class="muted">Expires ${new Date(invite.expiresAt).toLocaleString()}</p></div>
                 <button type="button" ?disabled=${this.busy} @click=${() => this.#spaceAction(async () => { await this.#spaces!.revokeInvitation(selectedSpace.spaceId, invite.id); this.generatedInvite = ''; this.inviteQr = '' }, 'Invitation revoked. It can no longer be approved.')}>Revoke</button></div>`)}
+              ${knownContacts.length ? html`<h3>Invite a discovered contact</h3><div class="known-contact-list">${knownContacts.map(certificate => html`<button type="button" ?disabled=${this.busy} title=${certificate.account} @click=${() => this.#inviteSpace(certificate)}>Invite ${this.#short(certificate.account)}</button>`)}</div>` : ''}
             </section><section class="settings-group"><h3>Join requests · ${selectedSpace.requests?.length || 0}</h3>
               ${(selectedSpace.requests || []).map(request => html`<article class="device"><strong>${this.#short(request.certificate.account)}</strong><span class="device-id">Device ${request.certificate.deviceId}</span>
                 <div class="dialog-actions"><button type="button" ?disabled=${this.busy} @click=${() => this.#spaceAction(() => this.#spaces!.deny(selectedSpace.spaceId, request.requestId), 'Join request declined.')}>Decline</button>
@@ -1266,6 +1335,10 @@ export class ChatView extends LitElement {
                 await this.#spaces!.forget(selectedSpace.spaceId); this.selectedSpaceId = ''; this.mobileConversation = false; this.#closePanel()
               }, 'Space removed from this device.')}>Forget Space on this device</button></section>` : ''}
         ` : ''}
+        ${this.panel === 'contact' ? html`<section class="settings-group"><h3>Contact routing ID</h3><p class="device-id">${this.selectedFriendPeerId}</p>
+          ${recipientDevices.length ? html`<h3>Verified account</h3><p class="device-id">${recipientDevices[0].account}</p><p class="muted">Certificates verify which account owns a device. They do not prove a device is currently online. Compare the full account with your contact independently.</p>
+            <h3>Recipient devices · ${recipientDevices.length}</h3>${recipientDevices.map(certificate => html`<article class="device"><span class="device-id">${certificate.deviceId}</span><button type="button" ?disabled=${certificate.deviceId === this.selectedDeviceId} @click=${() => this.selectedDeviceId = certificate.deviceId}>${certificate.deviceId === this.selectedDeviceId ? 'Selected for sending' : 'Use this device'}</button></article>`)}` : html`<p class="muted">No verified recipient device is available for this contact. Keep Chat open on the same network and verify their identity before sending.</p>`}
+          <button type="button" @click=${() => this.#openPanel('settings')}>Open my chat settings</button></section>` : ''}
         ${this.panel === 'settings' ? html`
           <p class="status" role="status">${this.status}</p>
           <section class="settings-group"><h3>Your Peernet ID</h3><p class="device-id">${this.device?.peerId || 'Connect to the node first.'}</p>
@@ -1275,15 +1348,10 @@ export class ChatView extends LitElement {
               @change=${this.#setArchiveEnabled} /><span><strong>Offer encrypted DM archiving</strong><br />Temporarily store ciphertext for offline devices.</span></label>
             <p class="muted">${this.archiveCount} archived · ${this.pendingCount} pending delivery</p>
             <p class="muted">Opt-in only. Reachable copies are removed after a verified receipt. This does not guarantee every copy is erased.</p></section>
-          <section class="settings-group"><h3>Discovered devices · ${this.devices.length}</h3>
+          <section class="settings-group"><h3>My other chat devices</h3>
             <p class="muted">Approve only devices you recognize and control. Discovery does not mean a device is currently online.</p>
-            ${this.devices.map(certificate => html`<article class="device"><strong>${this.#short(certificate.account)}</strong><span class="device-id">${certificate.deviceId}</span>
-              ${certificate.account === this.device?.account && certificate.deviceId !== this.device?.deviceId
-                ? html`<button type="button" @click=${() => this.#approveDevice(certificate)}>Approve device</button>` : ''}
-              ${this.channel === 'space' && ownsSpace && certificate.account !== this.device?.account
-                ? html`<button type="button" @click=${() => this.#inviteSpace(certificate)}>Invite to ${selectedSpace.name}</button>` : ''}
-            </article>`)}
-            ${!this.devices.length ? html`<p class="muted">No devices discovered yet. Keep Chat open on the same network.</p>` : ''}
+            ${this.devices.filter(certificate => certificate.account === this.device?.account && certificate.deviceId !== this.device?.deviceId).map(certificate => html`<article class="device"><span class="device-id">${certificate.deviceId}</span><button type="button" @click=${() => this.#approveDevice(certificate)}>Approve device</button></article>`)}
+            ${!this.devices.some(certificate => certificate.account === this.device?.account && certificate.deviceId !== this.device?.deviceId) ? html`<p class="muted">No other devices for your account have been discovered.</p>` : ''}
           </section>` : ''}
         ${this.error ? html`<p class="notice error" role="alert">${this.error}</p>` : ''}
       </dialog>` : ''}

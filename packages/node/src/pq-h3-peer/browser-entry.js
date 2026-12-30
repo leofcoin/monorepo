@@ -1,6 +1,6 @@
 import {H3PeerReplica,H3_PEER_RECORD_MAX} from './replica.js'
 import {openH3PeerLink} from './link-browser.js'
-import {publicChainId,publicGenesisBase64} from './public-profile.js'
+import {publicChainId,publicGenesisBase64} from '@leofcoin/lib/pq-h3-public-profile'
 const $=id=>document.getElementById(id)
 let replica,link,busy=false
 const report=message=>{$('status').textContent=message}

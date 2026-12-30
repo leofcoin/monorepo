@@ -1,6 +1,6 @@
 {
   "name": "@leofcoin/storage",
-  "version": "3.5.41",
+  "version": "3.6.0-h3.0",
   "description": "Leofcoin storage for Node.js and browsers",
   "type": "module",
   "exports": {
@@ -42,7 +42,7 @@
   },
   "homepage": "https://github.com/leofcoin/monorepo/tree/master/packages/storage",
   "dependencies": {
-    "classic-level": "^3.0.0"
+    "classic-level": "3.0.0"
   },
   "devDependencies": {
     "@rollup/plugin-node-resolve": "^16.0.1",

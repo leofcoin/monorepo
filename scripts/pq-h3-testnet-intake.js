@@ -9,14 +9,14 @@ import {readPublicJson} from './pq-h3-public-json.js'
 import {verifyH3PublicTestnet} from './prepare-pq-h3-testnet.js'
 import {validatePqH3Genesis} from '@leofcoin/lib/pq-h3-genesis'
 import {PQ_H3_MAX_TRANSACTION_BYTES,assertPqH3Id} from '@leofcoin/lib/pq-h3-profile'
-import {verifyH3Transfer,verifiedH3TransferBytes} from '@leofcoin/lib/pq-h3-transactions'
+import {verifyH3Transaction,verifiedH3TransactionBytes} from '@leofcoin/lib/pq-h3-transactions'
 
 const check=(x,msg)=>{if(!x)throw Error(msg)}
 const fields=(x,keys)=>check(x&&Object.getPrototypeOf(x)===Object.prototype&&Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k)),'Invalid intake configuration')
 const print=x=>console.log(JSON.stringify(x))
 const MAX_ENTRIES=32,MAX_QUEUE_BYTES=MAX_ENTRIES*PQ_H3_MAX_TRANSACTION_BYTES
 // The H3 decoder already enforces the restricted canonical native transfer.
-export function verifyIntakeTransfer(genesis,bytes){return verifyH3Transfer(genesis,bytes)}
+export function verifyIntakeTransfer(genesis,bytes){return verifyH3Transaction(genesis,bytes)}
 const nonceKey=tx=>`${tx.from}:${tx.nonce}`
 async function exportTransfer(tx,dir){
  check(resolve(dir)===dir&&await realpath(dir)===dir,'Canonical export directory required')
@@ -24,7 +24,7 @@ async function exportTransfer(tx,dir){
  const file=join(dir,'tx-'+assertPqH3Id(tx.id,'transaction').split(':').at(-1)+'.bin'),temp=join(dir,'.tx-'+randomBytes(16).toString('hex'))
  const f=await open(temp,'wx',0o600)
  try{
-  try{await f.writeFile(verifiedH3TransferBytes(tx));await f.sync()}finally{await f.close()}
+  try{await f.writeFile(verifiedH3TransactionBytes(tx));await f.sync()}finally{await f.close()}
   await link(temp,file)
   const directory=await open(dir,'r');try{await directory.sync()}finally{await directory.close()}
  }finally{await unlink(temp)}
@@ -53,9 +53,9 @@ async function main(args){
    for await(const chunk of req){if(pos+chunk.length>expected)throw Error('Invalid body length');chunk.copy(bytes,pos);pos+=chunk.length}
    if(pos!==expected||stopping)throw Error('Incomplete body')
    let tx
-   try{tx=verifyIntakeTransfer(genesis,bytes)}catch{send(422,{error:'invalid signed transfer'});return}
+   try{tx=verifyIntakeTransfer(genesis,bytes)}catch{send(422,{error:'invalid signed transaction'});return}
    const previous=entries.get(tx.id)
-   if(previous){if(!Buffer.from(verifiedH3TransferBytes(previous)).equals(Buffer.from(verifiedH3TransferBytes(tx)))){send(409,{error:'transaction conflict'});return}send(200,{status:'duplicate-queued',id:tx.id,finalized:false,durable:false});return}
+   if(previous){if(!Buffer.from(verifiedH3TransactionBytes(previous)).equals(Buffer.from(verifiedH3TransactionBytes(tx)))){send(409,{error:'transaction conflict'});return}send(200,{status:'duplicate-queued',id:tx.id,finalized:false,durable:false});return}
    if(nonces.has(nonceKey(tx))){send(409,{error:'queued nonce conflict'});return}
    if(entries.size>=MAX_ENTRIES||byteCount+tx.size>MAX_QUEUE_BYTES){send(429,{error:'queue full'});return}
    entries.set(tx.id,tx);nonces.set(nonceKey(tx),tx.id);byteCount+=tx.size

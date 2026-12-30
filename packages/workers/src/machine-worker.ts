@@ -12,7 +12,8 @@ import { checkBallot, electorate, recordVote, requireApproval, validImplementati
 import { validatePqH3Genesis,pqH3GenesisContractBytes,type PqH3Genesis,type PqH3GenesisName } from '@leofcoin/lib/pq-h3-genesis'
 import { PQ_H3_PROFILE,PQ_H3_VERSION,pqH3ContentId } from '@leofcoin/lib/pq-h3-profile'
 import { assertPqH3Address } from '@leofcoin/lib/pq-h3-address'
-import { verifyH3Transfer } from '@leofcoin/lib/pq-h3-transactions'
+import { verifyH3Transaction,assertH3DeploymentAdmissible,type H3PublishedContract } from '@leofcoin/lib/pq-h3-transactions'
+import { advanceH3Membership,applyH3Admission,h3MembershipRoster,h3MembershipStake,h3StakeEscrow,initializeH3Membership,type H3Membership } from '@leofcoin/lib/pq-h3-validator-admission'
 import { verifyH3Block,verifyH3Certificate,verifyH3RoundProposal,H3_MAX_BLOCK_TRANSACTIONS,type VerifiedH3Certificate } from '@leofcoin/lib/pq-h3-consensus'
 import LittlePubSub from '@vandeurenglenn/little-pubsub'
 import { DEFAULT_CONTRACT_EXECUTION_UNITS, ExecutionMeter, instrumentContractSource } from './execution-meter.js'
@@ -41,6 +42,9 @@ let h3Parent:VerifiedH3Certificate|null=null
 let h3Nonces=new Map<string,number>()
 let h3Committed=new Set<string>()
 let h3Accounts=new Set<string>()
+let h3Membership:H3Membership|undefined
+// Separate canonical registry, never instantiate or evaluate deployment source.
+let h3Contracts:Readonly<Record<string,H3PublishedContract>>=Object.freeze({})
 const H3_MAX_BLOCKS=1024,H3_MAX_ACCOUNTS=256,H3_MAX_TRANSACTIONS=H3_MAX_BLOCKS*H3_MAX_BLOCK_TRANSACTIONS
 type H3Body={block:Uint8Array;round:bigint;transactions:Uint8Array[]}
 type H3Apply=H3Body&{certificate:Uint8Array}
@@ -732,6 +736,16 @@ const _ = {
         const encoded=pqH3GenesisContractBytes(verified,name)
         await _.runContract({hash:verified.addresses[name],encoded,decoded:undefined})
       }
+      if(verified.validatorPolicy){
+        const initial=initializeH3Membership(verified),escrow=h3StakeEscrow(verified)
+        if(BigInt(await get({contract:nativeToken,method:'balanceOf',params:[escrow]})??0n)!==0n)throw new Error('H3 genesis escrow must be empty')
+        await runAtomicMutation('h3:initial-stakes:'+verified.chainId,nativeToken,async()=>{
+          for(const candidate of initial.candidates)await _.execute({contract:nativeToken,method:'transfer',params:[escrow,candidate.stake],sender:candidate.account,
+            executionSeed:'h3:initial-stake:'+candidate.account,executionTimestamp:0,executionRandomness:undefined})
+          if(BigInt(await get({contract:nativeToken,method:'balanceOf',params:[escrow]})??0n)!==h3MembershipStake(verified,initial))throw new Error('H3 initial escrow mismatch')
+        })
+        h3Membership=initial
+      }
       const native=await get({contract:nativeToken,method:'state',params:[]})
       h3Accounts=new Set(Object.keys(native.balances))
       if(h3Accounts.size>H3_MAX_ACCOUNTS)throw new Error('H3 account capacity exceeded')
@@ -741,7 +755,7 @@ const _ = {
   snapshotH3:async()=>{
     const genesis=requireH3(),snapshot=await _.snapshot()
     return {profile:PQ_H3_PROFILE,chainId:genesis.chainId,tip:h3Parent?.block.id??'0x0',
-      nonces:[...h3Nonces.entries()].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0),committed:[...h3Committed].sort(),snapshot}
+      nonces:[...h3Nonces.entries()].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0),committed:[...h3Committed].sort(),...(h3Membership?{membership:h3Membership}:{}),...(genesis.contractPolicy?{contracts:structuredClone(h3Contracts)}:{}),snapshot}
   },
   applyH3:async(input:H3Apply)=>_.executeH3(input,false),
   previewH3:async(input:H3Preview)=>_.executeH3(input,true),
@@ -750,33 +764,56 @@ const _ = {
     if(!h3Exact(input,['block','round',preview?'proposal':'certificate','transactions'])||!Array.isArray(input.transactions)||
       input.transactions.length>H3_MAX_BLOCK_TRANSACTIONS||blocks.length>=H3_MAX_BLOCKS||
       h3Committed.size+input.transactions.length>H3_MAX_TRANSACTIONS)throw new Error('Invalid bounded H3 block execution request')
-    const transactions=input.transactions.map(raw=>verifyH3Transfer(genesis,raw))
-    const block=verifyH3Block(genesis,input.block,h3Parent,transactions)
+    const transactions=input.transactions.map(raw=>verifyH3Transaction(genesis,raw))
+    const context=h3Membership?h3MembershipRoster(genesis,h3Membership,(h3Parent?.block.index??-1n)+1n):genesis
+    const block=verifyH3Block(context,input.block,h3Parent,transactions)
     let certificate:VerifiedH3Certificate|undefined
     if(preview&&'proposal' in input){
-      const proposal=verifyH3RoundProposal(genesis,{index:block.index,round:input.round,blockId:block.id},input.proposal)
+      const proposal=verifyH3RoundProposal(context,{index:block.index,round:input.round,blockId:block.id},input.proposal)
       if(proposal.validRound===null&&proposal.from!==block.producer)throw new Error('H3 preview requires block from designated proposer')
-    }else if(!preview&&'certificate' in input)certificate=verifyH3Certificate(genesis,block,input.round,input.certificate)
+    }else if(!preview&&'certificate' in input)certificate=verifyH3Certificate(context,block,input.round,input.certificate)
     else throw new Error('Invalid H3 proof purpose')
     const nonces=new Map(h3Nonces),committed=new Set(h3Committed),accounts=new Set(h3Accounts)
     for(const tx of transactions){
-      if(tx.to!==genesis.addresses.nativeToken||tx.method!=='transfer'||tx.amount<=0n||tx.amount>H3_MAX_AMOUNT||tx.timestamp>block.timestamp)
-        throw new Error('H3 execution candidate accepts only bounded native transfers')
-      assertPqH3Address(tx.from);assertPqH3Address(tx.recipient);accounts.add(tx.from);accounts.add(tx.recipient)
+      if(tx.timestamp>block.timestamp)throw new Error('H3 transaction timestamp exceeds block')
+      assertPqH3Address(tx.from);accounts.add(tx.from)
+      if(tx.method==='transfer'){
+        if(tx.to!==genesis.addresses.nativeToken||tx.amount<=0n||tx.amount>H3_MAX_AMOUNT)throw new Error('Invalid H3 native transfer')
+        assertPqH3Address(tx.recipient);accounts.add(tx.recipient)
+      }else if(tx.method==='validator-admission'){
+        if(!h3Membership)throw new Error('H3 admission not enabled')
+      }else if(!genesis.contractPolicy)throw new Error('H3 deployment not enabled')
       if(accounts.size>H3_MAX_ACCOUNTS)throw new Error('H3 account capacity exceeded')
       if(tx.nonce!==(nonces.get(tx.from)??0)+1||committed.has(tx.id)||!tx.dependsOn.every(dep=>committed.has(dep)))
         throw new Error('Invalid authoritative H3 nonce or dependency')
       nonces.set(tx.from,tx.nonce);committed.add(tx.id)
     }
+    let nextMembership=h3Membership
+    let nextContracts=h3Contracts
     const before=encodeValue(await _.snapshot()),previewDone=new Error('H3 preview rollback marker')
     const previewResult={id:block.id,index:block.index,round:input.round,parent:block.previousHash,transactions:transactions.length,preview:true}
     try{
       if(transactions.length)await runAtomicMutation('h3:block:'+block.id,nativeToken,async()=>{
         for(const tx of transactions){
           activeTimestamp=tx.timestamp
-          await _.execute({contract:genesis.addresses.nativeToken,method:'transfer',params:[tx.recipient,tx.amount],sender:tx.from,
-            executionSeed:tx.id,executionTimestamp:tx.timestamp,executionRandomness:undefined})
+          if(tx.method==='transfer'){
+            await _.execute({contract:genesis.addresses.nativeToken,method:'transfer',params:[tx.recipient,tx.amount],sender:tx.from,
+              executionSeed:tx.id,executionTimestamp:tx.timestamp,executionRandomness:undefined})
+          }else if(tx.method==='deploy-contract'){
+            const spendable=BigInt(await get({contract:nativeToken,method:'balanceOf',params:[tx.from]})??0n)
+            assertH3DeploymentAdmissible(genesis,tx,nextContracts,spendable)
+            nextContracts=Object.freeze({...nextContracts,[tx.contract.address]:tx.contract})
+            totalTransactions+=1n
+          }else{
+            if(!nextMembership)throw new Error('H3 admission not enabled')
+            const spendable=BigInt(await get({contract:nativeToken,method:'balanceOf',params:[tx.from]})??0n)
+            const result=applyH3Admission(genesis,nextMembership,tx,spendable)
+            if(result.movement)await _.execute({contract:nativeToken,method:'transfer',params:[result.movement.recipient,result.movement.amount],sender:result.movement.from,
+              executionSeed:tx.id,executionTimestamp:tx.timestamp,executionRandomness:undefined})
+            nextMembership=result.membership
+          }
         }
+        if(nextMembership&&BigInt(await get({contract:nativeToken,method:'balanceOf',params:[h3StakeEscrow(genesis)]})??0n)!==h3MembershipStake(genesis,nextMembership))throw new Error('H3 certified escrow mismatch')
         if(preview)throw previewDone
       })
     }catch(error){
@@ -795,7 +832,10 @@ const _ = {
       // metadata is derived, never caller supplied or encoded on H3 wire.
       const loaded={index:block.index,previousHash:block.previousHash,timestamp:block.timestamp,producer:block.producer,
         transactions:[...block.transactionIds],protocolVersion:PQ_H3_VERSION,reward:0n,fees:0n,hash:block.id}
+      if(nextMembership)nextMembership=advanceH3Membership(genesis,nextMembership,block.index)
       blocks.push(loaded);lastBlock=loaded;totalBlocks+=1n
+      h3Membership=nextMembership
+      h3Contracts=nextContracts
       h3Nonces=nonces;h3Committed=committed;h3Parent=certificate;h3Accounts=accounts
       return {id:block.id,index:block.index,transactions:transactions.length}
     }catch(error){h3Failed=true;throw error}

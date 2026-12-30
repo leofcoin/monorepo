@@ -1,5 +1,6 @@
 /** Operator-owned H3 validator process for a controlled loopback overlay.
  * No public listener, automatic reset, wallet creation, or production activation. */
+import {resolveH3WalletPackageDir} from '@leofcoin/launch-chain/h3-profile'
 import {createPrivateKey,createPublicKey,X509Certificate} from 'node:crypto'
 import {constants} from 'node:fs'
 import {open,mkdir,lstat,realpath,readdir} from 'node:fs/promises'
@@ -37,22 +38,71 @@ async function closeAll(driver,client,journal,ledger,wallet){
  try{await client?.close()}catch{failure=true}
  wallet?.destroy();if(failure)throw Error('Operator shutdown could not verify all closures')
 }
-async function main(args){
+/** Same operator process, separate opt-in genesis; existing Swarm Star
+ * discovers encrypted sessions, wallet challenge authenticates account. */
+async function discovered(mode,config,shell){
+ fields(config,['schema','genesisFile','expectedChainId','account','walletProfileFile','passwordFile','dataRoot','stars','allowLoopback','minimumTip'])
+ const artifact=await readPrivate(config.genesisFile,4*1024*1024,false),genesis=validatePqH3Genesis(artifact,config.expectedChainId)
+ check(genesis.validatorPolicy&&typeof config.allowLoopback==='boolean','Explicit H3 admission genesis required')
+ const root=config.dataRoot
+ check(typeof root==='string'&&resolve(root)===root&&basename(root)==='lfc-h3-discovered-'+config.account&&await realpath(dirname(root))===dirname(root),'Explicit isolated canonical operator root required')
+ let anchor
+ if(config.minimumTip!==null){fields(config.minimumTip,['index','id']);check(typeof config.minimumTip.index==='string'&&/^(0|[1-9][0-9]{0,3})$/.test(config.minimumTip.index),'Invalid external minimum tip');anchor={index:BigInt(config.minimumTip.index),id:config.minimumTip.id}}
+ check(mode!=='init'||!anchor,'Cannot initialize with an existing tip anchor')
+ const walletDir=await resolveH3WalletPackageDir(),manifest=JSON.parse(text(await readPrivate(join(walletDir,'package.json'),65536,false)))
+ check(manifest.name==='@leofcoin/multi-wallet'&&manifest.exports?.['./pq-h3']?.import==='./exports/pq-h3-wallet.js','Explicit H3 provider required')
+ const {PqH3Wallet,PQ_H3_SCHEME}=await import(pathToFileURL(join(walletDir,'exports/pq-h3-wallet.js')).href)
+ check(PQ_H3_SCHEME==='ML-DSA-87:pure:h3-research:v1','Unexpected wallet scheme')
+ const wallet=new PqH3Wallet();let ledger,journal,driver,client,rl,closing=false,priorityTimer
+ try{
+  const passwordBytes=await readPrivate(config.passwordFile,4096);try{const password=text(passwordBytes).replace(/\r?\n$/,'');check(password.length>=16&&!/[\r\n]/.test(password),'Use a strong private wallet password file');await wallet.importProfile(password,parsePublicJson(text(await readPrivate(config.walletProfileFile,24000))),genesis.chainId)}finally{passwordBytes.fill(0)}
+  check(wallet.selectedAccount===config.account&&typeof wallet.authorizeValidatorPeer==='function','Local wallet mismatch or lacks typed peer authorization')
+  if(mode==='init')await mkdir(root,{mode:0o700})
+  const st=await lstat(root);check(st.isDirectory()&&!st.isSymbolicLink()&&(st.mode&0o077)===0&&st.uid===process.getuid()&&await realpath(root)===root,'Invalid owner-only testnet root')
+  if(mode==='run')check((await readdir(root)).sort().join(',')==='journal,ledger','Missing or unexpected durable state; never auto-initialize')
+  ledger=mode==='init'?await PqH3Ledger.create(join(root,'ledger'),artifact,genesis.chainId):await PqH3Ledger.open(join(root,'ledger'),artifact,genesis.chainId,anchor)
+  journal=mode==='init'?await PqH3ValidatorJournal.create(join(root,'journal'),artifact,genesis.chainId,config.account,wallet,ledger):await PqH3ValidatorJournal.open(join(root,'journal'),artifact,genesis.chainId,config.account,wallet,ledger)
+  if(mode==='init'){print({type:'initialized',account:config.account,chainId:genesis.chainId});return}
+  const {openH3PeerLink}=await import('../packages/node/src/pq-h3-peer/link-native.js')
+  const {encodeH3LedgerRecord}=await import('@leofcoin/chain/pq-h3-ledger')
+  globalThis.pubsub=new PubSub()
+  const replica={chainId:genesis.chainId,get count(){return ledger.tip().then(t=>Number(t.index+1n))},async record(index){const tip=await ledger.tip();if(BigInt(index)>tip.index)return undefined;return encodeH3LedgerRecord(genesis,await ledger.record(BigInt(index)))}}
+  let priority=[...genesis.committee]
+  const updatePriority=async()=>{try{const s=await ledger.snapshot();priority=[...new Set([...s.membership.committee,...s.membership.candidates.map(c=>c.account)])]}catch{priority=[...genesis.committee]}}
+  await updatePriority();priorityTimer=setInterval(()=>void updatePriority(),2000)
+  client=await openH3PeerLink({replica,genesisBytes:artifact,expectedChainId:genesis.chainId,stars:config.stars,allowLoopback:config.allowLoopback,validator:{wallet,priorityAccounts:()=>priority,receive:(account,bytes)=>driver?.receive(account,bytes),submit:bytes=>{if(!driver||closing)throw Error('Validator not ready');return driver.submit(bytes)}}})
+  driver=await PqH3PrivateConsensus.create(genesis,wallet,ledger,journal,{authenticatedAccounts:()=>client.authenticatedAccounts(),send:(account,bytes)=>client.sendValidator(account,bytes)})
+  driver.start();print({type:'ready',peerId:client.peerId,account:config.account,chainId:genesis.chainId,scope:'experimental-wallet-authenticated-h3',postQuantum:true})
+  let stopped;const stop=()=>{closing=true;rl?.close();stopped?.()};process.once('SIGTERM',stop);process.once('SIGINT',stop)
+  if(!shell){await new Promise(resolve=>{stopped=resolve;if(closing)resolve()});return}
+  rl=createInterface({input:process.stdin,output:process.stdout,terminal:Boolean(process.stdin.isTTY)});rl.on('SIGINT',stop)
+  for await(const line of rl){if(closing)break;const [cmd,...args]=line.trim().split(/\s+/);if(cmd==='stop'&&!args.length){stop();break}
+   try{
+    if(cmd==='status'&&!args.length){const s=await driver.status();print({type:'status',peerId:client.peerId,account:config.account,tip:s.tip,connected:client.authenticatedAccounts(),validatorActive:s.validatorActive,membership:s.snapshot.membership,...(s.snapshot.contracts?{contracts:s.snapshot.contracts}:{}),balances:s.snapshot.snapshot.states[genesis.addresses.nativeToken].balances,fatal:s.fatal});continue}
+    if(cmd==='submit'&&args.length===1){const bytes=await readPrivate(args[0],32768,false);print({type:'admitted',id:await driver.submit(bytes)});continue}
+    if(cmd==='export'&&args.length===2){const index=parseIndex(args[0]);print({type:'exported',index,path:await exportRecord(ledger,genesis,index,args[1])});continue}
+    throw Error('Use status, submit, export or stop')
+   }catch(error){print({type:'command-error',message:String(error.message??error).slice(0,200)})}
+  }
+ }finally{closing=true;clearInterval(priorityTimer);rl?.close();await closeAll(driver,client,journal,ledger,wallet);print({type:'stopped',account:config.account})}
+}
+export async function runH3Operator(args,{shell=true}={}){
  check(args.length===2&&['init','run'].includes(args[0]),'Usage: pq-h3-testnet-validator.js init|run <private operator config>')
  const mode=args[0],config= parsePublicJson(text(await readPrivate(resolve(args[1]),32768)))
+ if(config.schema==='leofcoin:h3-discovered-validator:v1')return discovered(mode,config,shell)
  fields(config,['schema','bundleFile','expectedChainId','expectedBundleSha512','peerId','walletProfileFile','passwordFile','tlsKeyFile','dataRoot','listenPort','peerPorts','minimumTip'])
  check(config.schema==='leofcoin:h3-controlled-validator:v1','Unsupported controlled validator config')
  const wrapped=verifyH3PublicTestnet(await readPublicJson(config.bundleFile,8*1024*1024),config.expectedChainId,config.expectedBundleSha512),b=wrapped.bundle,validators=resolveH3PublicValidators(wrapped,config.expectedChainId,config.expectedBundleSha512)
  const self=validators.find(v=>v.peerId===config.peerId);check(self,'Configured validator not in pinned roster')
  check(b.policy.publicActivation===false,'Unexpected public activation')
  const artifact=Buffer.from(b.genesisBase64,'base64'),genesis=validatePqH3Genesis(artifact,config.expectedChainId)
- const listenPort=port(config.listenPort),ports=new Map();check(Array.isArray(config.peerPorts)&&config.peerPorts.length===3,'Exactly three pinned loopback forwards required')
+ const listenPort=port(config.listenPort),ports=new Map();check(Array.isArray(config.peerPorts)&&config.peerPorts.length===validators.length-1,'Exactly one pinned loopback forward per other configured peer required')
  for(const row of config.peerPorts){fields(row,['peerId','port']);check(row.peerId!==self.peerId&&validators.some(v=>v.peerId===row.peerId)&&!ports.has(row.peerId),'Invalid or duplicate peer port mapping');const p=port(row.port);check(p!==listenPort&&![...ports.values()].includes(p),'Duplicate local port');ports.set(row.peerId,p)}
  const root=config.dataRoot;check(typeof root==='string'&&resolve(root)===root&&basename(root)==='lfc-h3-testnet-'+self.peerId&&await realpath(dirname(root))===dirname(root),'Explicit isolated canonical operator root required')
  let anchor
  if(config.minimumTip!==null){fields(config.minimumTip,['index','id']);check(typeof config.minimumTip.index==='string'&&/^(0|[1-9][0-9]{0,3})$/.test(config.minimumTip.index),'Invalid external minimum tip');anchor={index:BigInt(config.minimumTip.index),id:config.minimumTip.id}}
  check(mode!=='init'||!anchor,'Cannot initialize with an existing tip anchor')
- const walletDir=await realpath(process.env.LEOFCOIN_PQ_H3_WALLET_PACKAGE_DIR),manifest=JSON.parse(text(await readPrivate(join(walletDir,'package.json'),65536,false)))
+ const walletDir=await resolveH3WalletPackageDir(),manifest=JSON.parse(text(await readPrivate(join(walletDir,'package.json'),65536,false)))
  check(manifest.name==='@leofcoin/multi-wallet'&&manifest.exports?.['./pq-h3']?.import==='./exports/pq-h3-wallet.js','Explicit H3 provider required')
  const {PqH3Wallet,PQ_H3_SCHEME}=await import(pathToFileURL(join(walletDir,'exports/pq-h3-wallet.js')).href);check(PQ_H3_SCHEME==='ML-DSA-87:pure:h3-research:v1','Unexpected wallet scheme')
  let wallet=new PqH3Wallet(),ledger,journal,driver,client,rl,closing=false
@@ -81,15 +131,16 @@ async function main(args){
    const byPeer=new Map(validators.map(v=>[v.peerId,v.account])),byAccount=new Map(validators.map(v=>[v.account,v.peerId]))
    client=new PqTlsClient({network:'e0e759e2-3f0b-4d6b-9bb6-b547f655545b:private-pqh3',protocolVersion:PQ_H3_VERSION,chainId:genesis.chainId,peerId:self.peerId,stars:[],transport:{kind:'pq-tls',pqTls:{identity:{certificate:self.certificate,key:tlsKey},listen:{host:'127.0.0.1',port:listenPort},peers:validators.filter(v=>v.peerId!==self.peerId).map(v=>({peerId:v.peerId,host:'127.0.0.1',port:ports.get(v.peerId),servername:'localhost',certificate:v.certificate}))}}})
    await client.ready;check(client.transportSecurity.postQuantum&&client.transportSecurity.profile==='native-pinned-pq-tls-v1','Pinned native PQ transport required')
-   const adapter={async send(account,bytes){const id=byAccount.get(account),peer=client.getPeer(id);check(peer?.connected&&peer.peerId===id&&peer.transportSecurity.postQuantum===true&&peer.transportSecurity.profile==='native-pinned-pq-tls-v1','Pinned peer unavailable');await peer.send(bytes)}}
+   const adapter={...(genesis.validatorPolicy?{peerAccounts:validators.map(v=>v.account)}:{}),async send(account,bytes){const id=byAccount.get(account),peer=client.getPeer(id);check(peer?.connected&&peer.peerId===id&&peer.transportSecurity.postQuantum===true&&peer.transportSecurity.profile==='native-pinned-pq-tls-v1','Pinned peer unavailable');await peer.send(bytes)}}
    driver=await PqH3PrivateConsensus.create(genesis,wallet,ledger,journal,adapter)
    bus.subscribe('peer:data',m=>{if(closing)return;const account=byPeer.get(m.from);if(!account||m.peer!==client.getPeer(m.from)||!m.peer.transportSecurity.postQuantum||m.peer.transportSecurity.profile!=='native-pinned-pq-tls-v1')return;void driver.receive(account,m.data).catch(()=>{console.error('Controlled validator rejected an inbound message')})})
    driver.start();print({type:'ready',peerId:self.peerId,chainId:genesis.chainId,scope:'controlled-loopback-overlay',postQuantum:true})
-   const stop=()=>{closing=true;rl?.close()};process.once('SIGTERM',stop);process.once('SIGINT',stop)
+   let stopped;const stop=()=>{closing=true;rl?.close();stopped?.()};process.once('SIGTERM',stop);process.once('SIGINT',stop)
+  if(!shell){await new Promise(resolve=>{stopped=resolve;if(closing)resolve()});return}
    rl=createInterface({input:process.stdin,output:process.stdout,terminal:Boolean(process.stdin.isTTY)});rl.on('SIGINT',stop)
    for await(const line of rl){if(closing)break;const [cmd,...args]=line.trim().split(/\s+/);if(cmd==='stop'&&!args.length){stop();break}
     try{
-     if(cmd==='status'&&!args.length){const s=await driver.status();const state=s.snapshot.snapshot,balances=state.states[genesis.addresses.nativeToken].balances;print({type:'status',peerId:self.peerId,tip:s.tip,connected:Object.keys(client.connections).sort(),balances:validators.map(v=>({peerId:v.peerId,balance:balances[v.account]??0n,nonce:s.snapshot.nonces.find(([a])=>v.account===a)?.[1]??0})),fatal:s.fatal??null});continue}
+     if(cmd==='status'&&!args.length){const s=await driver.status();const state=s.snapshot.snapshot,balances=state.states[genesis.addresses.nativeToken].balances;print({type:'status',peerId:self.peerId,tip:s.tip,connected:Object.keys(client.connections).sort(),...(s.snapshot.contracts?{contracts:s.snapshot.contracts}:{}),balances:validators.map(v=>({peerId:v.peerId,balance:balances[v.account]??0n,nonce:s.snapshot.nonces.find(([a])=>v.account===a)?.[1]??0})),fatal:s.fatal??null,...(genesis.validatorPolicy?{validatorActive:s.validatorActive,membership:s.snapshot.membership}:{} )});continue}
      if(cmd==='submit'&&args.length===1){const bytes=await readPrivate(args[0],32768,false);const id=await driver.submit(bytes);print({type:'admitted',id});continue}
      if(cmd==='export'&&args.length===2){const index=parseIndex(args[0]),path=await exportRecord(ledger,genesis,index,args[1]);print({type:'exported',index,path});continue}
      throw Error('Use status, submit <absolute signed transaction file>, export <index> <absolute private directory>, or stop')
@@ -98,4 +149,4 @@ async function main(args){
   }finally{tlsKey.fill(0)}
  }finally{closing=true;rl?.close();await closeAll(driver,client,journal,ledger,wallet);print({type:'stopped',peerId:self.peerId})}
 }
-main(process.argv.slice(2)).catch(error=>{console.error('Controlled H3 validator stopped:',String(error.message??error).slice(0,200));process.exitCode=1})
+if(process.argv[1] && pathToFileURL(await realpath(process.argv[1]).catch(()=>resolve(process.argv[1]))).href===import.meta.url)runH3Operator(process.argv.slice(2)).catch(error=>{console.error('Controlled H3 validator stopped:',String(error.message??error).slice(0,200));process.exitCode=1})

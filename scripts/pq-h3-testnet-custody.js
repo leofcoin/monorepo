@@ -1,6 +1,7 @@
 /** Operator-local two-stage identity commissioning. No network, no secret stdout.
  * Uses the exact wallet's existing scrypt/AES-GCM envelope with separate magic.
  * Testnet-only; production key custody and this wrapper need independent review. */
+import {resolveH3WalletPackageDir} from '@leofcoin/launch-chain/h3-profile'
 import {createHash,X509Certificate,createPrivateKey,createPublicKey} from 'node:crypto'
 import {constants} from 'node:fs'
 import {open,mkdir,lstat,realpath} from 'node:fs/promises'
@@ -26,8 +27,8 @@ async function main(args){
  const pwdBytes=await read(passwordFile,4096);let wallet
  try{
   const password=decode(pwdBytes).replace(/\r?\n$/,'');check(password.length>=16&&!/[\r\n]/.test(password),'Use a strong private wallet password file')
-  const walletDir=await realpath(process.env.LEOFCOIN_PQ_H3_WALLET_PACKAGE_DIR),manifest=JSON.parse(decode(await read(join(walletDir,'package.json'),65536,false)))
-  check(manifest.name==='@leofcoin/multi-wallet'&&manifest.version==='8.0.0'&&manifest.exports?.['./pq-h3']?.import==='./exports/pq-h3-wallet.js','Explicit qualified H3 provider required')
+  const walletDir=await resolveH3WalletPackageDir(),manifest=JSON.parse(decode(await read(join(walletDir,'package.json'),65536,false)))
+  check(manifest.name==='@leofcoin/multi-wallet'&&manifest.version==='9.0.0'&&manifest.exports?.['./pq-h3']?.import==='./exports/pq-h3-wallet.js','Explicit qualified H3 provider required')
   const {PqH3Wallet,PQ_H3_SCHEME}=await import(pathToFileURL(join(walletDir,'exports/pq-h3-wallet.js')).href);check(PQ_H3_SCHEME==='ML-DSA-87:pure:h3-research:v1','Unexpected wallet scheme')
   const {encryptBackup,decryptBackup}=await import(pathToFileURL(join(walletDir,'exports/pq-wallet.js')).href)
   wallet=new PqH3Wallet();process.umask(0o077)

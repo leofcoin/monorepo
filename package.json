@@ -53,7 +53,10 @@
     "npm-check-updates": "npm run npm-check-updates --workspaces --if-present",
     "ncu": "npm run npm-check-updates",
     "check-dependencies": "npm run check-dependencies --ignore-path='.gitignore' --workspaces --if-present",
-    "generate-types": "tsc6 --emitDeclarationOnly"
+    "generate-types": "tsc6 --emitDeclarationOnly",
+    "h3:wallet:init": "node packages/launch-chain/exports/cli.js pq-wallet-init --network leofcoin:pq-research-h3",
+    "h3:account": "node packages/launch-chain/exports/cli.js account --network leofcoin:pq-research-h3",
+    "h3:validator": "node scripts/pq-h3-testnet-validator.js"
   },
   "repository": {
     "type": "git",

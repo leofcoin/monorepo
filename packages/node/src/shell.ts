@@ -48,7 +48,7 @@ const navigation = [
   { route: 'faucet', label: 'Testnet faucet', icon: 'water_drop', group: 'Tools & community' },
   { route: 'settings', label: 'Settings', icon: 'settings', group: 'Preferences' }
 ]
-const h3Supported = new Set(['wallet','address-book','identity','explorer','stats','settings'])
+const h3Supported = new Set(['wallet','address-book','identity','explorer','stats','settings','validator','chat','editor'])
 const routeAvailable = route => getSelectedNetwork().key !== 'h3' || h3Supported.has(route)
 const walletRoutes = ['wallet', 'dex', 'identity', 'chat', 'validator', 'faucet']
 
@@ -626,7 +626,7 @@ class AppShell extends LiteElement {
     const pq = ['pq','h3'].includes(this.selectedNetworkKey)
     const key = pq ? 'pqWalletStore' : 'walletStore'
     if (!globalThis[key]) {
-      const name = this.selectedNetworkKey === 'h3' ? 'pq-h3-wallet' : pq ? 'pq-wallet' : 'wallet'
+      const name = this.selectedNetworkKey === 'h3' ? `pq-h3-wallet-${getSelectedNetwork().chainId.slice(-128)}` : pq ? 'pq-wallet' : 'wallet'
       const store = new Storage(name, `.leofcoin/${name}`)
       await store.init()
       globalThis[key] = store

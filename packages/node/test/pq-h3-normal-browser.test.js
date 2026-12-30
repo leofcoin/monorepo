@@ -32,12 +32,12 @@ test('normal Leofcoin app-shell with actual public H3 node and compact wallet',{
  await until(()=>js("globalThis.chain?.h3 && globalThis.chain?.state?.sync==='synced' && globalThis.chain?.lastBlockHeight>=4"),'normal node independently syncs H3')
  const tip=await js('chain.lastBlock.then(b=>({index:String(b.index),hash:b.hash}))')
  console.log('Normal UI chain:',tip,await js('String(globalThis.chain.h3)'))
- assert.equal(await js("(async()=>String(await chain.balanceOf('lfc38AVDNDrXqxbJLpGUnDvxCvtRiWbpNC7MggTJ3b874tb94gpQEtAgHW9LsYH6xrGdQ3XdLvG')))()"),process.env.H3_EXPECTED_TREASURY||'995995')
+ assert.equal(await js("(async()=>String(await chain.balanceOf('lfc:8AVDNDrXqxbJLpGUnDvxCvtRiWbpNC7MggTJ3b874tb94gpQEtAgHW9LsYH6xrGdQ3XdLvG')))()"),process.env.H3_EXPECTED_TREASURY||'995995')
  await until(()=>js("document.querySelector('app-shell')?.shadowRoot?.querySelector('login-screen')?.shadowRoot?.querySelector('[data-route-action=\"create\"]')!=null"),'normal wallet create UI')
  await js("(()=>{const l=document.querySelector('app-shell').shadowRoot.querySelector('login-screen');l.shadowRoot.querySelector('.wallet-password').value='synthetic local H3 browser test password';l.shadowRoot.querySelector('[data-route-action=\"create\"]').click();return true})()")
  await until(()=>js("document.querySelector('app-shell')?.wallet?.identity?.format==='leofcoin:pq-h3-research-wallet-profile'"),'normal wallet generation')
  const w=await js("(()=>{const w=document.querySelector('app-shell').wallet;return {format:w.identity.format,address:w.selectedAccount,chainId:w.identity.chainId}})()")
- assert.match(w.address,/^lfc3[1-9A-HJ-NP-Za-km-z]+$/);assert(w.address.length<=76);assert.equal(await js('(async()=>String(await chain.balanceOf(document.querySelector("app-shell").wallet.selectedAccount)))()'),'0')
+ assert.match(w.address,/^lfc:[1-9A-HJ-NP-Za-km-z]+$/);assert(w.address.length<=76);assert.equal(await js('(async()=>String(await chain.balanceOf(document.querySelector("app-shell").wallet.selectedAccount)))()'),'0')
  console.log('Regular wallet created; complete H3 address length',w.address.length)
  if(process.env.H3_FUND_TEST==='1'){
   console.log('FUND_TEST_ADDRESS',w.address);
@@ -45,7 +45,7 @@ test('normal Leofcoin app-shell with actual public H3 node and compact wallet',{
   await js("(()=>{const app=document.querySelector('app-shell'),l=app.shadowRoot.querySelector('login-screen');l.mnemonicShowed=true;l.passwordShowed=true;l.dispatchEvent(new CustomEvent('login-dismiss',{bubbles:true,composed:true}));location.hash='#!/wallet/send';return true})()")
   const send="document.querySelector('app-shell').shadowRoot.querySelector('wallet-view')?.shadowRoot?.querySelector('wallet-send')"
   await until(()=>js(send+"?.shadowRoot?.querySelector('#recipient-address')!=null"),'normal send screen')
-  await js("(()=>{const v="+send+";v.to='lfc38AVDNDrXqxbJLpGUnDvxCvtRiWbpNC7MggTJ3b874tb94gpQEtAgHW9LsYH6xrGdQ3XdLvG';v.amount='1';return true})()")
+  await js("(()=>{const v="+send+";v.to='lfc:8AVDNDrXqxbJLpGUnDvxCvtRiWbpNC7MggTJ3b874tb94gpQEtAgHW9LsYH6xrGdQ3XdLvG';v.amount='1';return true})()")
   await until(()=>js("Array.from("+send+".shadowRoot.querySelectorAll('button')).some(x=>x.textContent.includes('Review transfer')&&!x.disabled)"),'review enabled')
   await js("Array.from("+send+".shadowRoot.querySelectorAll('button')).find(x=>x.textContent.includes('Review transfer')).click()")
   await until(()=>js(send+".phase==='review'"),'actual preview')

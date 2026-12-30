@@ -1,5 +1,5 @@
 import {normalizeH3Profile} from './pq-h3-wallet-session.js'
-export const H3_PROFILE_CATALOG_KEY='leofcoin:pq-h3:encrypted-wallet-profiles:v1'
+export const H3_PROFILE_CATALOG_KEY='leofcoin:pq-h3:encrypted-wallet-profiles:lfc-v2'
 const MAX=20,MAX_CATALOG=MAX*16000+1024
 const key=p=>p.chainId+'/'+p.address
 /** Encrypted files only, chain+address identity, no v8 or classical cache read. */

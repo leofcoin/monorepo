@@ -21,6 +21,7 @@ import {
 import '@material/web/button/elevated-button.js'
 import networks from '@leofcoin/networks'
 import QrScanner from 'qr-scanner'
+import { decodeH3WalletQrImage, parseH3WalletQr } from '../controllers/wallet-import-qr.js'
 import { decrypt, encrypt } from '@leofcoin/identity-utils'
 import base58 from '@vandeurenglenn/base58'
 import type Client from '@leofcoin/endpoint-clients/direct'
@@ -70,6 +71,15 @@ export class LoginScreen extends LiteElement {
   @property() accessor localNodeError = ''
   #passkeyRequest: AbortController | undefined
   #localNodeProbe = 0
+  @property({ type: Boolean }) accessor awaitingImportBackup = false
+  @property({ type: Boolean }) accessor qrCameraOpen = false
+  @property({ type: Boolean }) accessor qrReadingImage = false
+  @property() accessor qrImportAddress = ''
+  @property() accessor qrImportStatus = ''
+  #qrScanner: QrScanner | undefined
+  #qrGeneration = 0
+  #importRequest: AbortController | undefined
+  #loginClick: ((event: Event) => void) | undefined
 
   @property()
   accessor decodedMnemonic: string
@@ -81,7 +91,23 @@ export class LoginScreen extends LiteElement {
 
   #viewPassword: () => void
 
+  connectedCallback() {
+    super.connectedCallback()
+    globalThis.addEventListener('pagehide', this.#abortImport)
+    globalThis.addEventListener('hashchange', this.#abortImport)
+  }
+
+  onChange(name: string) {
+    if (name === 'shown' && !this.shown) this.#abortImport()
+  }
+
   disconnectedCallback() {
+    globalThis.removeEventListener('pagehide', this.#abortImport)
+    globalThis.removeEventListener('hashchange', this.#abortImport)
+    this.#abortImport()
+    if (this.#loginClick) this.removeEventListener('click',this.#loginClick)
+    this.#loginClick = undefined
+    this.removeEventListener('keydown', this._keydown)
     this.#passkeyRequest?.abort()
     this.#localNodeProbe++
     this.shadowRoot.querySelector('input:focus')?.blur()
@@ -105,6 +131,9 @@ export class LoginScreen extends LiteElement {
     // Native buttons handle Enter themselves, including the passkey action.
     if (event.composedPath().some(element => element instanceof HTMLButtonElement)) return
     const { key } = event
+    if(key==='Enter'&&this.awaitingImportBackup&&event.composedPath().some(element=>(element as HTMLElement)?.classList?.contains('wallet-import-backup'))){
+      event.preventDefault();this.shadowRoot.querySelector<HTMLButtonElement>('.wallet-import-confirm')?.click();return
+    }
     if (key === 'Enter' && !this.busy) {
       event.preventDefault()
       this.shadowRoot.querySelector(`[data-route-action="${this.hasWallet ? 'login' : 'create'}"]`)?.click()
@@ -113,6 +142,8 @@ export class LoginScreen extends LiteElement {
 
   async requestLogin(hasWallet) {
     return new Promise(async (resolve, reject) => {
+      this.#abortImport()
+      if (this.#loginClick) this.removeEventListener('click',this.#loginClick)
       this.addEventListener('keydown', this._keydown)
       this.shown = true
       this.loginError = ''
@@ -166,9 +197,10 @@ export class LoginScreen extends LiteElement {
               await this.#handleLogin(password, unlocked.walletHash)
             }
             if (routeAction === 'create') await this.#handleCreate(password)
-            if (routeAction === 'import') await this.#handleImport(password)
+            if (routeAction === 'import' && !await this.#handleImport(password)) return
             if (routeAction === 'login') await this.#handleLogin(password)
             this.removeEventListener('click', onClick)
+            if (this.#loginClick === onClick) this.#loginClick = undefined
             resolve()
           }
         } catch (error) {
@@ -180,6 +212,7 @@ export class LoginScreen extends LiteElement {
           this.busy = false
         }
       }
+      this.#loginClick = onClick
       this.addEventListener('click', onClick)
     })
   }
@@ -228,11 +261,12 @@ export class LoginScreen extends LiteElement {
     })
   }
 
-  async #storeNewWallet(wallet, network: string) {
+  async #storeNewWallet(wallet, network: string, guard = () => {}) {
     await navigator.locks.request('leofcoin:wallet-create:v1', async () => {
       if (getSelectedNetwork().network !== network) throw new Error('Network changed. Reload before continuing.')
       const store = this.#walletStore
       if (await store.has('identity')) throw new Error('A wallet already exists. Reload to unlock it.')
+      guard()
       await store.put('accounts', JSON.stringify(wallet.accounts))
       await store.put('selectedAccount', wallet.selectedAccount || wallet.accounts[0][1])
       await store.put('selectedAccountIndex', String(wallet.selectedAccountIndex ?? 0))
@@ -306,6 +340,7 @@ export class LoginScreen extends LiteElement {
   }
 
   #dismiss() {
+    this.#abortImport()
     this.#passkeyRequest?.abort()
     this.shadowRoot.querySelector('input:focus')?.blur()
     this.shown = false
@@ -335,43 +370,160 @@ export class LoginScreen extends LiteElement {
     }
   }
 
-  #waitForKey = () =>
-    new Promise((resolve, reject) => {
-      const importSection = this.shadowRoot.querySelector('[data-route="import"]')
+  #stopQrScanner = () => {
+    this.#qrGeneration++
+    const scanner = this.#qrScanner
+    this.#qrScanner = undefined
+    // Stop immediately, including when a camera permission is still pending.
+    if (scanner) {
+      const stream=scanner.$video.srcObject
+      if(stream instanceof MediaStream)stream.getTracks().forEach(track=>track.stop())
+      scanner.$video.srcObject=null
+      scanner.destroy()
+    }
+    this.qrCameraOpen = false
+    this.qrReadingImage = false
+  }
 
-      const _onImport = (result) => {
-        const input = importSection.querySelector('input')
-        resolve(input.value)
-        input.value = ''
+  #clearQrImport = () => {
+    this.#stopQrScanner()
+    this.qrImportAddress = ''
+    this.qrImportStatus = ''
+    const input = this.shadowRoot?.querySelector<HTMLInputElement>('.wallet-import-backup')
+    if (input) input.value = ''
+    const file = this.shadowRoot?.querySelector<HTMLInputElement>('.wallet-qr-file')
+    if (file) file.value = ''
+  }
 
-        importSection.querySelector('custom-button').removeEventListener('click', _onImport)
-      }
-      importSection.querySelector('custom-button').addEventListener('click', _onImport)
-    })
+  #abortImport = () => {
+    if(this.#importRequest){
+      const password=this.shadowRoot?.querySelector<HTMLInputElement>('.wallet-password')
+      if(password)password.value=''
+      this.#importRequest.abort()
+    }
+    this.#clearQrImport()
+  }
+
+  #qrReady(generation: number) {
+    return generation === this.#qrGeneration && this.awaitingImportBackup && this.shown && this.isConnected &&
+      !this.#importRequest?.signal.aborted && getSelectedNetwork().key === 'h3'
+  }
+
+  #stageQrProfile(profile) {
+    const input=this.shadowRoot?.querySelector<HTMLInputElement>('.wallet-import-backup')
+    if(!input)throw Error('Return to the import screen to scan again.')
+    // Only the normalized, encrypted record is staged; do not unlock or save
+    // anything until the user expressly confirms with the password they entered.
+    input.value=JSON.stringify(profile)
+    this.qrImportAddress=profile.address
+    this.qrImportStatus='QR verified for this H3 chain. Review the address, then choose Import wallet. Nothing has been imported yet.'
+  }
+
+  #clearQrOnManualInput = () => {
+    this.#stopQrScanner(); this.qrImportAddress=''; this.qrImportStatus=''
+  }
+
+  #startWalletQr = async () => {
+    if (!this.awaitingImportBackup || getSelectedNetwork().key !== 'h3') return
+    this.#clearQrImport(); this.loginError=''
+    const generation=this.#qrGeneration
+    if (!globalThis.isSecureContext || window.top!==window || !navigator.mediaDevices?.getUserMedia) {
+      this.qrImportStatus='Camera unavailable. Choose a QR image or paste your encrypted profile instead.'
+      return
+    }
+    this.qrCameraOpen=true; this.qrImportStatus='Point your camera at the entire wallet QR code.'
+    await this.requestRender()
+    if (!this.#qrReady(generation)) return
+    const video=this.shadowRoot.querySelector<HTMLVideoElement>('.wallet-qr-camera')
+    if(!video)return
+    try {
+      const scanner=new QrScanner(video,result=>{
+      if(!this.#qrReady(generation))return
+      this.#stopQrScanner()
+      try{this.#stageQrProfile(parseH3WalletQr(result.data,H3_CHAIN_ID))}
+      catch(error){this.qrImportStatus=error instanceof Error?error.message:'Invalid H3 wallet QR code.'}
+    },{returnDetailedScanResult:true,preferredCamera:'environment',maxScansPerSecond:3,
+      calculateScanRegion:video=>{
+        const width=video.videoWidth,height=video.videoHeight,scale=Math.min(1,1800/Math.max(width,height))
+        return {x:0,y:0,width,height,downScaledWidth:Math.max(1,Math.round(width*scale)),downScaledHeight:Math.max(1,Math.round(height*scale))}
+      }})
+      this.#qrScanner=scanner
+      await scanner.start()
+    } catch{if(this.#qrReady(generation)){this.#stopQrScanner();this.qrImportStatus='Camera access failed. Choose an image or paste your encrypted profile.'}}
+  }
+
+  #readWalletQrFile = async (event: Event) => {
+    if (!this.awaitingImportBackup || getSelectedNetwork().key !== 'h3') return
+    const file=(event.currentTarget as HTMLInputElement).files?.[0]
+    if (!file) return
+    this.#clearQrImport(); this.loginError=''
+    const generation=this.#qrGeneration
+    this.qrReadingImage=true; this.qrImportStatus='Reading QR image locally…'
+    try {
+      const profile=await decodeH3WalletQrImage(file,H3_CHAIN_ID)
+      if(this.#qrReady(generation))this.#stageQrProfile(profile)
+    } catch(error) {
+      if(this.#qrReady(generation))this.qrImportStatus=error instanceof Error?error.message:'Invalid H3 wallet QR code.'
+    } finally {if(this.#qrReady(generation))this.qrReadingImage=false}
+  }
+
+  #waitForKey = (request: AbortController) => new Promise<string | undefined>(resolve => {
+    const importSection=this.shadowRoot.querySelector('[data-route="import"]')
+    const input=importSection.querySelector<HTMLInputElement>('.wallet-import-backup')
+    const button=importSection.querySelector<HTMLButtonElement>('.wallet-import-confirm')
+    const finish=(value?:string)=>{
+      request.signal.removeEventListener('abort',cancel)
+      button.removeEventListener('click',confirm)
+      this.awaitingImportBackup=false
+      this.#clearQrImport()
+      resolve(value)
+    }
+    const cancel=()=>finish()
+    const confirm=()=>{
+      if(this.qrReadingImage || this.qrCameraOpen || request.signal.aborted)return
+      if(!input.value.trim()){this.loginError='Enter your encrypted backup or recovery phrase first.';return}
+      finish(input.value)
+    }
+    request.signal.addEventListener('abort',cancel,{once:true})
+    button.addEventListener('click',confirm)
+    if(request.signal.aborted)cancel()
+  })
 
   async #handleImport(password) {
-    await acquireBrowserStorageLease()
-    this.importing = true
-    this.shadowRoot.querySelector('input:focus')?.blur()
-    this.#pages.select('import')
-    this.headline = 'Import Wallet!'
-    this.subline = 'Paste your encrypted backup or PQ recovery phrase'
-    const encrypted = await this.#waitForKey() as string
+    const network=getSelectedNetwork().network
+    const request=new AbortController()
+    this.#importRequest=request
+    const assertCurrent=()=>{
+      if(request.signal.aborted||!this.shown||!this.isConnected||network!==getSelectedNetwork().network)throw Error('Import cancelled; nothing was saved.')
+    }
     try {
-      const identityController = new IdentityController(getSelectedNetwork().network)
+      await acquireBrowserStorageLease()
+      assertCurrent()
+      this.importing=true;this.awaitingImportBackup=true
+      this.#clearQrImport()
+      this.shadowRoot.querySelector<HTMLInputElement>('.wallet-password').value=''
+      this.shadowRoot.querySelector('input:focus')?.blur()
+      this.headline='Import wallet';this.subline=network==='leofcoin:pq-research-h3'?'Scan your encrypted wallet QR, choose an image or paste a backup.':'Paste your encrypted backup or PQ recovery phrase'
+      await this.requestRender()
+      assertCurrent()
+      this.#pages.select('import')
+      const encrypted=await this.#waitForKey(request)
+      if(encrypted===undefined||request.signal.aborted)return false
+      assertCurrent()
+      const identityController = new IdentityController(network)
 
-      if(getSelectedNetwork().key==='h3'){
+      if(network==='leofcoin:pq-research-h3'){
         const Wallet=await getH3Wallet(),phrase=typeof encrypted==='string'&&!encrypted.trimStart().startsWith('{')
         const imported=phrase?new Wallet():await identityController.import(password,encrypted)
         try{
           if(phrase)await imported.recover(encrypted.trim())
           imported.bindChainId(H3_CHAIN_ID)
           const wallet={identity:await imported.exportProfile(password),accounts:[['H3 account',imported.selectedAccount,imported.selectedAccount]],selectedAccount:imported.selectedAccount,selectedAccountIndex:0}
-          await this.#storeNewWallet(wallet,identityController.network)
+          await this.#storeNewWallet(wallet,identityController.network,assertCurrent)
         }finally{imported.destroy()}
-        this.importing=false;await this.#handleLogin(password);return
+        this.importing=false;await this.#handleLogin(password);return true
       }
-      const pq = getSelectedNetwork().key === 'pq'
+      const pq = network === 'leofcoin:pq'
       const phrase = pq && typeof encrypted === 'string' && !encrypted.trimStart().startsWith('{')
       const imported = phrase ? new PqWallet() : await identityController.import(password, encrypted)
       if (pq !== (imported instanceof PqWallet)) {
@@ -401,15 +553,21 @@ export class LoginScreen extends LiteElement {
           selectedAccountIndex: 0
         }
       }
-      await this.#storeNewWallet(wallet, identityController.network)
+      await this.#storeNewWallet(wallet, identityController.network, assertCurrent)
       this.importing = false
       await this.#handleLogin(password)
+      return true
     } catch (error) {
-      console.error(error)
-      this.importing = false
-      this.shadowRoot.querySelector('input:focus')?.blur()
-      this.#pages.select('login')
+      if(request.signal.aborted)return false
       throw error
+    } finally {
+      if(this.#importRequest===request){
+        this.#importRequest=undefined;this.importing=false;this.awaitingImportBackup=false;this.#clearQrImport()
+        if(this.shown){
+          this.headline='Welcome!';this.subline='Create a wallet or import one to continue'
+          this.shadowRoot.querySelector('input:focus')?.blur();this.#pages?.select('login')
+        }
+      }
     }
   }
 
@@ -686,6 +844,15 @@ export class LoginScreen extends LiteElement {
         z-index: -1;
       }
 
+      .wallet-import, .wallet-qr-options { box-sizing:border-box; display:grid; gap:12px; min-width:0; width:100%; }
+      .wallet-import label { display:grid; gap:6px; min-width:0; font-size:12px; color:var(--md-sys-color-on-surface-variant); }
+      .wallet-qr-options { padding:12px; border:1px solid var(--md-sys-color-outline-variant); border-radius:14px; }
+      .wallet-qr-options p { margin:0; font-size:12px; line-height:1.55; overflow-wrap:anywhere; }
+      .wallet-qr-camera { display:block; width:100%; max-height:220px; background:#161616; border-radius:10px; object-fit:contain; }
+      .wallet-qr-camera[hidden] { display:none; }
+      .wallet-qr-file { padding:8px; font-size:12px; }
+      .wallet-qr-address { display:grid; gap:5px; } .wallet-qr-address code { font-size:11px; overflow-wrap:anywhere; }
+      .wallet-qr-feedback { color:var(--md-sys-color-primary); }
       .passkey-hint { margin: 0 0 8px; font-size: 13px; text-align: center; line-height: 1.5; }
       .node-source { display:grid; gap:8px; width:100%; margin:12px 0; text-align:left; }
       .node-source-heading { margin:0; font-size:12px; font-weight:700; }
@@ -1108,7 +1275,7 @@ export class LoginScreen extends LiteElement {
         .headline=${this.headline}
         .subline=${this.subline}>
         ${this.loginError ? html`<p class="login-error" role="alert">${this.loginError}</p>` : ''}
-        ${this.busy ? html`<p role="status">Working…</p>` : ''}
+        ${this.busy && !this.awaitingImportBackup ? html`<p role="status">Working…</p>` : ''}
         <custom-pages attr-for-selected="data-route">
           <flex-column data-route="login" center>
             <flex-it flex="2"></flex-it>
@@ -1155,12 +1322,17 @@ export class LoginScreen extends LiteElement {
             </button>
           </flex-column>
 
-          <flex-column data-route="import">
-            <flex-column data-route="qr"> </flex-column>
-
-            <input type="password" placeholder="Wallet backup or PQ recovery phrase" tabindex="0" autocomplete="off" />
-
-            <custom-button type="outlined" label="import"></custom-button>
+          <flex-column data-route="import" class="wallet-import">
+            ${getSelectedNetwork().key==='h3'?html`<section class="wallet-qr-options" aria-label="Encrypted H3 wallet QR import">
+              <p>Scan the QR from your Leofcoin CLI. Only an encrypted H3 backup for this exact chain is accepted. Camera and image decoding stay on this device.</p>
+              <button type="button" class="secondary-button" ?disabled=${!this.awaitingImportBackup||this.qrReadingImage} @click=${()=>{if(this.qrCameraOpen){this.#stopQrScanner();this.qrImportStatus='Camera stopped. Choose an image or paste your encrypted profile.'}else void this.#startWalletQr()}}>${this.qrCameraOpen?'Stop camera':'Scan wallet QR with camera'}</button>
+              <video class="wallet-qr-camera" ?hidden=${!this.qrCameraOpen} muted playsinline aria-label="Wallet QR camera preview"></video>
+              <label>Or choose a QR image (PNG or JPEG, max 4 MB)<input class="wallet-qr-file" type="file" accept="image/png,image/jpeg" ?disabled=${!this.awaitingImportBackup||this.qrReadingImage} @change=${this.#readWalletQrFile}></label>
+              ${this.qrImportStatus?html`<p role="status" class="wallet-qr-feedback">${this.qrImportStatus}</p>`:''}
+              ${this.qrImportAddress?html`<p class="wallet-qr-address"><strong>Wallet address</strong><code>${this.qrImportAddress}</code></p>`:''}
+            </section>`:''}
+            <label>Paste your encrypted backup or recovery phrase<input class="wallet-import-backup" type="password" placeholder="Wallet backup or PQ recovery phrase" aria-label="Wallet backup or recovery phrase" tabindex="0" autocomplete="off" ?disabled=${!this.awaitingImportBackup} @input=${this.#clearQrOnManualInput}/></label>
+            <div class="entry-actions"><button class="secondary-button" type="button" ?disabled=${!this.awaitingImportBackup} @click=${this.#abortImport}>Cancel</button><button class="primary-button wallet-import-confirm" type="button" ?disabled=${!this.awaitingImportBackup||this.qrCameraOpen||this.qrReadingImage}>Import wallet</button></div>
           </flex-column>
           <flex-column data-route="backup">
             <label>Backup password<input type="password" autocomplete="new-password" /></label>

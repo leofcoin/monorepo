@@ -2,13 +2,13 @@
 // workspace links. The unpublished packages travel together as tarballs.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const packages = fileURLToPath(new URL('../..', import.meta.url))
-const temporary = mkdtempSync(join(tmpdir(), 'leofcoin-launch-package-'))
+const temporary = realpathSync(mkdtempSync(join(tmpdir(), 'leofcoin-launch-package-')))
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
 const run = (command, args, cwd, timeout = 180_000) => execFileSync(command, args, {
   cwd, timeout, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']
@@ -27,8 +27,8 @@ try {
     dependencies[packed.name] = `file:${join(temporary, packed.filename)}`
     artifacts.add(`node_modules/${packed.name}`)
   }
-  const { overrides } = JSON.parse(readFileSync(join(packages, '../test/fixtures/pq-server/package.json'), 'utf8'))
-  writeFileSync(join(temporary, 'package.json'), JSON.stringify({ private: true, type: 'module', dependencies, overrides }))
+  // A normal npm install must be safe without requiring consumer overrides.
+  writeFileSync(join(temporary, 'package.json'), JSON.stringify({ private: true, type: 'module', dependencies }))
   // No hooks are necessary for an offline normal node. HTTP/3 native loading is
   // covered by swarm's relay tests; do not run arbitrary installation hooks here.
   run(npm, ['install', '--ignore-scripts', '--omit=dev', '--no-audit', '--no-fund'], temporary)
@@ -49,6 +49,10 @@ try {
     assert.ok(lock.packages[`node_modules/${name}`],`missing registry dependency: ${name}`)
     assert.equal(Object.keys(lock.packages).filter(path=>path.endsWith(`/node_modules/${name}`)||path===`node_modules/${name}`).length,1,`${name} must be deduplicated`)
   }
+  const peernetPin=JSON.parse(readFileSync(join(packages,'lib/package.json'),'utf8')).dependencies['@leofcoin/peernet']
+  assert.equal(lock.packages['node_modules/@leofcoin/peernet'].version,peernetPin)
+  assert.equal(JSON.parse(run(npm,['audit','--omit=dev','--json'],temporary)).metadata.vulnerabilities.total,0,
+    'normal npm installation must have no known production advisories without overrides')
   const cli = join(temporary, 'node_modules/@leofcoin/launch-chain/exports/cli.js')
   assert.match(run(process.execPath, [cli, '--help'], temporary), /leofcoin node/)
   const installedManifest = JSON.parse(readFileSync(join(temporary, 'node_modules/@leofcoin/launch-chain/package.json'), 'utf8'))
@@ -59,7 +63,7 @@ try {
     const original = readFileSync(pinned)
     assert.deepEqual(original, readFileSync(join(packages, 'launch-chain/pq-genesis.json')))
     const bundledRoot = join(temporary, 'bundled-pq')
-    const check = () => run(process.execPath, [cli, 'status', '--root', bundledRoot, '--no-stars'], temporary, 30_000)
+    const check = () => run(process.execPath, [cli, 'status', '--network','leofcoin:pq', '--root', bundledRoot, '--no-stars'], temporary, 30_000)
     const launchPath = join(temporary, 'bundled-smoke.mjs')
     writeFileSync(launchPath, `
       import launch from '@leofcoin/launch-chain'
@@ -86,12 +90,43 @@ try {
     assert.throws(check, /Bundled PQ genesis checksum mismatch/)
     writeFileSync(pinned, original)
     const pqRoot = join(temporary, 'isolated-pq')
-    const initialized = run(process.execPath, [cli, 'pq-wallet-init', '--root', pqRoot], temporary)
+    const initialized = run(process.execPath, [cli, 'pq-wallet-init', '--network','leofcoin:pq', '--root', pqRoot], temporary)
     assert.match(initialized, /OFFLINE PQ wallet created/)
     assert.ok(!initialized.includes(readFileSync(join(pqRoot, '.pq-wallet-password'), 'utf8').trim()), 'CLI must not print its password')
     const pqSmokePath = join(temporary, 'pq-smoke.mjs')
     writeFileSync(pqSmokePath, readFileSync(new URL('./installed-pq-smoke.mjs', import.meta.url), 'utf8'))
     assert.match(run(process.execPath, [pqSmokePath], temporary, 30_000), /STANDALONE_PQ_OFFLINE_READY/)
+
+    // The ordinary CLI defaults to H3 on a fresh isolated wallet root.
+    const h3Root=join(temporary,'isolated-h3')
+    const h3=run(process.execPath,[cli,'account','--root',h3Root],temporary)
+    const account=h3.match(/^account: (lfc:[1-9A-HJ-NP-Za-km-z]+)$/m)?.[1]
+    assert.ok(account&&account.length<=76,'default address must be compact lfc:')
+    const password=readFileSync(join(h3Root,'.h3-wallet-password'),'utf8').trim()
+    assert.ok(!h3.includes(password),'default account must not print its password')
+    assert.match(run(process.execPath,[cli,'account','--root',h3Root],temporary),new RegExp(account))
+    const genesisFile=join(temporary,'public-h3.bin')
+    assert.match(run(process.execPath,[cli,'h3-genesis','--output',genesisFile],temporary),/H3 chain ID:/)
+    const profilePath=join(temporary,'h3-pin-smoke.mjs')
+    writeFileSync(profilePath,`
+      import assert from 'node:assert/strict'
+      import {readFileSync} from 'node:fs'
+      import {validatePqH3Genesis} from '@leofcoin/lib/pq-h3-genesis'
+      import {publicChainId,publicGenesisBase64} from '@leofcoin/lib/pq-h3-public-profile'
+      import {decodePqH3Address} from '@leofcoin/lib/pq-h3-address'
+      const bytes=readFileSync(process.argv[2])
+      assert.deepEqual(bytes,Buffer.from(publicGenesisBase64,'base64'))
+      const g=validatePqH3Genesis(bytes,publicChainId)
+      assert.equal(g.contractPolicy,'immutable-record:v1')
+      assert.equal(decodePqH3Address(process.argv[3]).length,48)
+    `)
+    run(process.execPath,[profilePath,genesisFile,account],temporary)
+    const initializedH3=run(process.execPath,[cli,'validator','--initialize','--root',h3Root],temporary,45_000)
+    assert.match(initializedH3,/"type":"initialized"/)
+    assert.ok(existsSync(join(h3Root,'validator-config.json')))
+    assert.throws(()=>run(process.execPath,[cli,'validator','--initialize','--root',h3Root],temporary,45_000),
+      /exist|fresh|already|root/i,'never reset an existing H3 signing journal')
+
   }
   const smoke = readFileSync(new URL('./installed-smoke.mjs', import.meta.url), 'utf8')
   // Workers inherit execArgv: --input-type=module would break their file entry.

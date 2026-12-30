@@ -76,3 +76,14 @@ test('rejects dependency cycles before any staging', () => {
     candidate('b', { peerDependencies: { a: '*' } }),
   ]), /Circular workspace dependency/)
 })
+
+test('H3 prereleases stage only to the isolated H3 test tag, stable staging is unchanged',()=>{
+  const plan=planStage([candidate('@leofcoin/launch-chain',{version:'0.7.0-h3.0',dependencies:{'@leofcoin/lib':'1.5.0-h3.0'}}),candidate('@leofcoin/lib',{version:'1.5.0-h3.0'}),candidate('@leofcoin/stable')])
+  const calls=[]
+  stagePackages(plan,(cmd,args)=>calls.push([cmd,...args]))
+  assert.deepEqual(calls.map(c=>[c[3],c.slice(7)]),[
+    ['/packages/@leofcoin/lib',['--tag','h3-lfc-testnet']],
+    ['/packages/@leofcoin/launch-chain',['--tag','h3-lfc-testnet']],
+    ['/packages/@leofcoin/stable',[]]
+  ])
+})

@@ -3,3 +3,4 @@ www/**/*.js
 www/index.html
 .DS_Store
 www/**/*.ts
+www/chain/pq-genesis.json

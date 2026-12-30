@@ -9,7 +9,7 @@ import { assertPqH3Address } from '@leofcoin/lib/pq-h3-address'
 import { encodeH3UnsignedTransfer, signH3Transfer, verifiedH3TransferBytes } from '@leofcoin/lib/pq-h3-transactions'
 import { PQ_H3_NETWORK as H3_NETWORK } from '@leofcoin/lib/pq-h3-profile'
 import { validatePqH3Genesis } from '@leofcoin/lib/pq-h3-genesis'
-import { publicChainId, publicGenesisBase64 } from '../pq-h3-peer/public-profile.js'
+import { publicChainId, publicGenesisBase64 } from '@leofcoin/lib/pq-h3-public-profile'
 const h3Genesis=()=>validatePqH3Genesis(Uint8Array.from(atob(publicGenesisBase64),c=>c.charCodeAt(0)),publicChainId)
 
 export const parseWalletUnits = (value, network = getSelectedNetwork().network) => network === H3_NETWORK ? (/^[0-9]+$/.test(String(value)) ? BigInt(value) : (()=>{throw new Error('Enter whole H3 test base units')})()) : parseUnits(value)

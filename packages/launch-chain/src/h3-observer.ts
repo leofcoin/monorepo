@@ -1,0 +1,50 @@
+/** Read-only H3 P2P node, same independent certified replica as the browser.
+ * No signing, endpoint listeners or legacy fallback. */
+import {readFile,lstat} from 'node:fs/promises'
+import {fileURLToPath} from 'node:url'
+import {setTimeout as delay} from 'node:timers/promises'
+import PubSub from '@vandeurenglenn/little-pubsub'
+import {publicGenesisBase64,publicChainId,publicStars} from '@leofcoin/lib/pq-h3-public-profile'
+import {validatePqH3Genesis} from '@leofcoin/lib/pq-h3-genesis'
+import {assertPqH3Address} from '@leofcoin/lib/pq-h3-address'
+import {H3PeerReplica} from '../../../packages/node/src/pq-h3-peer/replica.js'
+import {openH3PeerLink} from '../../../packages/node/src/pq-h3-peer/link-native.js'
+import {runH3WalletCli} from './h3-profile.js'
+import type {CliOptions} from './cli-options.js'
+export async function runH3ObserverCli(options:CliOptions){
+ if(options.command==='balance'){
+  if(options.positionals.length!==1)throw Error('Usage: leofcoin balance <lfc:address>')
+  assertPqH3Address(options.positionals[0])
+ }else if(options.positionals.length)throw Error('Unexpected H3 node arguments')
+ const chainId=options.chainId??publicChainId
+ let bytes=Buffer.from(publicGenesisBase64,'base64'),stars=options.stars??[...publicStars]
+ if(options.genesisFile){
+  if(!options.chainId||!options.experimentalPqNetwork||!options.stars?.length)throw Error('Custom H3 node requires explicit genesis, chain ID, experimental flag and Star')
+  const st=await lstat(options.genesisFile)
+  if(!st.isFile()||st.size>4*1024*1024)throw Error('Invalid bounded genesis file')
+  bytes=await readFile(options.genesisFile)
+ }else if(chainId!==publicChainId)throw Error('Use the explicit genesis for a custom chain')
+ const g=validatePqH3Genesis(bytes,chainId)
+ if(options.command==='node')await runH3WalletCli({command:'account',positionals:[],root:options.root,passwordFile:options.passwordFile,chainId,httpPort:false,wsPort:false,shell:false})
+ globalThis.pubsub=new PubSub()
+ const replica=await H3PeerReplica.open({genesisBytes:bytes,expectedChainId:g.chainId,workerURL:fileURLToPath(import.meta.resolve('@leofcoin/workers/machine-worker'))})
+ let link,stopped=false
+ const stop=()=>{stopped=true}
+ process.once('SIGINT',stop);process.once('SIGTERM',stop)
+ try{
+  if(stars.length)link=await openH3PeerLink({replica,genesisBytes:bytes,expectedChainId:g.chainId,stars,allowLoopback:Boolean(options.genesisFile&&options.experimentalPqNetwork)})
+  if(options.command==='node')process.stdout.write(`H3 node (read-only, required PQ peer sessions): ${g.chainId}\n`)
+  let previous='',deadline=Date.now()+30000
+  while(!stopped){
+   for(const id of (link?.peers??[]).slice(0,5))try{await link.syncFrom(id)}catch{}
+   if(replica.tip){
+    const height=String(replica.tip.index)
+    if(options.command==='balance'){process.stdout.write(`balance: ${await replica.balance(options.positionals[0])} base units (certified height ${height})\n`);return}
+    if(options.command==='status'){process.stdout.write(`network: leofcoin:pq-research-h3\nchain ID: ${g.chainId}\nverified height: ${height}\npeers: ${link?.peers.length??0}\n`);return}
+    if(height!==previous){process.stdout.write(`verified height: ${height}; peers: ${link?.peers.length??0}\n`);previous=height}
+   }
+   if(options.command!=='node'&&Date.now()>deadline)throw Error('No certified H3 history available yet')
+   await delay(1000)
+  }
+ }finally{process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);await link?.close();replica.close()}
+}
