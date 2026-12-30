@@ -4,8 +4,9 @@ This development branch integrates the independently tested native Peernet
 gateway into the ordinary H3 launcher. It **is not deployed or published**.
 The provider is fail-closed and requires the exact separately qualified
 Peernet gateway package, reserved draft version 4.3.0-h3.3. This branch is
-based on the reviewed PR211 head and must be rebased and requalified after
-the final transport recovery release. The ordinary node without gateway options is
+rebased onto the qualified main transport recovery release (Swarm 0.12.2,
+ordinary Peernet 4.3.0-h3.2). The gateway-specific provider remains a separately
+qualified unpublished candidate until its exact registry pin is available. The ordinary node without gateway options is
 unchanged. No separate wallet, manual Peernet process, HTTP backend or
 change to consensus is required.
 
