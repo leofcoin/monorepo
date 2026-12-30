@@ -1,6 +1,6 @@
 {
   "name": "@leofcoin/lib",
-  "version": "1.5.0-h3.1",
+  "version": "1.5.0-h3.2",
   "description": "",
   "type": "module",
   "typings": "./exports/index.d.ts",

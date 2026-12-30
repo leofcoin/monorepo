@@ -12,7 +12,7 @@ import type { CliOptions } from './cli-options.js'
 
 const profileName = 'h3-wallet.json'
 const passwordName = '.h3-wallet-password'
-async function ownerRoot(root: string) {
+export async function ownerRoot(root: string) {
   if (process.platform === 'win32') throw Error('H3 wallet requires private POSIX permissions')
   const s = await lstat(root)
   if (!s.isDirectory() || s.isSymbolicLink() || (s.mode & 0o077) || s.uid !== process.getuid?.() ||
@@ -21,9 +21,9 @@ async function ownerRoot(root: string) {
 export async function resolveH3WalletPackageDir(override = process.env.LEOFCOIN_PQ_H3_WALLET_PACKAGE_DIR) {
   const dir = await realpath(override || dirname(dirname(fileURLToPath(import.meta.resolve('@leofcoin/multi-wallet/pq-h3')))))
   const manifest = JSON.parse(await readBoundedFile(join(dir,'package.json'),65536))
-  if (manifest.name !== '@leofcoin/multi-wallet' || manifest.version !== '9.0.0' ||
+  if (manifest.name !== '@leofcoin/multi-wallet' || manifest.version !== '10.0.0' ||
       manifest.exports?.['./pq-h3']?.import !== './exports/pq-h3-wallet.js')
-    throw Error('Exact @leofcoin/multi-wallet@9.0.0 H3 provider required')
+    throw Error('Exact @leofcoin/multi-wallet@10.0.0 H3 provider required')
   return dir
 }
 async function freshWalletRoot(root: string) {

@@ -17,12 +17,32 @@ const parse=(raw,max)=>{if(!(raw instanceof Uint8Array)||raw.length<5||raw.lengt
 const pair=n=>{if(!Number.isSafeInteger(n)||n<0||n>65535)throw Error('Legacy H3 cursor overflow');return Uint8Array.of(n>>8,n&255)}
 const widePair=n=>{if(!Number.isSafeInteger(n)||n<0||n>H3_PEER_MAX_BLOCKS)throw Error('Invalid H3 cursor');const b=new Uint8Array(8);new DataView(b.buffer).setBigUint64(0,BigInt(n));return b}
 const wideCount=b=>{if(b.length!==8)throw Error('Invalid wide H3 cursor');const n=new DataView(b.buffer,b.byteOffset,b.byteLength).getBigUint64(0);if(n>BigInt(H3_PEER_MAX_BLOCKS))throw Error('H3 cursor outside representable range');return Number(n)}
-const SYNC_BATCH=32
+const SYNC_BATCH=32, RECORDS_PER_FRAME=8
+// A wide bounded batch is simply a sequence of uint32 lengths and exact
+// certified raw records. No compression, trusted state or new signed bytes.
+export const encodeH3PeerBatch=(records)=>{
+ const total=records.reduce((n,r)=>{if(!(r instanceof Uint8Array)||!r.length||r.length>H3_PEER_RECORD_MAX)throw Error('Invalid bounded H3 record');return n+4+r.length},0)
+ if(!records.length||records.length>RECORDS_PER_FRAME||total>H3_PEER_RECORD_MAX)throw Error('Invalid bounded H3 record batch')
+ const out=new Uint8Array(total),view=new DataView(out.buffer);let offset=0
+ for(const raw of records){view.setUint32(offset,raw.length);offset+=4;out.set(raw,offset);offset+=raw.length}
+ return out
+}
+export const decodeH3PeerBatch=(body,limit)=>{
+ if(!(body instanceof Uint8Array)||!Number.isSafeInteger(limit)||limit<1||limit>RECORDS_PER_FRAME||!body.length||body.length>H3_PEER_RECORD_MAX)throw Error('Invalid H3 record batch size')
+ const records=[],view=new DataView(body.buffer,body.byteOffset,body.byteLength);let offset=0
+ while(offset<body.length){
+  if(records.length>=limit||offset+4>body.length)throw Error('Invalid H3 batch count or length')
+  const size=view.getUint32(offset);offset+=4
+  if(!size||size>H3_PEER_RECORD_MAX||offset+size>body.length)throw Error('Invalid H3 batch record length')
+  records.push(body.subarray(offset,offset+size));offset+=size
+ }
+ return records
+}
 const count=b=>{if(b.length!==2)throw Error('Invalid H3 peer height');const n=b[0]*256+b[1];if(n>H3_PEER_MAX_BLOCKS)throw Error('H3 peer height out of bounds');return n}
 const validId=x=>typeof x==='string'&&/^pq-peer1:[0-9a-f]{128}$/.test(x)
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
 class H3PeerLink {
- #client;#identity;#bus;#listen;#replica;#genesis;#accept;#pending=new Map();#nonces=new Set();#rates=new Map();#busy=false;#closed=false;#validator;#bindings=new Map();#authPending=new Set();#authAt=new Map();#authTimer;#authCursor=0;#signWindow=0;#signCount=0
+ #client;#identity;#bus;#listen;#replica;#genesis;#accept;#pending=new Map();#nonces=new Set();#rates=new Map();#busy=false;#closed=false;#validator;#bindings=new Map();#authPending=new Set();#authAt=new Map();#authTimer;#authCursor=0;#signWindow=0;#signCount=0;#batchWindow=0;#batchRecords=0
  constructor(token,{Client,createIdentity,createProvider,replica,genesisBytes,expectedChainId,stars,allowLoopback,acceptTransfers,validator}){
   if(token!==INTERNAL||!replica||replica.chainId!==expectedChainId)throw Error('Verified dedicated H3 replica required')
   this.#genesis=validatePqH3Genesis(genesisBytes,expectedChainId)
@@ -127,6 +147,20 @@ class H3PeerLink {
    else if(p.kind===2&&p.body.length===2||p.kind===7&&p.body.length===8){
     const index=p.kind===2?count(p.body):wideCount(p.body),bytes=await this.#replica.record(index)
     r=bytes?frame(p.kind===2?0x82:0x87,bytes):frame(0xff,Uint8Array.of(1))
+   }else if(p.kind===8&&p.body.length===9){
+    const index=wideCount(p.body.subarray(0,8)),limit=p.body[8]
+    if(!limit||limit>RECORDS_PER_FRAME)throw Error('Invalid requested H3 batch size')
+    if(now-this.#batchWindow>=1000){this.#batchWindow=now;this.#batchRecords=0}
+    if(this.#batchRecords+limit>64)throw Error('H3 batch dispatch budget exhausted')
+    this.#batchRecords+=limit
+    const count=await this.#replica.count,records=[];let total=0
+    for(let i=0;i<limit&&index+i<count;i++){
+     const raw=await this.#replica.record(index+i)
+     if(!raw||!(raw instanceof Uint8Array)||!raw.length||raw.length>H3_PEER_RECORD_MAX)throw Error('Missing exact H3 batch record')
+     if(total+4+raw.length>H3_PEER_RECORD_MAX)break
+     records.push(raw);total+=4+raw.length
+    }
+    r=records.length?frame(0x88,encodeH3PeerBatch(records)):frame(0xff,Uint8Array.of(1))
    }else if(p.kind===4&&this.#validator&&p.body.length===64){
     if(now-this.#signWindow>=1000){this.#signWindow=now;this.#signCount=0}
     if(++this.#signCount>32)throw Error('Peer proof budget exhausted')
@@ -165,10 +199,15 @@ class H3PeerLink {
    }
    if(total<this.#replica.count)throw Error('Peer advertises shorter prefix')
    const end=Math.min(total,this.#replica.count+SYNC_BATCH)
+   let bulk=wide
    while(this.#replica.count<end){
-    const index=this.#replica.count,raw=await this.#request(peerId,wide?frame(7,widePair(index)):frame(2,pair(index)),H3_PEER_RECORD_MAX,wide?0x87:0x82)
-    await this.#replica.append(raw)
-    // Keep requests within the recipient's bounded dispatch budget.
+    const index=this.#replica.count,limit=Math.min(RECORDS_PER_FRAME,end-index)
+    let body
+    if(bulk)try{body=await this.#request(peerId,frame(8,concat(widePair(index),Uint8Array.of(limit))),H3_PEER_RECORD_MAX,0x88)}catch{bulk=false}
+    // Older wide-cursor peers, or a single maximum-size record, still work
+    // via the independently verified bounded single-record messages.
+    if(body){for(const raw of decodeH3PeerBatch(body,limit))await this.#replica.append(raw)}
+    else{const raw=await this.#request(peerId,wide?frame(7,widePair(index)):frame(2,pair(index)),H3_PEER_RECORD_MAX,wide?0x87:0x82);await this.#replica.append(raw)}
     if(this.#replica.count<end)await sleep(150)
    }
    // A partial certified prefix is never reported as fully synchronized.

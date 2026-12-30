@@ -151,7 +151,7 @@ mainnet gates.
 The legacy `leofcoin validator` still selects the separate `leofcoin:pq`
 chain and may print a long `lfc-pql:` account. It cannot participate in H3.
 Do not truncate, convert, reuse or reset that wallet or its journal. The
-following commands use the exact installed @leofcoin/multi-wallet@9.0.0,
+following commands use the exact installed @leofcoin/multi-wallet@10.0.0,
 not an environment variable or an external wallet checkout.
 
 ```sh
@@ -206,3 +206,7 @@ the QR, password, or recovery phrase. Use the same wallet password in the
 browser's Import wallet screen; no wallet secret travels over the network.
 Non-terminal output is refused unless writing a new private PNG. An existing
 file is not overwritten.
+
+### Native testnet transfers
+
+Use the encrypted normal wallet root and whole test base units: `leofcoin transfer <lfc:recipient> <amount> --root <wallet-dir>`. The CLI independently replays certified history over the existing authenticated PQ Swarm, writes and fsyncs a private signed outbox entry before transmitting any bytes, and reports success only after independent certification. Network interruption or a process crash is not a rejection: retry exactly the same recipient and amount. A different payment cannot replace an unresolved signed transfer. Identical already-certified requests return the existing receipt; add `--new-transfer` only when intentionally paying the same recipient and amount again. Keep `h3-transfers/` with the wallet root; never delete pending files to retry a payment. A conflicting nonce requires operator review. No HTTP backend or public endpoint is used.
