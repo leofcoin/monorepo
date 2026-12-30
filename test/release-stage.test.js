@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { registryBaseline } from '../scripts/release-registry.js'
-import { planStage, stagePackages, stageSummary, versionChanges } from '../scripts/release-stage.js'
+import { assertPackedH3Entries, planStage, stagePackages, stageSummary, versionChanges } from '../scripts/release-stage.js'
 
 const candidate = (name, fields = {}) => ({
   workspace: { directory: `/packages/${name}`, manifest: { name, version: '1.2.3', ...fields } },
@@ -77,13 +77,35 @@ test('rejects dependency cycles before any staging', () => {
   ]), /Circular workspace dependency/)
 })
 
-test('H3 prereleases stage only to the isolated H3 test tag, stable staging is unchanged',()=>{
-  const plan=planStage([candidate('@leofcoin/launch-chain',{version:'0.7.0-h3.0',dependencies:{'@leofcoin/lib':'1.5.0-h3.0'}}),candidate('@leofcoin/lib',{version:'1.5.0-h3.0'}),candidate('@leofcoin/stable')])
+test('H3 prereleases validate every pack before staging only to the isolated H3 test tag',()=>{
+  const manifest = {version:'1.5.0-h3.0',exports:{'.':{import:'./exports/index.js',types:'./exports/index.d.ts'}}}
+  const plan=planStage([candidate('@leofcoin/launch-chain',{...manifest,version:'0.7.0-h3.0',dependencies:{'@leofcoin/lib':'1.5.0-h3.0'}}),candidate('@leofcoin/lib',manifest),candidate('@leofcoin/stable')])
   const calls=[]
-  stagePackages(plan,(cmd,args)=>calls.push([cmd,...args]))
-  assert.deepEqual(calls.map(c=>[c[3],c.slice(7)]),[
+  stagePackages(plan,(cmd,args)=>{
+    calls.push([cmd,...args])
+    if(args[0]==='pack'){
+      const item=plan.ordered.find(({workspace})=>workspace.directory===args.at(-1)).workspace.manifest
+      return JSON.stringify([{name:item.name,version:item.version,files:['package.json','exports/index.js','exports/index.d.ts'].map(path=>({path}))}])
+    }
+  })
+  assert.deepEqual(calls.slice(0,2).map(c=>c.slice(1)),[
+    ['pack','--dry-run','--json','--ignore-scripts','/packages/@leofcoin/lib'],
+    ['pack','--dry-run','--json','--ignore-scripts','/packages/@leofcoin/launch-chain']
+  ])
+  assert.deepEqual(calls.slice(2).map(c=>[c[3],c.slice(7)]),[
     ['/packages/@leofcoin/lib',['--tag','h3-lfc-testnet']],
     ['/packages/@leofcoin/launch-chain',['--tag','h3-lfc-testnet']],
     ['/packages/@leofcoin/stable',[]]
   ])
+})
+
+test('missing generated H3 entries abort the entire stage batch before upload',()=>{
+  const plan=planStage([candidate('@leofcoin/lib',{version:'1.5.0-h3.0',exports:{'.':{import:'./exports/index.js',types:'./exports/index.d.ts'}}})])
+  const calls=[]
+  assert.throws(()=>stagePackages(plan,(cmd,args)=>{
+    calls.push(args[0])
+    return JSON.stringify([{name:'@leofcoin/lib',version:'1.5.0-h3.0',files:[{path:'package.json'},{path:'exports/index.d.ts'}]}])
+  }),/Incomplete npm pack.*exports\/index.js/)
+  assert.deepEqual(calls,['pack'])
+  assert.throws(()=>assertPackedH3Entries(plan.ordered[0].workspace.manifest,{name:'wrong',version:'1.5.0-h3.0',files:[]}),/Invalid npm pack metadata/)
 })

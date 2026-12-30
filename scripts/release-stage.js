@@ -58,7 +58,34 @@ export const planStage = (items, filter = '') => {
   return { ordered, skipped: candidates.filter((item) => !ordered.includes(item)) }
 }
 
+const h3Release = ({ name, version }) =>
+  /^\d+\.\d+\.\d+-h3\.\d+$/.test(version) && name.startsWith('@leofcoin/')
+
+// Validate what npm actually packs, not just what exists in the checkout.
+// A cold checkout has no generated exports. Fail the complete H3 batch before
+// uploading any stage if even one explicit entry is absent from its tarball.
+export const assertPackedH3Entries = (manifest, packed) => {
+  const { name, version } = manifest
+  if (packed?.name !== name || packed?.version !== version || !Array.isArray(packed.files))
+    throw new Error(`Invalid npm pack metadata for ${name}@${version}`)
+  const files = new Set(packed.files.map(({ path }) => path))
+  const localTargets = value => typeof value === 'string' ? [value] :
+    value && typeof value === 'object' ? Object.values(value).flatMap(localTargets) : []
+  const entries = [manifest.main, manifest.module, manifest.types, manifest.typings,
+    ...localTargets(manifest.bin), ...localTargets(manifest.exports)]
+    .filter(Boolean).map(path => path.replace(/^\.\//, ''))
+  if (!entries.length || entries.some(path => path.includes('*') || !files.has(path)))
+    throw new Error(`Incomplete npm pack for ${name}@${version}: ${entries.filter(path => path.includes('*') || !files.has(path)).join(', ') || 'no entry points'}`)
+  if (!files.has('package.json') || [...files].some(path => path.startsWith('node_modules/')))
+    throw new Error(`Invalid npm package contents for ${name}@${version}`)
+}
+
 export const stagePackages = ({ ordered, skipped }, run, dryRun = false) => {
+  if (!dryRun) for (const { workspace } of ordered) {
+    if (!h3Release(workspace.manifest)) continue
+    const [packed] = JSON.parse(run('npm', ['pack', '--dry-run', '--json', '--ignore-scripts', workspace.directory]))
+    assertPackedH3Entries(workspace.manifest, packed)
+  }
   const results = skipped.map(({ workspace, state, registry }) => ({
     package: workspace.manifest.name,
     version: workspace.manifest.version,
@@ -72,7 +99,7 @@ export const stagePackages = ({ ordered, skipped }, run, dryRun = false) => {
       try {
         // An H3 prerelease is an explicitly isolated network release. Never
         // allow a CI stage approval to promote it to the stable npm tag.
-        const h3Tag=/^\d+\.\d+\.\d+-h3\.\d+$/.test(version)&&name.startsWith('@leofcoin/')
+        const h3Tag=h3Release(workspace.manifest)
           ? ['--tag','h3-lfc-testnet'] : []
         run('npm', ['stage', 'publish', workspace.directory, '--access', 'public', '--provenance', ...h3Tag], {
           stdio: 'inherit',
