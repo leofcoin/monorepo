@@ -23,7 +23,7 @@
   "author": "",
   "license": "MIT",
   "devDependencies": {
-    "rollup": "^4.70.0"
+    "rollup": "^5.2.1"
   },
   "repository": {
     "type": "git",
