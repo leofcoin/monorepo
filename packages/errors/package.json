@@ -23,7 +23,7 @@
   "author": "",
   "license": "MIT",
   "devDependencies": {
-    "@rollup/plugin-typescript": "^12.3.1"
+    "@rollup/plugin-typescript": "^12.4.0"
   },
   "repository": {
     "type": "git",

@@ -18,26 +18,34 @@
     "genesis:extract": "node scripts/extract-genesis.js"
   },
   "devDependencies": {
-    "@leofcoin/endpoint-clients": "^0.4.0",
     "@leofcoin/binary": "^1.1.0",
-    "@leofcoin/lib": "^1.4.4",
+    "@leofcoin/endpoint-clients": "^0.4.0",
+    "@leofcoin/lib": "1.5.0-h3.0",
     "@leofcoin/messages": "^2.0.0",
     "@leofcoin/multi-wallet": "^4.0.1",
     "@leofcoin/utils": "^1.1.45",
-    "buffer": "^6.0.3",
     "@noble/hashes": "^2.2.0",
-    "lit": "^3.3.3",
+    "buffer": "^6.0.3",
     "electron": "45.0.0",
     "electron-builder": "^26.0.12",
     "esbuild": "^0.28.0",
+    "lit": "^3.3.3",
     "typescript": "^6.0.3"
   },
   "build": {
     "appId": "org.leofcoin.chain-manager",
     "productName": "Leofcoin Chain Manager",
-    "directories": { "output": "release" },
-    "files": ["dist/**/*", "electron/**/*", "package.json"],
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
     "asar": true,
-    "mac": { "category": "public.app-category.developer-tools" }
+    "mac": {
+      "category": "public.app-category.developer-tools"
+    }
   }
 }

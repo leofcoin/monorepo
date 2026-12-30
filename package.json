@@ -78,12 +78,12 @@
     "./packages/*"
   ],
   "devDependencies": {
-    "electron-builder": "^26.0.12",
-    "ethers": "^6.18.0",
     "@types/node": "^26.6.6",
     "@typescript/native": "npm:typescript@^7.0.2",
     "@vandeurenglenn/rage": "^1.2.0",
     "@vandeurenglenn/wrtc": "^0.7.2",
+    "electron-builder": "^26.0.12",
+    "ethers": "^6.18.0",
     "listr": "^0.14.3",
     "ora": "^10.0.0",
     "semver": "^7.8.6",
@@ -98,7 +98,7 @@
     "css-what": "^8.1.0",
     "glob": "^14.0.6",
     "minimatch@>=7": "^11.0.8",
-    "tar": "^8.0.2",
+    "tar": "^8.2.1",
     "terser": "^5.51.3",
     "ws": "^8.23.0",
     "@electron/asar": "^4.3.4",
