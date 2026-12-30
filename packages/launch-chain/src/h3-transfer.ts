@@ -6,7 +6,7 @@ import {open,readdir} from 'node:fs/promises'
 import {setTimeout as delay} from 'node:timers/promises'
 import {PqH3Wallet} from '@leofcoin/multi-wallet/pq-h3'
 import {encodeH3UnsignedTransfer,signH3Transfer,verifyH3Transaction,verifiedH3TransactionBytes,type VerifiedH3Transfer} from '@leofcoin/lib/pq-h3-transactions'
-import {encodeH3UnsignedGatewayAccess,signH3GatewayAccess,h3GatewayEnabledAt,type VerifiedH3GatewayAccess,type H3GatewayKind,type H3GatewayRegistry} from '@leofcoin/lib/pq-h3-gateway-access'
+import {encodeH3UnsignedGatewayAccess,signH3GatewayAccess,h3GatewayEnabledAt,h3GatewayRegistration,H3_GATEWAY_MAX_DURATION,type VerifiedH3GatewayAccess,type H3GatewayKind,type H3GatewayRegistry} from '@leofcoin/lib/pq-h3-gateway-access'
 import {assertPqH3Address} from '@leofcoin/lib/pq-h3-address'
 import {PQ_H3_NETWORK,PQ_H3_SCHEME} from '@leofcoin/lib/pq-h3-profile'
 import type {PqH3Genesis} from '@leofcoin/lib/pq-h3-genesis'
@@ -81,13 +81,13 @@ export async function runH3Transfer({options,genesis,replica,link,stopped}:{opti
   let requestedExpiry:bigint|null=null,currentExpiry:bigint|null=null
   if(gateway){
    const height=replica.tip?.index;if(height===undefined||!h3GatewayEnabledAt(genesis,height+1n))throw Error('Gateway contract not active on the certified chain')
-   const registry=(await freshGatewaySnapshot(replica)).gatewayAccess,registration=registry?.registrations.find(r=>r.owner===account&&r.expiresAt>height)
-   if(kind==='register'){requestedExpiry=height+4096n;currentExpiry=registration?.expiresAt??null}
-   else{if(!registration)throw Error('Register your gateway wallet first');const grant=registration.grants.find(g=>g.client===recipient&&g.expiresAt>height)
-    if(kind==='grant'){requestedExpiry=registration.expiresAt<height+1024n?registration.expiresAt:height+1024n;currentExpiry=grant?.expiresAt??null}
-    else if(!grant){
+   const registry=(await freshGatewaySnapshot(replica)).gatewayAccess,registration=registry?h3GatewayRegistration(genesis,registry,account,height):undefined
+   if(kind==='register'){requestedExpiry=height+H3_GATEWAY_MAX_DURATION;currentExpiry=registration?.expiresAt??null}
+   else{const grant=registration?.grants.find(g=>g.client===recipient&&g.expiresAt>height)
+    if(kind==='grant'){if(!registration||registration.expiresAt<=height+1n)throw Error('Register or renew your gateway wallet first; registration must remain valid at the next certified height');requestedExpiry=registration.expiresAt;currentExpiry=grant?.expiresAt??null}
+    else if(!grant||grant.expiresAt<=height+1n){
      if(previous&&!replica.hasCommitted(previous.tx.id)&&!expired(previous.tx,height))throw Error('An unresolved signed H3 operation is pending; retry its original command first')
-     process.stdout.write('Gateway grant already absent.\n');return
+     process.stdout.write('Gateway grant already absent or expires at the next certified height.\n');return
     }
    }
   }
@@ -95,7 +95,7 @@ export async function runH3Transfer({options,genesis,replica,link,stopped}:{opti
    const same=gateway?previous.tx.method==='gateway-access'&&previous.tx.kind===kind&&previous.tx.client===(kind==='register'?null:recipient):previous.tx.method==='transfer'&&previous.tx.recipient===recipient&&previous.tx.amount===amount
    if(replica.hasCommitted(previous.tx.id)){
     if(same&&!options.newTransfer&&!gateway){report(previous.tx);return}
-    if(same&&gateway&&previous.tx.method==='gateway-access'&&kind!=='revoke'&&previous.tx.expiresAt!==null&&currentExpiry===previous.tx.expiresAt&&previous.tx.expiresAt>(replica.tip?.index??0n)+128n){report(previous.tx);return}
+    if(same&&gateway&&!options.renewGateway&&previous.tx.method==='gateway-access'&&kind!=='revoke'&&previous.tx.expiresAt!==null&&currentExpiry===previous.tx.expiresAt&&previous.tx.expiresAt>(replica.tip?.index??0n)+128n){report(previous.tx);return}
    }else{
     if(replica.nonce(account)!==previous.tx.nonce-1)throw Error('Previous outbox transfer conflicts with certified nonce; review the signed outbox before spending again')
     if(replica.tip&&expired(previous.tx,replica.tip.index)){
@@ -108,6 +108,7 @@ export async function runH3Transfer({options,genesis,replica,link,stopped}:{opti
     }
    }
   }
+  if(!pending&&gateway&&kind==='grant'&&currentExpiry!==null&&currentExpiry===requestedExpiry){process.stdout.write(`Gateway grant already active until owner expiry height ${currentExpiry}. Renew the owner registration first to extend it.\n`);return}
   if(!pending){
    if(await replica.balance(account)<amount)throw Error('Insufficient certified H3 balance; no transfer signed')
    const nonce=replica.nonce(account)+1

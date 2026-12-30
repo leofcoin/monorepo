@@ -13,7 +13,7 @@ import { validatePqH3Genesis,pqH3GenesisContractBytes,type PqH3Genesis,type PqH3
 import { PQ_H3_PROFILE,PQ_H3_VERSION,pqH3ContentId } from '@leofcoin/lib/pq-h3-profile'
 import { assertPqH3Address } from '@leofcoin/lib/pq-h3-address'
 import { verifyH3Transaction,assertH3DeploymentAdmissible,type H3PublishedContract } from '@leofcoin/lib/pq-h3-transactions'
-import {h3GatewayEnabledAt,initializeH3GatewayRegistry,applyH3GatewayAccess,advanceH3GatewayRegistry,type H3GatewayRegistry} from '@leofcoin/lib/pq-h3-gateway-access'
+import {h3GatewayEnabledAt,initializeH3GatewayRegistry,applyH3GatewayAccess,advanceH3GatewayRegistry,h3GatewayRegistryDigest,type H3GatewayRegistry} from '@leofcoin/lib/pq-h3-gateway-access'
 import { advanceH3Membership,applyH3Admission,h3MembershipRoster,h3MembershipStake,h3StakeEscrow,initializeH3Membership,type H3Membership } from '@leofcoin/lib/pq-h3-validator-admission'
 import { verifyH3Block,verifyH3Certificate,verifyH3RoundProposal,H3_MAX_BLOCK_TRANSACTIONS,type VerifiedH3Certificate } from '@leofcoin/lib/pq-h3-consensus'
 import LittlePubSub from '@vandeurenglenn/little-pubsub'
@@ -752,7 +752,7 @@ const _ = {
   snapshotH3:async()=>{
     const genesis=requireH3(),snapshot=await _.snapshot()
     return {profile:PQ_H3_PROFILE,chainId:genesis.chainId,tip:h3Parent?.block.id??'0x0',
-      nonces:[...h3Nonces.entries()].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0),committed:[...h3Committed].sort(),...(h3Membership?{membership:h3Membership}:{}),...(genesis.contractPolicy?{contracts:structuredClone(h3Contracts)}:{}),...(h3GatewayRegistry?{gatewayAccess:structuredClone(h3GatewayRegistry)}:{}),snapshot}
+      nonces:[...h3Nonces.entries()].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0),committed:[...h3Committed].sort(),...(h3Membership?{membership:h3Membership}:{}),...(genesis.contractPolicy?{contracts:structuredClone(h3Contracts)}:{}),...(h3GatewayRegistry?{gatewayAccessDigest:h3GatewayRegistryDigest(genesis,h3GatewayRegistry)}:{}),snapshot}
   },
   applyH3:async(input:H3Apply)=>_.executeH3(input,false),
   previewH3:async(input:H3Preview)=>_.executeH3(input,true),
