@@ -23,7 +23,7 @@ function standards() {
 }
 
 export default [{
-  input: ['./src/index.ts', './src/node-config.ts', './src/genesis-plan.ts', './src/chain-identity.ts', './src/pq.ts', './src/pq-genesis.ts', './src/contract-linker.ts', './src/identity-signature.ts', './src/pq-h3-address.ts', './src/pq-h3-consensus.ts', './src/pq-h3-genesis.ts', './src/pq-h3-public-profile.ts', './src/pq-h3-profile.ts', './src/pq-h3-transactions.ts', './src/pq-h3-validator-admission.ts'],
+  input: ['./src/index.ts', './src/node-config.ts', './src/genesis-plan.ts', './src/chain-identity.ts', './src/pq.ts', './src/pq-genesis.ts', './src/contract-linker.ts', './src/identity-signature.ts', './src/pq-h3-address.ts', './src/pq-h3-consensus.ts', './src/pq-h3-genesis.ts', './src/pq-h3-public-profile.ts', './src/pq-h3-profile.ts', './src/pq-h3-transactions.ts', './src/pq-h3-validator-admission.ts', './src/pq-h3-gateway-access.ts'],
   output: {
     dir: './exports',
     format: 'es'

@@ -13,6 +13,8 @@ import {assertPqH3Address} from '@leofcoin/lib/pq-h3-address'
 import {H3PeerReplica} from '../../../packages/node/src/pq-h3-peer/replica.js'
 import {openH3PeerLink} from '../../../packages/node/src/pq-h3-peer/link-native.js'
 import {runH3WalletCli,ownerRoot} from './h3-profile.js'
+import {createH3GatewayContractContext} from './h3-gateway-contract.js'
+import {h3GatewayEnabledAt} from '@leofcoin/lib/pq-h3-gateway-access'
 import {runH3Transfer} from './h3-transfer.js'
 import {openH3NodeGateway} from './h3-gateway.js'
 import type {CliOptions} from './cli-options.js'
@@ -20,6 +22,8 @@ export async function runH3ObserverCli(options:CliOptions){
  if(options.command==='transfer'){
   if(options.positionals.length!==2)throw Error('Usage: leofcoin transfer <lfc:address> <whole base units>')
   assertPqH3Address(options.positionals[0])
+ }else if(options.command==='gateway'){
+  if(!['register','grant','revoke','status'].includes(options.positionals[0])||options.positionals.length!==(['grant','revoke'].includes(options.positionals[0])?2:1))throw Error('Usage: leofcoin gateway register | grant <wallet> | revoke <wallet> | status')
  }else if(options.command==='balance'){
   if(options.positionals.length!==1)throw Error('Usage: leofcoin balance <lfc:address>')
   assertPqH3Address(options.positionals[0])
@@ -33,24 +37,27 @@ export async function runH3ObserverCli(options:CliOptions){
   bytes=await readFile(options.genesisFile)
  }else if(chainId!==publicChainId)throw Error('Use the explicit genesis for a custom chain')
  const g=validatePqH3Genesis(bytes,chainId)
- if(options.command==='transfer'){if(!stars.length)throw Error('H3 transfer requires authenticated peers');await ownerRoot(resolve(homedir(),options.root??'.leofcoin/h3-lfc'))}
+ if(options.command==='transfer'||options.command==='gateway'&&options.positionals[0]!=='status'){if(!stars.length)throw Error('H3 transfer requires authenticated peers');await ownerRoot(resolve(homedir(),options.root??'.leofcoin/h3-lfc'))}
  if(options.command==='node')await runH3WalletCli({command:'account',positionals:[],root:options.root,passwordFile:options.passwordFile,chainId,httpPort:false,wsPort:false,shell:false})
  globalThis.pubsub=new PubSub()
  const recordStorage=await openNativeCertifiedRecordStorage(join(resolve(homedir(),options.root??'.leofcoin/h3-lfc'),'certified',g.chainId.slice(-128)))
  if(process.stderr.isTTY)process.stderr.write('Verifying local certified history…\n')
  const replica=await H3PeerReplica.open({genesisBytes:bytes,expectedChainId:g.chainId,recordStorage,workerURL:fileURLToPath(import.meta.resolve('@leofcoin/workers/machine-worker'))})
  let link,gateway:Awaited<ReturnType<typeof openH3NodeGateway>>,stopped=false
+ const root=resolve(homedir(),options.root??'.leofcoin/h3-lfc'),contract=createH3GatewayContractContext(g,root,options.passwordFile)
+ const isContractTarget=options.gatewayClient?.startsWith('lfc:')||options.gatewayExit&&!options.gatewayAllow?.length
+ let gatewayDeferred=Boolean(isContractTarget)
  const stop=()=>{stopped=true}
  process.once('SIGINT',stop);process.once('SIGTERM',stop)
  try{
   if(process.stderr.isTTY&&stars.length)process.stderr.write('Connecting to authenticated PQ peers…\n')
   if(stars.length)link=await openH3PeerLink({replica,genesisBytes:bytes,expectedChainId:g.chainId,stars,allowLoopback:Boolean(options.genesisFile&&options.experimentalPqNetwork)})
-  if(options.command==='transfer'){await runH3Transfer({options,genesis:g,replica,link,stopped:()=>stopped});return}
+  if(options.command==='transfer'||options.command==='gateway'&&options.positionals[0]!=='status'){await runH3Transfer({options,genesis:g,replica,link,stopped:()=>stopped});return}
   if(options.command==='node'){
    process.stdout.write(`H3 node (read-only, required PQ peer sessions): ${g.chainId}\n`)
    if(options.gateway||options.gatewayClient||options.gatewayExit){
     const root=resolve(homedir(),options.root??'.leofcoin/h3-lfc');await ownerRoot(root)
-    gateway=await openH3NodeGateway(options,root,stars,Boolean(options.genesisFile&&options.experimentalPqNetwork))
+    if(!gatewayDeferred)gateway=await openH3NodeGateway(options,root,stars,Boolean(options.genesisFile&&options.experimentalPqNetwork),contract)
    }
   }
   let previous='',deadline=Date.now()+60000,lastProgressAt=0
@@ -59,15 +66,18 @@ export async function runH3ObserverCli(options:CliOptions){
    for(const id of (link?.peers??[]).slice(0,5))try{if(await link.syncFrom(id))syncedCount=replica.count}catch{}
    const synced=syncedCount===replica.count
    if(replica.count>before)deadline=Date.now()+60000
+   if(synced&&replica.tip&&(options.gateway||options.gatewayExit||options.gatewayClient)&&h3GatewayEnabledAt(g,replica.tip.index)){contract.update(await replica.snapshot());if(gatewayDeferred){gatewayDeferred=false;gateway=await openH3NodeGateway(options,root,stars,Boolean(options.genesisFile&&options.experimentalPqNetwork),contract)}}
+   if(gatewayDeferred&&Date.now()>deadline)throw Error('No active fresh certified gateway contract')
    if(!synced&&process.stderr.isTTY&&Date.now()-lastProgressAt>=2000){lastProgressAt=Date.now();process.stderr.write(link?.peers.length?`Verifying certified history: ${replica.count} records; ${link.peers.length} peers\n`:'Waiting for compatible authenticated peers…\n')}
    if(replica.tip){
     const height=String(replica.tip.index)
     if(options.command==='balance'&&synced){process.stdout.write(`balance: ${await replica.balance(options.positionals[0])} base units (certified height ${height})\n`);return}
+    if(options.command==='gateway'&&synced){const snapshot=await replica.snapshot();if(!snapshot.gatewayAccess)throw Error('Gateway contract not active on this chain');process.stdout.write(JSON.stringify(snapshot.gatewayAccess,(_,v)=>typeof v==='bigint'?String(v):v,2)+'\n');return}
     if(options.command==='status'&&synced){process.stdout.write(`network: leofcoin:pq-research-h3\nchain ID: ${g.chainId}\nverified height: ${height}\npeers: ${link?.peers.length??0}\n`);return}
     if(options.command==='node'&&height!==previous){process.stdout.write(`verified height: ${height}; peers: ${link?.peers.length??0}; ${synced?'synced':'syncing'}\n`);previous=height}
    }
    if(options.command!=='node'&&Date.now()>deadline)throw Error('No certified H3 history available yet')
    await delay(1000)
   }
- }finally{process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);try{await gateway?.close()}finally{try{await link?.close()}finally{replica.close()}}}
+ }finally{process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);try{await gateway?.close()}finally{try{await contract.close()}finally{try{await link?.close()}finally{replica.close()}}}}
 }

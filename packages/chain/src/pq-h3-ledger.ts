@@ -19,12 +19,14 @@ export type PqH3LedgerPreview=PqH3LedgerBody & {proposal:Uint8Array}
 export type PqH3LedgerTip={index:bigint;id:string}
 export type PqH3LedgerResult=PqH3LedgerTip & {transactions:number}
 export type PqH3LedgerPreviewResult=PqH3LedgerResult & {round:bigint;parent:string;preview:true}
+import {h3GatewayEnabledAt,initializeH3GatewayRegistry,applyH3GatewayAccess,advanceH3GatewayRegistry,type H3GatewayRegistry} from '@leofcoin/lib/pq-h3-gateway-access'
 import { advanceH3Membership,applyH3Admission,h3MembershipRoster,initializeH3Membership,type H3Membership,type H3MembershipRoster } from '@leofcoin/lib/pq-h3-validator-admission'
 import { verifyH3Transaction,assertH3DeploymentAdmissible,type H3PublishedContract } from '@leofcoin/lib/pq-h3-transactions'
 export type PqH3LedgerSnapshot={
   profile:typeof PQ_H3_PROFILE;chainId:string;tip:string;nonces:[string,number][];committed:string[]
   membership?:H3Membership
   contracts?:Record<string,H3PublishedContract>
+  gatewayAccess?:H3GatewayRegistry
   snapshot:{lastBlock:{index:number|bigint;hash:string;previousHash:string};states:Record<string,unknown>;info:Record<string,bigint>}
 }
 const DB_NAME='h3-ledger'
@@ -170,6 +172,7 @@ export class PqH3Ledger {
   #store:Store
   #worker:H3Worker
   #membership:H3Membership|undefined
+  #gatewayAccess:H3GatewayRegistry|undefined
   #contracts:Readonly<Record<string,H3PublishedContract>>|undefined
   #epochs=new Map<bigint,H3Membership>()
   #records:(PqH3LedgerTip & {receipt:Uint8Array})[]=[]
@@ -205,19 +208,22 @@ export class PqH3Ledger {
     }catch(error){worker?.close();try{await store.db?.close()}catch{};throw error}
   }
   #advanceMembership(record:ReturnType<typeof makeRecord>){
-    if(!this.#membership&&!this.#contracts)return
-    let next=this.#membership,registry=this.#contracts
     const index=record.tip.index
+    const gatewayEnabled=h3GatewayEnabledAt(this.#genesis,index)
+    if(!this.#membership&&!this.#contracts&&!gatewayEnabled)return
+    let next=this.#membership,registry=this.#contracts,gateway=gatewayEnabled?this.#gatewayAccess??initializeH3GatewayRegistry(this.#genesis):undefined
     if(next&&!this.#epochs.has(next.epoch))this.#epochs.set(next.epoch,next)
     for(const raw of record.input.transactions){
       const tx=verifyH3Transaction(this.#genesis,raw)
       // The independent native execution worker already checked spendable
       // balances atomically. This local replay derives only the proof context.
       if(tx.method==='validator-admission'){check(next,'Missing H3 admission state');next=applyH3Admission(this.#genesis,next!,tx,(1n<<256n)-1n).membership}
+      else if(tx.method==='gateway-access'){if(!gateway)throw Error('Missing active H3 gateway registry');gateway=applyH3GatewayAccess(this.#genesis,gateway,tx,index)}
       else if(tx.method==='deploy-contract'){check(registry,'Missing H3 contract registry');assertH3DeploymentAdmissible(this.#genesis,tx,registry!,1n);registry=Object.freeze({...registry,[tx.contract.address]:tx.contract})}
     }
     if(next)this.#membership=advanceH3Membership(this.#genesis,next,index)
     this.#contracts=registry
+    this.#gatewayAccess=gateway?advanceH3GatewayRegistry(this.#genesis,gateway,index):undefined
   }
   #contextAt(height:bigint):PqH3Genesis|H3MembershipRoster{
     const next=BigInt(this.#records.length)
@@ -281,6 +287,7 @@ export class PqH3Ledger {
       Array.isArray(snapshot.committed),'H3 worker state does not match durable tip')
     check(this.#membership?same(encodeValue(this.#membership),encodeValue(snapshot.membership)):snapshot.membership===undefined,'H3 independent membership replay mismatch')
     check(this.#contracts?same(encodeValue(this.#contracts),encodeValue(snapshot.contracts)):snapshot.contracts===undefined,'H3 independent contract replay mismatch')
+    check(this.#gatewayAccess?same(encodeValue(this.#gatewayAccess),encodeValue(snapshot.gatewayAccess)):snapshot.gatewayAccess===undefined,'H3 independent gateway replay mismatch')
     return snapshot
   }
   snapshot(){return this.#run(async()=>{try{return await this.#snapshot()}catch(error){this.#poison();throw error}})}

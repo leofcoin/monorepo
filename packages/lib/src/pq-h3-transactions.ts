@@ -8,6 +8,7 @@ import {bytesToHex,hexToBytes} from '@noble/hashes/utils.js'
 import {PQ_H3_ACCOUNT_DIGEST_BYTES,decodePqH3Address,encodePqH3AddressDigest,pqH3BoundPublicKey} from './pq-h3-address.js'
 import {PQ_H3_MAX_TRANSACTION_BYTES,PQ_H3_NETWORK,PQ_H3_SCHEME,PQ_H3_ID_PREFIX,assertPqH3Id,pqH3ContentId,createPqH3SignaturePreimage,pqH3SignatureContext} from './pq-h3-profile.js'
 import {assertPinnedPqH3Genesis,H3_IMMUTABLE_CONTRACT_POLICY,type PqH3Genesis} from './pq-h3-genesis.js'
+import {verifyH3GatewayAccess,verifiedH3GatewayAccessBytes,type VerifiedH3GatewayAccess} from './pq-h3-gateway-access.js'
 import {verifyH3Admission,verifiedH3AdmissionBytes,h3StakeEscrow,type VerifiedH3Admission} from './pq-h3-validator-admission.js'
 const MAX=PQ_H3_MAX_TRANSACTION_BYTES, limits={maxBytes:MAX,maxDepth:6,maxNodes:64}
 const same=(a:Uint8Array,b:Uint8Array)=>a.length===b.length&&a.every((v,i)=>v===b[i])
@@ -67,15 +68,17 @@ export async function signH3Transfer(genesis:PqH3Genesis,encoded:Uint8Array,sign
 
 /** Explicitly dispatched, canonical transaction union. Legacy genesis remains
  * native-transfer-only; admission requests use the same account nonce space. */
-export type VerifiedH3Transaction=VerifiedH3Transfer|VerifiedH3Admission|VerifiedH3Deployment
+export type VerifiedH3Transaction=VerifiedH3Transfer|VerifiedH3Admission|VerifiedH3Deployment|VerifiedH3GatewayAccess
 export function verifyH3Transaction(genesis:PqH3Genesis,encoded:Uint8Array):VerifiedH3Transaction {
  assertPinnedPqH3Genesis(genesis)
  const wire=bytes(encoded,MAX),d=decodeValue(wire,limits)
+ if(Array.isArray(d)&&d[0]==='h3-signed-gateway-access:v1')return verifyH3GatewayAccess(genesis,wire)
  if(Array.isArray(d)&&d[0]==='h3-signed-deploy:v1')return verifyH3Deployment(genesis,wire)
  if(Array.isArray(d)&&d[0]==='h3-signed-admission:v1')return verifyH3Admission(genesis,wire)
  return verifyH3Transfer(genesis,wire)
 }
 export function verifiedH3TransactionBytes(tx:VerifiedH3Transaction):Uint8Array {
+ if(tx?.method==='gateway-access')return verifiedH3GatewayAccessBytes(tx)
  if(tx?.method==='validator-admission')return verifiedH3AdmissionBytes(tx)
  if(tx?.method==='deploy-contract')return verifiedH3DeploymentBytes(tx)
  return verifiedH3TransferBytes(tx as VerifiedH3Transfer)

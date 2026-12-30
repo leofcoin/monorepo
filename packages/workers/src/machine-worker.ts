@@ -13,6 +13,7 @@ import { validatePqH3Genesis,pqH3GenesisContractBytes,type PqH3Genesis,type PqH3
 import { PQ_H3_PROFILE,PQ_H3_VERSION,pqH3ContentId } from '@leofcoin/lib/pq-h3-profile'
 import { assertPqH3Address } from '@leofcoin/lib/pq-h3-address'
 import { verifyH3Transaction,assertH3DeploymentAdmissible,type H3PublishedContract } from '@leofcoin/lib/pq-h3-transactions'
+import {h3GatewayEnabledAt,initializeH3GatewayRegistry,applyH3GatewayAccess,advanceH3GatewayRegistry,type H3GatewayRegistry} from '@leofcoin/lib/pq-h3-gateway-access'
 import { advanceH3Membership,applyH3Admission,h3MembershipRoster,h3MembershipStake,h3StakeEscrow,initializeH3Membership,type H3Membership } from '@leofcoin/lib/pq-h3-validator-admission'
 import { verifyH3Block,verifyH3Certificate,verifyH3RoundProposal,H3_MAX_BLOCK_TRANSACTIONS,type VerifiedH3Certificate } from '@leofcoin/lib/pq-h3-consensus'
 import LittlePubSub from '@vandeurenglenn/little-pubsub'
@@ -43,6 +44,7 @@ let h3Nonces=new Map<string,number>()
 let h3Committed=new Set<string>()
 let h3Membership:H3Membership|undefined
 // Separate canonical registry, never instantiate or evaluate deployment source.
+let h3GatewayRegistry:H3GatewayRegistry|undefined
 let h3Contracts:Readonly<Record<string,H3PublishedContract>>=Object.freeze({})
 type H3Body={block:Uint8Array;round:bigint;transactions:Uint8Array[]}
 type H3Apply=H3Body&{certificate:Uint8Array}
@@ -750,7 +752,7 @@ const _ = {
   snapshotH3:async()=>{
     const genesis=requireH3(),snapshot=await _.snapshot()
     return {profile:PQ_H3_PROFILE,chainId:genesis.chainId,tip:h3Parent?.block.id??'0x0',
-      nonces:[...h3Nonces.entries()].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0),committed:[...h3Committed].sort(),...(h3Membership?{membership:h3Membership}:{}),...(genesis.contractPolicy?{contracts:structuredClone(h3Contracts)}:{}),snapshot}
+      nonces:[...h3Nonces.entries()].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0),committed:[...h3Committed].sort(),...(h3Membership?{membership:h3Membership}:{}),...(genesis.contractPolicy?{contracts:structuredClone(h3Contracts)}:{}),...(h3GatewayRegistry?{gatewayAccess:structuredClone(h3GatewayRegistry)}:{}),snapshot}
   },
   applyH3:async(input:H3Apply)=>_.executeH3(input,false),
   previewH3:async(input:H3Preview)=>_.executeH3(input,true),
@@ -776,6 +778,8 @@ const _ = {
         assertPqH3Address(tx.recipient)
       }else if(tx.method==='validator-admission'){
         if(!h3Membership)throw new Error('H3 admission not enabled')
+      }else if(tx.method==='gateway-access'){
+        if(!h3GatewayEnabledAt(genesis,block.index))throw new Error('H3 gateway contract not active')
       }else if(!genesis.contractPolicy)throw new Error('H3 deployment not enabled')
       if(tx.nonce!==(nonces.get(tx.from)??0)+1||committed.has(tx.id)||!tx.dependsOn.every(dep=>committed.has(dep)))
         throw new Error('Invalid authoritative H3 nonce or dependency')
@@ -783,6 +787,7 @@ const _ = {
     }
     let nextMembership=h3Membership
     let nextContracts=h3Contracts
+    let nextGateway=h3GatewayEnabledAt(genesis,block.index)?h3GatewayRegistry??initializeH3GatewayRegistry(genesis):undefined
     const before=encodeValue(await _.snapshot()),previewDone=new Error('H3 preview rollback marker')
     const previewResult={id:block.id,index:block.index,round:input.round,parent:block.previousHash,transactions:transactions.length,preview:true}
     try{
@@ -792,6 +797,10 @@ const _ = {
           if(tx.method==='transfer'){
             await _.execute({contract:genesis.addresses.nativeToken,method:'transfer',params:[tx.recipient,tx.amount],sender:tx.from,
               executionSeed:tx.id,executionTimestamp:tx.timestamp,executionRandomness:undefined})
+          }else if(tx.method==='gateway-access'){
+            if(!nextGateway)throw Error('Missing active H3 gateway registry')
+            nextGateway=applyH3GatewayAccess(genesis,nextGateway,tx,block.index)
+            totalTransactions+=1n
           }else if(tx.method==='deploy-contract'){
             const spendable=BigInt(await get({contract:nativeToken,method:'balanceOf',params:[tx.from]})??0n)
             assertH3DeploymentAdmissible(genesis,tx,nextContracts,spendable)
@@ -831,6 +840,7 @@ const _ = {
       blocks.length=0;blocks.push(loaded);lastBlock=loaded;totalBlocks+=1n
       h3Membership=nextMembership
       h3Contracts=nextContracts
+      h3GatewayRegistry=nextGateway?advanceH3GatewayRegistry(genesis,nextGateway,block.index):undefined
       h3Nonces=nonces;h3Committed=committed;h3Parent=certificate
       return {id:block.id,index:block.index,transactions:transactions.length}
     }catch(error){h3Failed=true;throw error}
