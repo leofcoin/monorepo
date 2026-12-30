@@ -1,5 +1,5 @@
-/** Read-only H3 P2P node, same independent certified replica as the browser.
- * No signing, endpoint listeners or legacy fallback. */
+/** H3 native peer node and explicit transfer command share the independently
+ * replayed chain-scoped disk cache. No endpoint listeners or legacy fallback. */
 import {readFile,lstat} from 'node:fs/promises'
 import {homedir} from 'node:os'
 import {resolve,join} from 'node:path'
@@ -12,7 +12,7 @@ import {validatePqH3Genesis} from '@leofcoin/lib/pq-h3-genesis'
 import {assertPqH3Address} from '@leofcoin/lib/pq-h3-address'
 import {H3PeerReplica} from '../../../packages/node/src/pq-h3-peer/replica.js'
 import {openH3PeerLink} from '../../../packages/node/src/pq-h3-peer/link-native.js'
-import {runH3WalletCli} from './h3-profile.js'
+import {runH3WalletCli,ownerRoot} from './h3-profile.js'
 import {runH3Transfer} from './h3-transfer.js'
 import type {CliOptions} from './cli-options.js'
 export async function runH3ObserverCli(options:CliOptions){
@@ -32,7 +32,7 @@ export async function runH3ObserverCli(options:CliOptions){
   bytes=await readFile(options.genesisFile)
  }else if(chainId!==publicChainId)throw Error('Use the explicit genesis for a custom chain')
  const g=validatePqH3Genesis(bytes,chainId)
- if(options.command==='transfer'&&!stars.length)throw Error('H3 transfer requires authenticated peers')
+ if(options.command==='transfer'){if(!stars.length)throw Error('H3 transfer requires authenticated peers');await ownerRoot(resolve(homedir(),options.root??'.leofcoin/h3-lfc'))}
  if(options.command==='node')await runH3WalletCli({command:'account',positionals:[],root:options.root,passwordFile:options.passwordFile,chainId,httpPort:false,wsPort:false,shell:false})
  globalThis.pubsub=new PubSub()
  const recordStorage=await openNativeCertifiedRecordStorage(join(resolve(homedir(),options.root??'.leofcoin/h3-lfc'),'certified',g.chainId.slice(-128)))

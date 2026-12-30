@@ -57,12 +57,15 @@ test('native transfer submits only durable signed bytes, survives interruption, 
  first.stderr.on('data',d=>error+=d)
  await once(first,'exit')
  assert.match(text,/pending:/,error)
+ const cache=join(root,'certified',g.chainId.slice(-128)),saved=(await readdir(cache)).filter(n=>n.endsWith('.bin')).sort()
+ assert(saved.length>0,'interrupted transfer preserves chain-scoped certified history')
+ const cached=await readFile(join(cache,saved[0])),inode=(await stat(join(cache,saved[0]))).ino
  const outbox=join(root,'h3-transfers'),file=join(outbox,'1.signed'),written=await readFile(file,'utf8')
  assert.equal((await stat(file)).mode&0o077,0)
  const tx=verifyH3Transfer(validatePqH3Genesis(encodePqH3Genesis(g),g.chainId),Buffer.from(written,'base64'));assert.equal(tx.amount,7n);assert.equal(tx.from,sender.selectedAccount)
  // The caller was interrupted before the first peer submit; even if it
  // raced to certification, the retry remains exact and cannot pay twice.
- const pendingBalance=await invoke(['balance',recipient.selectedAccount,...flags])
+ const pendingBalance=await invoke(['balance',recipient.selectedAccount,'--root',root,...flags])
  if(pendingBalance.stdout.includes('balance: 1000 base units')){
   await assert.rejects(invoke(['transfer',recipient.selectedAccount,'8','--root',root,...flags]),/unresolved signed H3 transfer/i)
   await assert.rejects(invoke([...args,'--new-transfer']),/unresolved signed H3 transfer/i)
@@ -73,9 +76,11 @@ test('native transfer submits only durable signed bytes, survives interruption, 
  await writeFile(file,written)
  const retry=await invoke(args);assert(retry.stdout.includes('finalized: '+tx.id),retry.stdout)
  assert.equal(await readFile(file,'utf8'),written)
+ assert.equal((await stat(join(cache,saved[0]))).ino,inode)
+ assert.deepEqual(await readFile(join(cache,saved[0])),cached)
  const duplicate=await invoke(args);assert(duplicate.stdout.includes('finalized: '+tx.id));assert.deepEqual(await readdir(outbox),['1.signed'])
- const balance=await invoke(['balance',recipient.selectedAccount,...flags]);assert.match(balance.stdout,/balance: 1007 base units/)
+ const balance=await invoke(['balance',recipient.selectedAccount,'--root',root,...flags]);assert.match(balance.stdout,/balance: 1007 base units/)
  const repeat=await invoke([...args,'--new-transfer']);assert.match(repeat.stdout,/finalized:/);assert(!repeat.stdout.includes('finalized: '+tx.id))
  assert.deepEqual((await readdir(outbox)).sort(),['1.signed','2.signed'])
- const final=await invoke(['balance',recipient.selectedAccount,...flags]);assert.match(final.stdout,/balance: 1014 base units/)
+ const final=await invoke(['balance',recipient.selectedAccount,'--root',root,...flags]);assert.match(final.stdout,/balance: 1014 base units/)
 })
