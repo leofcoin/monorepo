@@ -12,6 +12,7 @@ import {setTimeout as delay} from 'node:timers/promises'
 import Server from '@netpeer/swarm/server'
 import {createPqH3Genesis,encodePqH3Genesis,validatePqH3Genesis} from '@leofcoin/lib/pq-h3-genesis'
 import {encodeH3Admission,signH3Admission,verifiedH3AdmissionBytes} from '@leofcoin/lib/pq-h3-validator-admission'
+import {encodeH3UnsignedTransfer,signH3Transfer,verifiedH3TransferBytes} from '@leofcoin/lib/pq-h3-transactions'
 import {makeH3PeerProof,verifyH3PeerProof} from '../packages/node/src/pq-h3-peer/validator-auth.js'
 
 import {resolveH3WalletPackageDir} from '@leofcoin/launch-chain/h3-profile'
@@ -81,13 +82,16 @@ test('normal H3 operator discovers new validator via existing authenticated Swar
  assert.equal((await nodes[4].call('submit '+tx,'admitted')).id,bond.id)
  const state=await poll(s=>s.every(x=>x.membership.committee.includes(candidate.selectedAccount)),'candidate selected')
  assert.equal(state[4].validatorActive,true);assert.equal(state[4].balances[candidate.selectedAccount],'700')
+ const advance=async nonce=>{const action=await signH3Transfer(g,encodeH3UnsignedTransfer({from:wallets[0].selectedAccount,recipient:wallets[1].selectedAccount,amount:1n,nonce,timestamp:Date.now()}),wallets[0]);const path=join(temp,'progress-'+nonce+'.bin');await writeFile(path,verifiedH3TransferBytes(action),{mode:0o600});await nodes[0].call('submit '+path,'admitted')}
  const oldPeer=nodes[4].ready.peerId,stopped=once(nodes[4].child,'exit');nodes[4].child.kill('SIGKILL');await stopped
  nodes[4]=await launch(configs[4]);assert.notEqual(nodes[4].ready.peerId,oldPeer)
+ await poll(s=>s.every(x=>x.connected.length===4),'joined validator reconnected');await advance(1)
  const restarted=await poll(s=>s.every(x=>Number(x.tip.index)>Number(state[4].tip.index))&&s[4].validatorActive===true&&s[4].connected.length===4,'new peer identity reauthenticated after restart')
  assert.equal(restarted[4].balances[candidate.selectedAccount],'700')
  // The server launcher must stay alive with stdin closed (PM2/systemd).
  const previous=nodes[4];const exited=once(previous.child,'exit');previous.child.stdin.write('stop\n');await exited
  nodes[4]=await launch(configs[4],true)
+ await advance(2)
  const deadline=Date.now()+30000
  let headlessStatus
  while(Date.now()<deadline){

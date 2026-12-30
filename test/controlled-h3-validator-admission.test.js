@@ -12,6 +12,7 @@ import {pathToFileURL} from 'node:url'
 import {setTimeout as delay} from 'node:timers/promises'
 import {createPqH3Genesis,encodePqH3Genesis,validatePqH3Genesis} from '@leofcoin/lib/pq-h3-genesis'
 import {encodeH3Admission,signH3Admission,verifiedH3AdmissionBytes} from '@leofcoin/lib/pq-h3-validator-admission'
+import {encodeH3UnsignedTransfer,signH3Transfer,verifiedH3TransferBytes} from '@leofcoin/lib/pq-h3-transactions'
 import {prepareH3AdmissionTestnet,verifyH3PublicTestnet,resolveH3PublicValidators,ADMISSION_PLAN_SCHEMA} from '../scripts/prepare-pq-h3-testnet.js'
 const walletDir=process.env.LEOFCOIN_H3_ADMISSION_WALLET_CANDIDATE,tlsDir=process.env.LEOFCOIN_H3_TLS_CANDIDATE
 test('existing operator CLI: independent five-process pinned PQ TLS admission testnet',{skip:!walletDir||!tlsDir,timeout:100000},async t=>{
@@ -64,9 +65,12 @@ test('existing operator CLI: independent five-process pinned PQ TLS admission te
  assert.equal((await nodes[4].call('submit '+tx,'admitted')).id,bond.id)
  const state=await poll(s=>s.every(x=>x.membership.committee.includes(candidate.selectedAccount)))
  assert.equal(state[4].validatorActive,true);assert.equal(state[4].balances.find(b=>b.peerId===peers[4].peerId).balance,'700')
- const beforeCrash=await poll(s=>s.every(x=>Number(x.tip.index)>=4))
+ const advance=async nonce=>{const action=await signH3Transfer(g,encodeH3UnsignedTransfer({from:wallets[0].selectedAccount,recipient:wallets[1].selectedAccount,amount:1n,nonce,timestamp:Date.now()}),wallets[0]);const path=join(temp,'progress-'+nonce+'.bin');await writeFile(path,verifiedH3TransferBytes(action),{mode:0o600});await nodes[0].call('submit '+path,'admitted')}
+ await advance(1)
+ const beforeCrash=await poll(s=>s.every(x=>Number(x.tip.index)>Number(state[4].tip.index)))
  const stopped=once(nodes[4].child,'exit');nodes[4].child.kill('SIGKILL');await stopped
  nodes[4]=await launch(configs[4])
+ await advance(2)
  const restarted=await poll(s=>s.every(x=>Number(x.tip.index)>Number(beforeCrash[4].tip.index))&&s[4].validatorActive===true)
  assert.equal(restarted[4].balances.find(b=>b.peerId===peers[4].peerId).balance,'700')
  for(const node of nodes)node.child.stdin.write('stop\n')
