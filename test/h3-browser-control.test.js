@@ -14,7 +14,8 @@ import {makeFixture} from '../packages/node/test/pq-h3-peer-fixture.js'
 import {resolveH3WalletPackageDir} from '@leofcoin/launch-chain/h3-profile'
 
 const publicOrigin='https://node.leofcoin.org'
-const optIn=process.env.LEOFCOIN_TEST_NATIVE_GATEWAY==='1'&&process.env.LEOFCOIN_TEST_GATEWAY_PUBLIC==='1'&&Boolean(process.env.CHROME_BIN)
+const optIn=process.env.LEOFCOIN_TEST_NATIVE_GATEWAY==='1'
+const publicRenderer=process.env.LEOFCOIN_TEST_GATEWAY_PUBLIC==='1'&&Boolean(process.env.CHROME_BIN)
 const binary=x=>Buffer.from(x).toString('base64')
 const wait=async(fn,label,ms=30000)=>{const end=Date.now()+ms;while(Date.now()<end){try{const result=await fn();if(result)return result}catch{}await delay(100)}throw Error('Timed out: '+label)}
 function debuggerPipe(child){
@@ -27,7 +28,7 @@ function jpegSize(buffer){
  while(i+9<buffer.length){if(buffer[i++]!==255)throw Error('Invalid JPEG');let marker=buffer[i++];while(marker===255)marker=buffer[i++];if(marker===0xd9||marker===0xda)break;const len=buffer.readUInt16BE(i);if([0xc0,0xc1,0xc2,0xc3].includes(marker))return {height:buffer.readUInt16BE(i+3),width:buffer.readUInt16BE(i+5)};i+=len}
  throw Error('Missing JPEG dimensions')
 }
-test('real local native Browser control denies unauthorized requests and renders HTTPS in paired Chrome Browser tab through node gateway',{skip:!optIn,timeout:150000},async t=>{
+test(publicRenderer?'real local native Browser control denies unauthorized requests and renders HTTPS in paired Chrome Browser tab through node gateway':'actual ordinary H3 Browser control pairing denies unauthorized requests and shuts down without external egress',{skip:!optIn,timeout:150000},async t=>{
  const temp=await realpath(await mkdtemp(join(tmpdir(),'lfc-browser-control-'))),children=[];let star,ui
  const terminate=async child=>{if(child.exitCode!==null||child.signalCode!==null)return;const done=once(child,'exit');child.kill('SIGTERM');const timer=setTimeout(()=>child.kill('SIGKILL'),3000);try{const [code,signal]=await done;return {code,signal}}finally{clearTimeout(timer)}}
  t.after(async()=>{for(const child of children)await terminate(child);if(ui){ui.closeAllConnections();await new Promise(r=>ui.close(r))}await star?.close();await rm(temp,{recursive:true,force:true})})
@@ -47,7 +48,7 @@ test('real local native Browser control denies unauthorized requests and renders
  const [idA,idB]=await Promise.all([firstA.expect(idPattern),firstB.expect(idPattern)]).then(x=>x.map(m=>m[1]))
  await Promise.all([firstA.expect(/verified height: 3; .*synced/),firstB.expect(/verified height: 3; .*synced/)])
  await terminate(firstA.child);await terminate(firstB.child)
- const exit=launch(rootA,['--gateway-exit','--gateway-allow',idB]),reader=launch(rootB,['--gateway-ui','--gateway-chrome',process.env.CHROME_BIN])
+ const exit=launch(rootA,['--gateway-exit','--gateway-allow',idB]),reader=launch(rootB,['--gateway-ui',...(process.env.CHROME_BIN?['--gateway-chrome',process.env.CHROME_BIN]:[])])
  await exit.expect(/Gateway volunteer exit active/)
  const pairingFile=(await reader.expect(/Browser tab pairing file \(private\): ([^\r\n]+)/))[1]
  assert.equal((await stat(pairingFile)).mode&0o077,0)
@@ -66,6 +67,20 @@ test('real local native Browser control denies unauthorized requests and renders
  assert.equal((await post('start',{gateway:idA,url:'http://example.com',width:640,height:480})).status,400)
  assert.equal((await post('start',{gateway:idA,url:'https://example.com',width:9999,height:480})).status,400)
  const staticResponse=await fetch(local+'/');assert.equal(staticResponse.status,200);assert.match(await staticResponse.text(),/Leofcoin/);assert(staticResponse.headers.get('content-security-policy').includes("frame-ancestors 'none'"))
+ // CI always exercises actual normal nodes, local authenticated control,
+ // exact Origin/Host/token denial and lifecycle, with no external egress.
+ // The public TLS renderer/browser run is an explicit separate qualification.
+ if(!publicRenderer){
+  assert.equal((await (await post('state')).json()).active,false)
+  assert.equal((await post('frame')).status,400)
+  assert.equal((await post('input',{kind:'key',key:'Tab'})).status,400)
+  assert.equal((await post('stop')).status,200)
+  assert([exit,reader].every(n=>n.child.exitCode===null&&n.child.signalCode===null))
+  assert.equal((await terminate(reader.child)).code,0)
+  await assert.rejects(fetch(local+'/'));await assert.rejects(stat(pairingFile))
+  assert.equal((await terminate(exit.child)).code,0)
+  return
+ }
  // Native renderer with real public TLS and no debugging listener or sandbox bypass.
  const started=await post('start',{gateway:idA,url:'https://example.com',width:800,height:500})
  assert.equal(started.status,200)

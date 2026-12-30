@@ -1,12 +1,13 @@
 # Optional browser gateway in the normal Leofcoin node
 
-This development branch integrates the independently tested native Peernet
-gateway into the ordinary H3 launcher. It **is not deployed or published**.
-The provider is fail-closed and requires the exact separately qualified
-Peernet gateway package, reserved draft version 4.3.0-h3.3. This branch is
-rebased onto the qualified main transport recovery release (Swarm 0.12.2,
-ordinary Peernet 4.3.0-h3.2). The gateway-specific provider remains a separately
-qualified unpublished candidate until its exact registry pin is available. The ordinary node without gateway options is
+This release candidate integrates the independently tested native Peernet
+gateway into the ordinary H3 launcher. The launcher and node interface are
+not yet deployed or published. The provider is fail-closed and uses the
+exact separately qualified registry Peernet gateway package 4.3.0-h3.3 with
+Swarm 0.12.2. The gateway-only release graph advances the five affected
+packages (lib, workers, chain, endpoints and launch-chain) to their H3.4
+versions while retaining the existing genesis and consensus rules.
+The ordinary node without gateway options is
 unchanged. No separate wallet, manual Peernet process, HTTP backend or
 change to consensus is required.
 
@@ -35,7 +36,7 @@ an isolated local Chromium window while their ordinary Leofcoin node stays
 online. Stop the optional gateway without stopping the chain node. The standalone native browser action opens an isolated Chromium window. The
 ordinary Browser tab described below now offers a verified embedded local
 rendered view instead. A separate Electron shell remains an unqualified
-prototype in the Peernet feature candidate and is not exposed by this launcher.
+prototype in the Peernet gateway package and is not exposed by this launcher.
 
 For noninteractive service startup, equivalent direct flags:
 
@@ -76,7 +77,9 @@ directly in the launcher manifest and update the exact lock graph
 Re-run ordinary node/validator, browser and installed-package qualification.
 Do not promote this source before the independent release gate.
 
-The opt-in integration test exercises two real normal native H3 node
+The release CI explicitly executes the isolated native gateway and private control
+checks without public egress. The additional opt-in public/browser qualification
+exercises two real normal native H3 node
 processes on an isolated certified fixture chain. The same processes own
 their gateway roles, retain their original wallets and independently
 persisted routing IDs, and verify exact certified history and balances over
@@ -163,9 +166,10 @@ renderer is stopped. The Browser tab does not require unlocking a wallet.
 
 The built ordinary Browser tab has an actual Chrome UI regression test for
 pairing, route independence from wallets, navigation, input, mobile layout
-and cleanup. The opt-in `test/h3-browser-control.test.js` starts two actual
+and cleanup. The CI `test/h3-browser-control.test.js` starts two actual
 normal H3 nodes and their authenticated gateway roles, verifies private
-pairing/Host/Origin/token/preflight denials, renders real public HTTPS via
+pairing/Host/Origin/token/preflight denials and cleans up without external
+egress. The separate opt-in public renderer qualification renders real public HTTPS via
 sandboxed local Chrome and displays frames in the actual built Browser tab
 under the exact public HTTPS origin (mapped only in the outer test harness
 to a local synthetic TLS UI fixture), and independently exercises the local

@@ -56,6 +56,23 @@ try {
   const cli = join(temporary, 'node_modules/@leofcoin/launch-chain/exports/cli.js')
   assert.match(run(process.execPath, [cli, '--help'], temporary), /leofcoin node/)
   const installedManifest = JSON.parse(readFileSync(join(temporary, 'node_modules/@leofcoin/launch-chain/package.json'), 'utf8'))
+  assert.equal(installedManifest.dependencies['@leofcoin/peernet'],peernetPin,
+    'native gateway provider must be directly pinned to the same exact Peernet as ordinary chain packages')
+  const gatewaySmoke=run(process.execPath,['--input-type=module','-e',`
+    import assert from 'node:assert/strict'
+    import {mkdir,stat} from 'node:fs/promises'
+    import {join} from 'node:path'
+    import {nodeGatewayPeerId,startNodeBrowserGateway} from '@leofcoin/peernet/gateway-node'
+    const root=join(process.cwd(),'gateway-smoke')
+    await mkdir(root,{mode:0o700})
+    const first=await nodeGatewayPeerId(root),second=await nodeGatewayPeerId(root)
+    assert.match(first,/^pq-peer1:[0-9a-f]{128}$/)
+    assert.equal(first,second)
+    assert.equal((await stat(join(root,'browser-gateway','routing.seed'))).mode&0o077,0)
+    assert.equal(typeof startNodeBrowserGateway,'function')
+    console.log('STANDALONE_GATEWAY_PROVIDER_READY')
+  `],temporary)
+  assert.match(gatewaySmoke,/STANDALONE_GATEWAY_PROVIDER_READY/)
   assert.ok(!installedManifest.dependencies['@leofcoin/pq-wallet'], 'private wallet must be bundled, not fetched from npm')
   assert.ok(!lock.packages['node_modules/@leofcoin/pq-wallet'], 'standalone install cannot depend on a private workspace')
   if (process.platform !== 'win32') {
