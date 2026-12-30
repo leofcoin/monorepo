@@ -6,7 +6,7 @@ import { homedir } from 'node:os'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createInterface } from 'node:readline/promises'
-import { parseCliOptions } from './cli-options.js'
+import { parseCliOptions, validateGatewayOptions } from './cli-options.js'
 import { PQ_NETWORK } from '@leofcoin/lib/pq'
 import { nativeLibraryProject, nativeLibraryTargets, linkedParts, requireApproval } from '@leofcoin/lib/contract-linker'
 import { PQ_CHAIN_ID } from '../pq-defaults.js'
@@ -33,7 +33,8 @@ Options:
   --operator-config <file> Optional existing private H3 operator config
   --initialize            Explicitly initialize a fresh H3 ledger and journal; never reset
   --new-transfer          Explicitly repeat an already finalized identical H3 transfer
-  --gateway               Enable optional browser gateway controls in the normal H3 node
+  --gateway, --gateway-ui Enable optional Browser tab pairing and gateway controls in the normal H3 node
+  --gateway-id            Show the private node's public gateway invitation ID only
   --gateway-exit          Volunteer as an exit (requires explicitly invited --gateway-allow IDs)
   --gateway-client <id>   Use an invited Peernet gateway with this same normal node
   --gateway-allow <id>    Invite a specific authenticated client (repeat for more IDs)
@@ -203,7 +204,6 @@ export const runCli = async (args = process.argv.slice(2)) => {
   const gatewayOptions=Object.keys(options).some(key=>key.startsWith('gateway'))
   if(gatewayOptions){
     if(network!=='leofcoin:pq-research-h3'||options.command!=='node')throw Error('Gateway is an opt-in feature of the normal native H3 node')
-    const {validateGatewayOptions}=await import('./h3-gateway.js')
     validateGatewayOptions(options)
   }
   if (network === 'leofcoin:pq-research-h3') {

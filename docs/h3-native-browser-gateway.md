@@ -3,7 +3,9 @@
 This development branch integrates the independently tested native Peernet
 gateway into the ordinary H3 launcher. It **is not deployed or published**.
 The provider is fail-closed and requires the exact separately qualified
-Peernet gateway package. The ordinary node without gateway options is
+Peernet gateway package, reserved draft version 4.3.0-h3.3. This branch is
+based on the reviewed PR211 head and must be rebased and requalified after
+the final transport recovery release. The ordinary node without gateway options is
 unchanged. No separate wallet, manual Peernet process, HTTP backend or
 change to consensus is required.
 
@@ -29,10 +31,10 @@ gateway stop
 The volunteer explicitly enables exit mode and supplies permitted client
 IDs. The reader's `gateway browse` action selects the volunteer and opens
 an isolated local Chromium window while their ordinary Leofcoin node stays
-online. Stop the optional gateway without stopping the chain node. The
-verified MVP is an isolated Chromium window, **not an embedded web browser**.
-A real browser-in-browser Electron shell is a separate, unqualified prototype
-in the Peernet feature candidate and is not exposed by this launcher.
+online. Stop the optional gateway without stopping the chain node. The standalone native browser action opens an isolated Chromium window. The
+ordinary Browser tab described below now offers a verified embedded local
+rendered view instead. A separate Electron shell remains an unqualified
+prototype in the Peernet feature candidate and is not exposed by this launcher.
 
 For noninteractive service startup, equivalent direct flags:
 
@@ -86,4 +88,91 @@ action (test-only headless wrapper, not enabled by production launcher).
 
 ```sh
 LEOFCOIN_TEST_NATIVE_GATEWAY=1 node --test test/h3-native-browser-gateway.test.js
+```
+
+## Browser tab in the ordinary node interface
+
+This branch additionally implements the ordinary H3 **Browser** tab. It
+renders the selected HTTPS website in a sandboxed Chromium process on
+**your own local native node**, then presents an interactive image in the
+normal web interface. Your volunteer exit only forwards encrypted website
+TLS; it never creates web page screenshots or receives plaintext credentials.
+This is not an iframe, remote exit browser, central backend, or JavaScript
+execution proxy.
+
+When the separately qualified provider and launcher are eventually released:
+
+1. Run your own normal Leofcoin node with the Browser control enabled:
+   `leofcoin node --gateway-ui` (or `leofcoin node --gateway`).
+2. The node prints a **private pairing file path** under its existing node
+   data directory, e.g.
+   `~/.leofcoin/h3-lfc/browser-gateway/pairing-….json`.
+   Open that owner-only file locally and copy its `pairingUrl`. The token
+   is never printed by the node; do not share the file or URL.
+3. In the H3 Browser tab at node.leofcoin.org, paste the private pairing
+   URL and select **Connect node**. The browser may ask permission for
+   local-network access; grant it only to your own trusted node interface.
+   If your browser refuses the connection, open the exact pairing URL in
+   your local browser instead for the same-origin companion.
+4. Enter the public gateway invitation ID of a volunteer who has explicitly
+   allowed your client's public invitation ID. Start browsing. The address
+   bar permits HTTPS port 443 only. Click the displayed webpage, scroll, or
+   type into its selected field; use Stop to close the renderer.
+
+The volunteer starts their ordinary node with
+`leofcoin node --gateway-exit --gateway-allow '<CLIENT_PEER_ID>'`.
+The reader's ordinary node remains online, including when the paired local
+renderer is stopped. The Browser tab does not require unlocking a wallet.
+
+### Local control and renderer boundary
+
+- One ephemeral 256-bit pairing token from an owner-only file, never logged,
+  never in HTTP query/referrer or browser storage. The fragment is stripped
+  by the local companion. Exact Host and Origin checks (the selected
+  loopback origin or `https://node.leofcoin.org`), authenticated POST only
+  for operations, no wildcard CORS/cookies, no public listener. Pairing
+  preflight is restricted to that origin and the authorization/content-type
+  headers. A public HTTPS page cannot access another node or local port.
+- The local Chromium process is spawned with its platform sandbox enabled,
+  isolated temporary profile, mandatory existing local gateway proxy,
+  private child-process CDP pipes (no debugger TCP port), no TLS certificate
+  bypass or arbitrary JavaScript execution API. Non-HTTPS network requests,
+  local targets, permission prompts, popups, downloads, file choosers and
+  clipboard access are blocked or deliberately unsupported. No external
+  navigation fallback. The web interface sends only fixed navigation and
+  limited mouse/scroll/text/key actions.
+- 320–1280 × 240–900 viewport, bounded 512 KiB JPEG frames, 4 KiB command
+  bodies, 3 frames/sec maximum and bounded input/connection/handler rate.
+  Idle renderer expires after 2 minutes and maximum session duration is
+  20 minutes. Stop, lost control, crash, or host shutdown closes the
+  renderer; the pairing file is removed on clean host shutdown. Stale
+  pairing files from a killed host are invalid and may be deleted locally.
+- The embedded view is a bounded screenshot/input browser, not a fully
+  featured local Chrome tab: no audio streaming, file uploads, downloads,
+  browser password manager or clipboard integration. Frames and typed data
+  are in memory between the paired UI and local node;
+  they are not stored or logged by the gateway. The temporary Chromium
+  profile is removed on clean exit. Do not treat this experimental
+  mechanism as anonymity, a leak-proof browser, or a censorship-evasion
+  guarantee. The public UI origin must be trusted by the user; for
+  sensitive use prefer the same-origin local companion and independent
+  review. The volunteer still sees destination metadata and public egress.
+
+### Additional qualification
+
+The built ordinary Browser tab has an actual Chrome UI regression test for
+pairing, route independence from wallets, navigation, input, mobile layout
+and cleanup. The opt-in `test/h3-browser-control.test.js` starts two actual
+normal H3 nodes and their authenticated gateway roles, verifies private
+pairing/Host/Origin/token/preflight denials, renders real public HTTPS via
+sandboxed local Chrome and displays frames in the actual built Browser tab
+under the exact public HTTPS origin (mapped only in the outer test harness
+to a local synthetic TLS UI fixture), and independently exercises the local
+same-origin companion. No weakening of the inner renderer's website TLS
+validation. Host shutdown removes its control listener and pairing file.
+
+```sh
+LEOFCOIN_TEST_NATIVE_GATEWAY=1 LEOFCOIN_TEST_GATEWAY_PUBLIC=1 \
+  CHROME_BIN='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' \
+  node --test test/h3-browser-control.test.js
 ```

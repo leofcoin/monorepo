@@ -12,6 +12,7 @@ export type CliOptions = {
   initialize?: boolean
   newTransfer?: boolean
   gateway?: boolean
+  gatewayUi?: boolean
   gatewayExit?: boolean
   gatewayClient?: string
   gatewayAllow?: string[]
@@ -58,7 +59,8 @@ export const parseCliOptions = (args: string[]): CliOptions => {
     else if (argument === '--operator-config') options.operatorConfig = value(index++, argument)
     else if (argument === '--initialize') options.initialize = true
     else if (argument === '--new-transfer') options.newTransfer = true
-    else if (argument === '--gateway' || argument === '--gateway-id') options.gateway = true
+    else if (argument === '--gateway' || argument === '--gateway-ui') { options.gateway = true; options.gatewayUi = true }
+    else if (argument === '--gateway-id') options.gateway = true
     else if (argument === '--gateway-exit') options.gatewayExit = true
     else if (argument === '--gateway-client') options.gatewayClient = value(index++, argument)
     else if (argument === '--gateway-allow') (options.gatewayAllow ??= []).push(value(index++, argument))
@@ -91,4 +93,16 @@ export const parseCliOptions = (args: string[]): CliOptions => {
   if (stars.length && args.includes('--no-stars')) throw new Error('--star conflicts with --no-stars')
   if (stars.length > 0) options.stars = stars
   return options
+}
+
+const gatewayPeer=(id:unknown)=>typeof id==='string'&&/^pq-peer1:[0-9a-f]{128}$/.test(id)
+const gatewayHttpsAddress=(value:string)=>{if(value.length>2048)throw Error('Enter an HTTPS URL');const url=new URL(value);if(url.protocol!=='https:'||url.username||url.password||url.port&&url.port!=='443')throw Error('Enter an HTTPS URL')}
+export function validateGatewayOptions(o:CliOptions){
+ if(!(o.gateway||o.gatewayExit||o.gatewayClient))throw Error('Use --gateway, --gateway-exit or --gateway-client')
+ if(o.gatewayExit&&o.gatewayClient||o.gatewayClient&&!gatewayPeer(o.gatewayClient))throw Error('Choose one gateway role and an authenticated peer ID')
+ if(o.gatewayExit&&(!o.gatewayAllow?.length||o.gatewayAllow.length>32||new Set(o.gatewayAllow).size!==o.gatewayAllow.length||o.gatewayAllow.some(id=>!gatewayPeer(id)))||o.gatewayAllow&&!o.gatewayExit)throw Error('Gateway exit requires explicit unique --gateway-allow peer IDs')
+ if(o.gatewayBrowser&&!o.gatewayClient||o.gatewayPort!==undefined&&!o.gatewayClient)throw Error('Gateway browser/port requires --gateway-client')
+ if((o.gatewayChrome||o.gatewayUrl)&&!o.gatewayBrowser&&!o.gateway)throw Error('Browser settings require --gateway-browser or --gateway')
+ if(o.gatewayUrl)gatewayHttpsAddress(o.gatewayUrl)
+ if(o.stars?.length===0&&(o.gatewayExit||o.gatewayClient))throw Error('Gateway requires an authenticated discovery Star')
 }
