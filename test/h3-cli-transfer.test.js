@@ -87,9 +87,14 @@ test('native transfer submits only durable signed bytes, survives interruption, 
  await star.close();await delay(6000);star=new Server(starPort);await star.ready
  // The next actual transfer, not a stream of empty blocks, must wake the
  // recovered committee. The signed transaction itself triggers immediate work.
- assert.deepEqual(children.slice(0,4).map(child=>child.pid),validatorPids);assert(children.slice(0,4).every(child=>child.exitCode===null))
+ const assertUnrestartedValidators=()=>{
+  assert.deepEqual(children.slice(0,4).map(child=>child.pid),validatorPids)
+  assert(children.slice(0,4).every(child=>child.exitCode===null&&child.signalCode===null),'all four original validators must still be alive')
+ }
+ assertUnrestartedValidators()
  const repeat=await invoke([...args,'--new-transfer']);assert.match(repeat.stdout,/finalized:/);assert(!repeat.stdout.includes('finalized: '+tx.id))
  assert(Number(repeat.stdout.match(/certified height: (\d+)/)?.[1])>before,'four unrestarted validators advance on the next transfer')
+ assertUnrestartedValidators()
  assert.deepEqual((await readdir(outbox)).sort(),['1.signed','2.signed'])
  const final=await invoke(['balance',recipient.selectedAccount,'--root',root,...flags]);assert.match(final.stdout,/balance: 1014 base units/)
 })

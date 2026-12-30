@@ -90,6 +90,12 @@ jobs:
         timeout-minutes: 5
         run: npm run test:e2e:consensus-runtime
 
+      - name: Verify native H3 transfer after actual Star restart
+        timeout-minutes: 5
+        run: |
+          test -d "${LEOFCOIN_PQ_H3_WALLET_PACKAGE_DIR:?Missing verified installed H3 wallet provider}"
+          node --test test/h3-cli-transfer.test.js
+
       # Keep browser failures visible without preventing the chain's distributed
       # recovery/consensus checks from being executed first.
       - name: Test browser wallet and passkey unlock
@@ -104,3 +110,16 @@ jobs:
           node --test test/shell-ui.test.js
           node scripts/build-pq-h3-peer.js
           H3_PEER_BROWSER_TEST=1 node --test test/pq-h3-peer-browser.test.js
+
+      - name: Verify normal H3 browser admission and reconnect after Star restart
+        timeout-minutes: 6
+        working-directory: packages/node
+        env:
+          H3_ADMISSION_BROWSER_TEST: '1'
+        run: |
+          export CHROME_BIN="$(command -v google-chrome)"
+          test -n "$CHROME_BIN"
+          test -x "$CHROME_BIN"
+          export LEOFCOIN_H3_ADMISSION_WALLET_CANDIDATE="${LEOFCOIN_PQ_H3_WALLET_PACKAGE_DIR:?Missing verified installed H3 wallet provider}"
+          test -d "$LEOFCOIN_H3_ADMISSION_WALLET_CANDIDATE"
+          node --test test/pq-h3-admission-browser.test.js
