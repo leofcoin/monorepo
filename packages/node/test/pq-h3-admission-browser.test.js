@@ -101,10 +101,15 @@ test('normal browser Validator page signs real admission against separately pinn
   await command('append',{bytes:B(await record())})
   await until(()=>js(view+".h3Status?.exitRequested===true"),'exit confirmed')
   assert.equal(await js(view+".h3Status.claimable"),false)
+  // A block-loaded event must never expose a newer height with the previous
+  // certified membership snapshot. Capture both inside the event callback;
+  // the old implementation deterministically reads stale membership before
+  // awaiting snapshotH3, even if a later manual refresh happens to succeed.
+  await js(`(()=>{globalThis.claimProjection=[];pubsub.subscribe('block-loaded',b=>{if(Number(b.index)>=7){const height=chain.lastBlockHeight;chain.validatorStatus(${JSON.stringify(candidate.selectedAccount)}).then(s=>claimProjection.push({height,epoch:String(s.epoch),claimable:s.claimable}),e=>claimProjection.push({height,error:e.message}))}});return true})()`)
   for(let i=4;i<8;i++)await command('append',{bytes:B(await record())})
   await until(()=>js("globalThis.chain.lastBlockHeight>=7"),'browser verifies unbonding epochs')
-  await js(view+".refresh()")
-  await until(()=>js(view+".h3Status?.claimable===true"),'claim enabled after certified delay')
+  await until(()=>js('claimProjection.length>0'),'certified block event projection');assert.deepEqual(await js('claimProjection[0]'),{height:7,epoch:'4',claimable:true},'block height and certified membership must become visible atomically')
+  await until(()=>js(view+".h3Status?.claimable===true"),'claim automatically enabled after certified delay')
   await js("(()=>{const v="+view+";Array.from(v.shadowRoot.querySelectorAll('button')).find(b=>b.textContent.includes('Claim unlocked stake')).click();return true})()")
   const claimQueued=await until(async()=>{const q=await command('queue');return q.length?q[0]:null},'browser-signed claim')
   const claim=verifyH3Transaction(genesis,Buffer.from(await command('take',{tx:claimQueued.id}),'base64'))
