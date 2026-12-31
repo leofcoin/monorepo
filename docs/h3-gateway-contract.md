@@ -74,8 +74,9 @@ provider checks current grants per frame and on bounded sweeps; stale
 quorum evidence, callbacks, forged proofs or revocation fail closed. A
 network-isolated client can retain its original bounded grace until expiry;
 revocation is immediate once locally certified, not an instantaneous global
-guarantee. Signing, expired-outbox recovery and gateway status require
-fresh exact-current-tip quorum evidence. Native client role also closes its local
+guarantee. New tunnel authentication, signing, expired-outbox recovery and gateway
+status require fresh exact-current-tip quorum evidence; only already
+authenticated tunnel authorization may use the original ancestor deadline. Native client role also closes its local
 proxy/browser renderer and clears its frame when authorization disappears.
 Public-IP-only HTTPS policy and tunnel byte/stream/time/rate limits remain
 in the existing provider. No HTTP backend or public control listener is

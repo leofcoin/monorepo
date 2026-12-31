@@ -47,6 +47,7 @@ export async function runH3ObserverCli(options:CliOptions){
  let link,gateway:Awaited<ReturnType<typeof openH3NodeGateway>>,stopped=false
  const root=resolve(homedir(),options.root??'.leofcoin/h3-lfc'),contract=createH3GatewayContractContext(g,replica,root,options.passwordFile)
  const isContractTarget=options.gatewayClient?.startsWith('lfc:')||options.gatewayExit&&!options.gatewayAllow?.length
+ const usesContract=Boolean(isContractTarget||options.gatewayUi)
  let gatewayDeferred=Boolean(isContractTarget)
  const stop=()=>{stopped=true}
  process.once('SIGINT',stop);process.once('SIGTERM',stop)
@@ -67,7 +68,7 @@ export async function runH3ObserverCli(options:CliOptions){
    for(const id of (link?.peers??[]).slice(0,5))try{if(await link.syncFrom(id))syncedCount=replica.count}catch{}
    const synced=syncedCount===replica.count
    if(replica.count>before)deadline=Date.now()+60000
-   if(synced&&replica.tip&&(options.gateway||options.gatewayExit||options.gatewayClient)&&h3GatewayEnabledAt(g,replica.tip.index)){if(contract.needsFreshness()){const evidence=await link?.attestFreshTip();contract.update(evidence);if(evidence&&contract.fresh())process.stdout.write(`Gateway certified quorum: height ${evidence.index}\n`)}if(gatewayDeferred&&contract.fresh()){gatewayDeferred=false;gateway=await openH3NodeGateway(options,root,stars,Boolean(options.genesisFile&&options.experimentalPqNetwork),contract)}}
+   if(synced&&replica.tip&&usesContract&&h3GatewayEnabledAt(g,replica.tip.index)){if(contract.needsFreshness()){const evidence=await link?.attestFreshTip();contract.update(evidence);if(evidence&&contract.fresh())process.stdout.write(`Gateway certified quorum: height ${evidence.index}\n`)}if(gatewayDeferred&&contract.fresh()){gatewayDeferred=false;gateway=await openH3NodeGateway(options,root,stars,Boolean(options.genesisFile&&options.experimentalPqNetwork),contract)}}
    if(gatewayDeferred&&Date.now()>deadline)throw Error('No active fresh certified gateway contract')
    if(!synced&&process.stderr.isTTY&&Date.now()-lastProgressAt>=2000){lastProgressAt=Date.now();process.stderr.write(link?.peers.length?`Verifying certified history: ${replica.count} records; ${link.peers.length} peers\n`:'Waiting for compatible authenticated peers…\n')}
    if(replica.tip){

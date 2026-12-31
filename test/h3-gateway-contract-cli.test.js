@@ -71,6 +71,8 @@ test('ordinary H3 CLI registers wallet grants, discovers exit without routing ID
  await reader.wait(/verified height: .*synced/,15000)
  const heights=()=>[...reader.output().matchAll(/verified height: (\d+)/g)].map(m=>Number(m[1])),beforeHeartbeat=Math.max(...heights());assert(Number.isSafeInteger(beforeHeartbeat))
  await wait(()=>Math.max(...heights())>beforeHeartbeat,'healthy certified idle heartbeat',42000)
+ const heartbeatHeight=Math.max(...heights()),quorumHeight=node=>Math.max(...[...node.output().matchAll(/Gateway certified quorum: height (\d+)/g)].map(m=>Number(m[1])))
+ await wait(()=>quorumHeight(reader)>=heartbeatHeight&&quorumHeight(exit)>=heartbeatHeight,'fresh current quorum renewed across heartbeat',18000)
  const afterHeartbeat=await connectProxy(port);sockets.push(afterHeartbeat.socket);assert.match(afterHeartbeat.status,/200/);afterHeartbeat.socket.destroy()
  assert.equal(reader.child.exitCode,null);assert.equal(exit.child.exitCode,null)
  // Keep two authenticated live validators and other stale history-serving
