@@ -1,4 +1,4 @@
-export { toBigInt, getBigInt, formatUnits, parseUnits } from 'ethers/utils'
+export { toBigInt, getBigInt, formatUnits, parseUnits } from './units.js'
 
 export { jsonStringifyBigInt, jsonParseBigInt } from '@vandeurenglenn/proto-array/utils'
 
