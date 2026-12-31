@@ -5,7 +5,7 @@ import {encodeValue,decodeValue} from '@leofcoin/binary'
 import {ml_dsa87} from '@noble/post-quantum/ml-dsa.js'
 import {bytesToHex,hexToBytes} from '@noble/hashes/utils.js'
 import {sha3_512} from '@noble/hashes/sha3.js'
-import {decodePqH3Address,encodePqH3AddressDigest,pqH3BoundPublicKey,pqH3Address} from './pq-h3-address.js'
+import {assertPqH3Address,decodePqH3Address,encodePqH3AddressDigest,pqH3BoundPublicKey,pqH3Address} from './pq-h3-address.js'
 import {assertPinnedPqH3Genesis,H3_GATEWAY_ACCESS_POLICY,type PqH3Genesis} from './pq-h3-genesis.js'
 import {assertPqH3Id,pqH3ContentId,createPqH3SignaturePreimage,pqH3SignatureContext,PQ_H3_NETWORK,PQ_H3_SCHEME,PQ_H3_MAX_TRANSACTION_BYTES,PQ_H3_MAX_BLOCK_TRANSACTIONS,PQ_H3_HEIGHT_LIMIT,PQ_H3_ID_PREFIX} from './pq-h3-profile.js'
 import {publicChainId} from './pq-h3-public-profile.js'
@@ -128,6 +128,14 @@ export function h3GatewayRegistration(genesis:PqH3Genesis,current:H3GatewayRegis
 }
 export function isH3GatewayRegistered(genesis:PqH3Genesis,current:H3GatewayRegistry,owner:string,height:bigint){return !!h3GatewayRegistration(genesis,current,owner,height)}
 export function isH3GatewayAllowed(genesis:PqH3Genesis,current:H3GatewayRegistry,owner:string,client:string,height:bigint){const r=h3GatewayRegistration(genesis,current,owner,height);if(!r)return false;const grant=r.grants[search(r.grants,client,clientOf)];return grant?.client===client&&grant.expiresAt>height}
+/** Wallet-local discovery, not an admission cap. All matches are counted;
+ * callers may display a bounded sorted prefix and enter another wallet. */
+export function h3GatewayAuthorizedOwners(genesis:PqH3Genesis,current:H3GatewayRegistry,client:string,height:bigint,limit=128){
+ validateState(genesis,current);check(h3GatewayEnabledAt(genesis,height),'Gateway contract not active at certified height');assertPqH3Address(client);check(Number.isSafeInteger(limit)&&limit>=0&&limit<=128,'Invalid gateway discovery display limit')
+ const owners:string[]=[];let total=0
+ for(const r of current.registrations){if(r.expiresAt<=height)continue;const grant=r.grants[search(r.grants,client,clientOf)];if(grant?.client!==client||grant.expiresAt<=height)continue;total++;if(owners.length<limit)owners.push(r.owner)}
+ return {owners,total}
+}
 /** Canonical compact state bytes for independent snapshot commitment. The
  * original address checksum is verified before deriving the raw 48-byte key.
  * Registry is not serialized on every request or copied via worker IPC. */

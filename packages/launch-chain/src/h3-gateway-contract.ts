@@ -4,7 +4,7 @@
 import {join,resolve} from 'node:path'
 import {PqH3Wallet} from '@leofcoin/multi-wallet/pq-h3'
 import {assertPqH3Address} from '@leofcoin/lib/pq-h3-address'
-import {h3GatewayEnabledAt,isH3GatewayRegistered,isH3GatewayAllowed,verifyH3GatewayPeerProof,type H3GatewayRegistry} from '@leofcoin/lib/pq-h3-gateway-access'
+import {h3GatewayEnabledAt,h3GatewayAuthorizedOwners,isH3GatewayRegistered,isH3GatewayAllowed,verifyH3GatewayPeerProof,type H3GatewayRegistry} from '@leofcoin/lib/pq-h3-gateway-access'
 import type {PqH3Genesis} from '@leofcoin/lib/pq-h3-genesis'
 import {readBoundedFile} from './pq-profile.js'
 import {ownerRoot,resolveH3WalletPackageDir} from './h3-profile.js'
@@ -49,6 +49,9 @@ export function createH3GatewayContractContext(genesis:PqH3Genesis,replica:Gatew
    if(!closed&&evidence&&verifiedFreshH3Tip(evidence,replica)&&replica.gatewayState())certified=evidence
   },
   fresh(){return !!available(true)},
+  async authorizedOwners():Promise<{fresh:boolean;owners:string[];total:number}>{
+   try{if(!available(true))return {fresh:false,owners:[],total:0};const w=await open(),s=available(true);if(!s)return {fresh:false,owners:[],total:0};return {fresh:true,...h3GatewayAuthorizedOwners(genesis,s.registry,w.selectedAccount,s.index)}}catch{return {fresh:false,owners:[],total:0}}
+  },
   async access(mode:'exit'|'client',target?:string):Promise<GatewayContractAccess>{
    const w=await open(),account=w.selectedAccount,owner=mode==='exit'?account:target!;assertPqH3Address(owner)
    if(mode==='exit'?!registered(owner,true):!allowed(owner,account,true))throw Error('No fresh certified gateway registration/grant for this wallet')

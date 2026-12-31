@@ -77,13 +77,17 @@ test('ordinary H3 CLI registers wallet grants, discovers exit without routing ID
  assert.equal(reader.child.exitCode,null);assert.equal(exit.child.exitCode,null)
  // Keep two authenticated live validators and other stale history-serving
  // observers, but remove a quorum. Old cache sync cannot renew freshness.
- const paused=validators.slice(0,2),beforeMinorityOutbox=(await readdir(outbox)).sort();for(const v of paused)v.child.kill('SIGSTOP')
+ const exitBeforeMinority=exit.output().match(/Gateway certified quorum: height /g)?.length??0,paused=validators.slice(0,2),beforeMinorityOutbox=(await readdir(outbox)).sort();for(const v of paused)v.child.kill('SIGSTOP')
  try{
   const unsignedInMinority=assert.rejects(invoke(args(owner,'gateway','register','--renew')),/Fresh certified H3 quorum required/);const expiredGrace=delay(51000)
   await Promise.all([unsignedInMinority,expiredGrace]);assert.deepEqual((await readdir(outbox)).sort(),beforeMinorityOutbox)
   let stale;try{stale=await connectProxy(port);sockets.push(stale.socket);assert.doesNotMatch(stale.status,/200/)}catch(error){if(stale)throw error}
   assert.equal(reader.child.exitCode,null);assert.equal(exit.child.exitCode,null)
  }finally{for(const v of paused)v.child.kill('SIGCONT')}
+ // A client may reveal its listening proxy before the independent remote exit
+ // recovers its own quorum. Verify exit recovery before asking it to authorize
+ // a new challenge; security must not turn a stale exit into a successful proxy.
+ await wait(()=> (exit.output().match(/Gateway certified quorum: height /g)?.length??0)>exitBeforeMinority,'live exit fresh quorum after minority recovery',25000)
  await stop(reader.child);reader=launch(args(client,'node','--gateway-client',owner.selectedAccount));port=Number((await reader.wait(/local HTTPS proxy: 127\.0\.0\.1:(\d+)/,55000))[1]);const recovered=await connectProxy(port);sockets.push(recovered.socket);assert.match(recovered.status,/200/)
  tls=tlsConnect({socket:recovered.socket,servername:'example.com',rejectUnauthorized:true});sockets.push(tls);await once(tls,'secureConnect');assert(tls.authorized)
  const closed=once(tls,'close');assert.match((await invoke(args(owner,'gateway','revoke',client.selectedAccount))).stdout,/gateway revoke:/)

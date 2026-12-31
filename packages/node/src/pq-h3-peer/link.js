@@ -53,7 +53,7 @@ export function verifiedFreshH3Tip(evidence,replica){
 }
 
 class H3PeerLink {
- #client;#identity;#bus;#listen;#replica;#genesis;#accept;#pending=new Map();#nonces=new Set();#rates=new Map();#busy=false;#closed=false;#validator;#bindings=new Map();#authPending=new Set();#authAt=new Map();#authTimer;#authCursor=0;#signWindow=0;#signCount=0;#batchWindow=0;#batchRecords=0;#freshCursor=0;#freshPending=false
+ #client;#identity;#bus;#listen;#replica;#genesis;#accept;#pending=new Map();#nonces=new Set();#rates=new Map();#busy=false;#closed=false;#validator;#bindings=new Map();#authPending=new Set();#authAt=new Map();#authTimer;#authCursor=0;#signWindow=0;#signCount=0;#batchWindow=0;#batchRecords=0;#freshCursor=0;#freshPending=false;#freshSignWindow=0;#freshSignCount=0;#freshSignPending=0;#freshSignAt=new Map()
  constructor(token,{Client,createIdentity,createProvider,replica,genesisBytes,expectedChainId,stars,allowLoopback,acceptTransfers,validator}){
   if(token!==INTERNAL||!replica||replica.chainId!==expectedChainId)throw Error('Verified dedicated H3 replica required')
   this.#genesis=validatePqH3Genesis(genesisBytes,expectedChainId)
@@ -177,12 +177,18 @@ class H3PeerLink {
     if(++this.#signCount>32)throw Error('Peer proof budget exhausted')
     r=frame(0x84,await makeH3PeerProof(this.#validator.wallet,this.#genesis.chainId,this.peerId,from,p.body))
    }else if(p.kind===9&&this.#validator?.attestCurrentTip&&p.body.length===136){
-    if(now-this.#signWindow>=1000){this.#signWindow=now;this.#signCount=0}
-    if(++this.#signCount>32)throw Error('Peer proof budget exhausted')
+    // Freshness calls serialize with consensus and access a durable journal;
+    // never allow an unbounded queue or starve regular validator peer auth.
+    if(this.#freshSignPending>=2)throw Error('H3 freshness signer busy')
+    if(now-this.#freshSignWindow>=1000){this.#freshSignWindow=now;this.#freshSignCount=0}
+    for(const [id,at] of this.#freshSignAt)if(now-at>=1000||!this.#client.getPeer(id)?.connected)this.#freshSignAt.delete(id)
+    const previous=this.#freshSignAt.get(from)
+    if(previous!==undefined&&now-previous<1000||previous===undefined&&this.#freshSignAt.size>=128||this.#freshSignCount>=16)throw Error('H3 freshness request budget exhausted')
+    this.#freshSignAt.set(from,now);this.#freshSignCount++
     const index=BigInt(wideCount(p.body.subarray(0,8))),id=PQ_H3_ID_PREFIX+'block:'+bytesToHex(p.body.subarray(8,72)),nonce=p.body.subarray(72)
     const challenge=h3FreshTipChallenge(this.#genesis.chainId,index,id,nonce)
-    const proof=await this.#validator.attestCurrentTip(index,id,()=>makeH3PeerProof(this.#validator.wallet,this.#genesis.chainId,this.peerId,from,challenge))
-    r=frame(0x89,proof)
+    this.#freshSignPending++
+    try{const proof=await this.#validator.attestCurrentTip(index,id,()=>makeH3PeerProof(this.#validator.wallet,this.#genesis.chainId,this.peerId,from,challenge));r=frame(0x89,proof)}finally{this.#freshSignPending--}
    }else if(p.kind===3&&this.#validator){
     const tx=verifyH3Transaction(this.#genesis,p.body)
     const result=await this.#validator.submit(p.body)
@@ -264,7 +270,7 @@ class H3PeerLink {
   if(![1,2].includes(response[0])||response.length!==1)throw Error('Unexpected peer admission receipt')
   return {id:tx.id,queued:true,finalized:false,durable:false}
  }
- async close(){if(this.#closed)return;this.#closed=true;clearInterval(this.#authTimer);this.#bus?.unsubscribe('peer:data',this.#listen);this.#bindings.clear();this.#authAt.clear();this.#pending.clear();this.#nonces.clear();this.#rates.clear();try{await this.#client.close()}finally{this.#identity.destroy()}}
+ async close(){if(this.#closed)return;this.#closed=true;clearInterval(this.#authTimer);this.#bus?.unsubscribe('peer:data',this.#listen);this.#bindings.clear();this.#authAt.clear();this.#pending.clear();this.#nonces.clear();this.#rates.clear();this.#freshSignAt.clear();try{await this.#client.close()}finally{this.#identity.destroy()}}
 }
 const INTERNAL=Symbol('explicit H3 peer link')
 /** Local composition boundary. Browser and native entry points import the exact
