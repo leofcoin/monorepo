@@ -142,4 +142,4 @@ jobs:
           test -x "$CHROME_BIN"
           export LEOFCOIN_H3_ADMISSION_WALLET_CANDIDATE="${LEOFCOIN_PQ_H3_WALLET_PACKAGE_DIR:?Missing verified installed H3 wallet provider}"
           test -d "$LEOFCOIN_H3_ADMISSION_WALLET_CANDIDATE"
-          node --test test/pq-h3-admission-browser.test.js
+          node --test --test-concurrency=1 test/pq-h3-admission-browser.test.js test/pq-h3-contract-browser.test.js
