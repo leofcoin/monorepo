@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {parseCliOptions,validateGatewayOptions,normalizeGatewayPeerId,displayGatewayPeerId} from '../exports/cli-options.js'
+import {parseCliOptions,validateGatewayOptions,normalizeGatewayPeerId,displayGatewayPeerId,shouldOpenGatewayCompanion} from '../exports/cli-options.js'
 const a='pq-peer1:'+'a'.repeat(128),b='pq-peer1:'+'b'.repeat(128),wallet='lfc:8AVDNDrXqxbJLpGUnDvxCvtRiWbpNC7MggTJ3b874tb94gpQEtAgHW9LsYH6xrGdQ3XdLvG'
 test('ordinary H3 gateway roles are opt-in and invitations/browser options are explicit',()=>{
  assert(!Object.keys(parseCliOptions(['node'])).some(key=>key.startsWith('gateway')))
@@ -28,4 +28,13 @@ test('peer: presentation alias preserves exact canonical digest and duplicate ch
  const exit=parseCliOptions(['node','--gateway-exit','--gateway-allow',alias,'--gateway-allow',b]);validateGatewayOptions(exit);assert.deepEqual(exit.gatewayAllow,[a,b])
  assert.throws(()=>validateGatewayOptions(parseCliOptions(['node','--gateway-exit','--gateway-allow',alias,'--gateway-allow',a])))
  const account=parseCliOptions(['node','--gateway-client',wallet]);validateGatewayOptions(account);assert.equal(account.gatewayClient,wallet)
+})
+
+test('automatic companion opener is explicit, interactive and desktop only',()=>{
+ const ui=parseCliOptions(['node','--gateway-ui'])
+ assert(shouldOpenGatewayCompanion(ui,'darwin',true,true,true))
+ assert(shouldOpenGatewayCompanion(ui,'linux',true,true,true))
+ for(const args of [[ui,'linux',true,true,false],[ui,'darwin',false,true,true],[ui,'darwin',true,false,true],[ui,'win32',true,true,true],
+  [parseCliOptions(['node','--gateway-ui','--no-shell']),'darwin',true,true,true],[parseCliOptions(['node','--gateway']),'darwin',true,true,true],[parseCliOptions(['node','--gateway-ui','--gateway-exit']),'darwin',true,true,true]])
+  assert(!shouldOpenGatewayCompanion(...args))
 })

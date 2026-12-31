@@ -8,7 +8,7 @@ import {createInterface} from 'node:readline'
 import {openBrowserControl} from './h3-browser-control.js'
 import {assertPqH3Address} from '@leofcoin/lib/pq-h3-address'
 import type {H3GatewayContractContext,GatewayContractAccess} from './h3-gateway-contract.js'
-import {validateGatewayOptions,normalizeGatewayPeerId,displayGatewayPeerId,type CliOptions} from './cli-options.js'
+import {validateGatewayOptions,normalizeGatewayPeerId,displayGatewayPeerId,shouldOpenGatewayCompanion,type CliOptions} from './cli-options.js'
 const version='4.3.0-h3.4'
 const isAccount=(value:unknown)=>{try{assertPqH3Address(value);return true}catch{return false}}
 const isTarget=(value:unknown)=>Boolean(normalizeGatewayPeerId(value))||isAccount(value)
@@ -72,7 +72,12 @@ export async function openH3NodeGateway(options:CliOptions,root:string,stars:str
  try{
   if(options.gatewayExit)await start('exit',options.gatewayAllow??[])
   if(options.gatewayClient){await start('client',[options.gatewayClient],options.gatewayPort);if(options.gatewayBrowser)await browse()}
-  if(options.gatewayUi)control=await openBrowserControl({root,peerId,chrome:options.gatewayChrome,role:()=>({mode:handle?.mode??'inactive',gateway:clientPeer}),
+  if(options.gatewayUi)control=await openBrowserControl({root,peerId,chrome:options.gatewayChrome,
+   autoOpen:shouldOpenGatewayCompanion(options,process.platform,Boolean(process.stdin.isTTY),Boolean(process.stdout.isTTY),Boolean(process.env.DISPLAY||process.env.WAYLAND_DISPLAY)),
+   // Context owner supplies only current certified wallet grants. Optional
+   // method supports the preactivation checkpoint and legacy static roles.
+   authorizedOwners:()=> (contract as (H3GatewayContractContext&{authorizedOwners?:()=>Promise<{fresh:boolean;owners:string[];total:number}>})|undefined)?.authorizedOwners?.()??Promise.resolve({fresh:false,owners:[],total:0}),
+   role:()=>({mode:handle?.mode??'inactive',gateway:clientPeer}),
    async startClient(id){id=normalizeGatewayPeerId(id)??id;if(handle){if(handle.mode!=='client'||clientPeer!==id||!handle.port)throw Error('Stop the previous gateway role');return {port:handle.port,owned:false}}const opened=await start('client',[id]);if(!opened.port)throw Error('Gateway proxy unavailable');return {port:opened.port,owned:true}},
    async stopClient(){if(handle?.mode==='client')await stop()},runExclusive})
   if(options.gateway&&options.shell&&process.stdin.isTTY){

@@ -2,7 +2,8 @@ import { LitElement, css, html } from 'lit'
 import { customElement, state } from 'lit/decorators.js'
 import { viewPolish } from './view-polish.js'
 
-type BrowserState = { peerId: string; active: boolean; url: string; width: number; height: number; mode: string }
+type GatewayOwners = {fresh:boolean;owners:string[];total:number}
+type BrowserState = { peerId: string; active: boolean; url: string; width: number; height: number; mode: string; gateways:GatewayOwners }
 type BrowserInput = { kind: 'click'; x: number; y: number } | { kind: 'scroll'; x: number; y: number; deltaX: number; deltaY: number } | { kind: 'text'; text: string } | { kind: 'key'; key: string }
 type Pairing = { origin: string; token: string; link: string }
 const peerId = /^pq-peer1:[0-9a-f]{128}$/
@@ -31,7 +32,10 @@ function parseState(value: unknown): BrowserState {
   const v = value as BrowserState
   if (!v || typeof v !== 'object' || !peerId.test(v.peerId) || typeof v.active !== 'boolean' || typeof v.url !== 'string' || v.url.length > 2048 || !Number.isInteger(v.width) || !Number.isInteger(v.height) || v.width < 0 || v.height < 0 || v.width > 1280 || v.height > 900 || (v.active && (v.width < 320 || v.height < 240))) throw Error('Invalid local browser state')
   if (!['inactive','exit','client'].includes(v.mode)) throw Error('Invalid local browser mode')
-  return { peerId: v.peerId, active: v.active, url: httpsAddress(v.url) ?? '', width: v.width, height: v.height, mode: v.mode }
+  const g=v.gateways
+  const gateways:GatewayOwners=g?.fresh===true&&Array.isArray(g.owners)&&g.owners.length<=20&&g.owners.every(o=>typeof o==='string'&&gatewayWallet.test(o))&&new Set(g.owners).size===g.owners.length&&Number.isSafeInteger(g.total)&&g.total>=g.owners.length
+    ?{fresh:true,owners:g.owners,total:g.total}:{fresh:false,owners:[],total:0}
+  return { peerId: v.peerId, active: v.active, url: httpsAddress(v.url) ?? '', width: v.width, height: v.height, mode: v.mode, gateways }
 }
 async function boundedBody(response: Response, max: number): Promise<Uint8Array> {
   const length = response.headers.get('content-length')
@@ -61,6 +65,9 @@ export class BrowserView extends LitElement {
   @state() accessor connecting = false
   @state() accessor busy = false
   @state() accessor gateway = ''
+  @state() accessor starting = false
+  @state() accessor cancelling = false
+  #selectedCertified = ''
   @state() accessor address = 'https://example.com'
   @state() accessor remote: BrowserState | null = null
   @state() accessor frame = ''
@@ -89,7 +96,12 @@ export class BrowserView extends LitElement {
     .connection-card { display:grid; gap:12px; padding:20px; }
     .connection-card h2 {margin:0;font-size:17px;}
     .control-row { display:flex; gap:8px; align-items:end; min-width:0; }
+    .control-row:has(#certified-gateways){flex-wrap:wrap;}
+    .control-row:has(#certified-gateways) .manual,.control-row:has(#certified-gateways) .muted{flex-basis:100%;}
     .control-row label {flex:1; min-width:0; font-size:12px; }
+    .control-row select { width:100%;margin-top:5px;font:inherit;min-height:42px;border-radius:8px; }
+    .manual {font-size:12px;min-width:0; }
+    .manual input {width:100%;box-sizing:border-box;}
     .control-row input { margin:5px 0 0; box-sizing:border-box; width:100%; }
     .control-row button {flex:none; min-width:90px;}
     .status-line {font-size:12px; line-height:1.55; overflow-wrap:anywhere;}
@@ -120,7 +132,7 @@ export class BrowserView extends LitElement {
     this.#abort?.abort(); this.#abort = null; this.#frames = 0; this.#lastFrameAt = 0; this.#touch = null
     if (this.#pollTimer) clearTimeout(this.#pollTimer)
     this.#pollTimer = null; this.#pair = null; this.#inputs = []; this.#inputRunning = false
-    this.paired = false; this.connecting = false; this.busy = false; this.remote = null; this.localFallback = false
+    this.paired = false; this.connecting = false; this.busy = false; this.starting=false; this.cancelling=false; this.#selectedCertified='';this.gateway=''; this.remote = null; this.localFallback = false
     this.#clearFrame()
     const input = this.renderRoot?.querySelector<HTMLInputElement>('#pairing')
     if (input) input.value = ''
@@ -134,7 +146,7 @@ export class BrowserView extends LitElement {
     const request = new AbortController()
     const abort = () => request.abort()
     controller.signal.addEventListener('abort', abort, { once: true })
-    const timeout = setTimeout(abort, frame ? 7000 : op === 'start' ? 65000 : 35000)
+    const timeout = setTimeout(abort, frame ? 7000 : op === 'start' || op === 'stop' ? 65000 : 35000)
     try {
       const response = await fetch(`${pair.origin}/api/${op}`, { method:'POST', headers: { Authorization:`Bearer ${pair.token}`, 'Content-Type':'application/json' }, body:JSON.stringify(body), mode:'cors', credentials:'omit', cache:'no-store', redirect:'error', referrerPolicy:'no-referrer', signal:request.signal })
       if (!response.ok) throw Error('Local request rejected')
@@ -152,6 +164,11 @@ export class BrowserView extends LitElement {
   #apply(value: BrowserState, forceAddress = false) {
     const changed = this.remote?.url !== value.url
     this.remote = value
+    const list=value.gateways
+    if(!value.active){
+      if(this.#selectedCertified&&(!list.fresh||!list.owners.includes(this.#selectedCertified))){if(this.gateway===this.#selectedCertified)this.gateway='';this.#selectedCertified=''}
+      if(!this.gateway&&list.fresh&&list.total===1&&list.owners.length===1){this.gateway=list.owners[0];this.#selectedCertified=this.gateway}
+    }
     if (value.url && (forceAddress || (changed && this.shadowRoot?.activeElement?.id !== 'browser-address'))) this.address = value.url
     if (!value.active) { this.#clearFrame(); this.#inputs = []; ++this.#frameEpoch }
   }
@@ -177,17 +194,32 @@ export class BrowserView extends LitElement {
     if (!this.paired || this.busy) return
     const epoch = this.#epoch
     this.busy = true; this.error = ''; this.#inputs = []; ++this.#frameEpoch
+    if(op==='start'){this.starting=true;this.cancelling=false;this.message='Finding and authenticating the gateway. The first connection can take a moment…'}
     try {
       const value = await this.#request(op, body) as BrowserState
-      if (epoch !== this.#epoch) return
+      if (epoch !== this.#epoch || this.cancelling) return
       this.#apply(value, true); this.message = success
-    } catch { if (epoch === this.#epoch) this.error = 'The local node did not complete that action. Check the node and gateway invitation; there is no direct browsing fallback.' }
-    finally { if (epoch === this.#epoch) { this.busy = false; this.#schedulePoll(0) } }
+    } catch { if (epoch === this.#epoch && !this.cancelling) this.error = 'The local node did not complete that action. Check the node and gateway invitation; there is no direct browsing fallback.' }
+    finally { if (epoch === this.#epoch && !this.cancelling) { this.starting=false;this.busy = false; this.#schedulePoll(0) } }
+  }
+  async #cancelStart(){
+    if(!this.starting||this.cancelling)return
+    this.cancelling=true;this.message='Cancelling the connection…'
+    const epoch=this.#epoch
+    try{const value=await this.#request('stop') as BrowserState;if(epoch===this.#epoch){this.#apply(value,true);this.message='Connection cancelled.'}}
+    catch{if(epoch===this.#epoch)this.error='Cancellation could not be confirmed. Retry Stop or close the local node.'}
+    finally{if(epoch===this.#epoch){this.starting=false;this.cancelling=false;this.busy=false;this.#schedulePoll(0)}}
+  }
+  #chooseGateway(event:Event){
+    const value=(event.target as HTMLSelectElement).value
+    if(value&&this.remote?.gateways.fresh&&this.remote.gateways.owners.includes(value)){this.gateway=value;this.#selectedCertified=value}
+    else if(!value){this.gateway='';this.#selectedCertified=''}
   }
   #start(event: Event) {
     event.preventDefault()
     const entered = this.gateway.trim(), gateway = canonicalPeer(entered)??entered, url = httpsAddress(this.address)
     if (!peerId.test(gateway) && !gatewayWallet.test(gateway)) { this.error = 'Enter the registered gateway wallet address or invited static peer ID.'; return }
+    if(this.#selectedCertified&&(!this.remote?.gateways.fresh||!this.remote.gateways.owners.includes(this.#selectedCertified))){this.error='That gateway grant is no longer certified. Select an available gateway.';return}
     if (!url) { this.error = 'Enter an HTTPS website address.'; return }
     const width = Math.round(clamp(this.clientWidth - 48, 360, 1280)), height = clamp(Math.round(width * .67), 480, 850)
     void this.#control('start', {gateway,url,width,height}, 'Local browser running through the invited gateway.')
@@ -294,8 +326,12 @@ export class BrowserView extends LitElement {
         ${!this.paired?html`<p class="muted">Start your native node with <code>leofcoin node --gateway-ui</code> then open the private pairing file path shown in your terminal and paste its pairingUrl here. Never share that link.</p>
           <form class="control-row" @submit=${this.#connect}><label>Pairing link<input id="pairing" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="http://127.0.0.1:…/#…" ?disabled=${this.connecting}></label><button ?disabled=${this.connecting}>${this.connecting?'Connecting…':'Connect node'}</button></form>
           ${this.localFallback?html`<button class="secondary" @click=${this.#openCompanion}>Open local browser companion ↗</button>`:''}`:html`
-          <span class="peer">Your static peer ID (optional): ${displayPeer(this.remote?.peerId??'')}</span>
-          <form class="control-row" @submit=${this.#start}><label>Gateway wallet or static peer ID<input id="gateway-id" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="137" placeholder="lfc:… or peer:…" .value=${this.gateway} @input=${(e:Event)=>this.gateway=(e.target as HTMLInputElement).value} ?disabled=${active||this.busy}></label><button ?disabled=${active||this.busy}>Start browser</button><button type="button" class="secondary" ?disabled=${!active||this.busy} @click=${()=>this.#control('stop',{},'Browser stopped.')}>Stop</button><button type="button" class="secondary" ?disabled=${this.busy} @click=${this.#disconnect}>Disconnect</button></form>`}
+          <form class="control-row" @submit=${this.#start}><label>Available gateways
+           <select id="certified-gateways" .value=${this.#selectedCertified} @change=${this.#chooseGateway} ?disabled=${active||this.busy||!this.remote?.gateways.fresh}><option value="">${!this.remote?.gateways.fresh?'Waiting for certified gateways…':this.remote.gateways.owners.length?'Choose a gateway':'No current wallet grants'}</option>${(this.remote?.gateways.owners??[]).map(owner=>html`<option value=${owner} title=${owner} ?selected=${owner===this.#selectedCertified}>${owner.slice(0,13)}…${owner.slice(-8)}</option>`)}</select>
+           </label><button ?disabled=${active||this.busy||!this.gateway}>Start browser</button><button type="button" class="secondary" ?disabled=${this.starting?this.cancelling:!active||this.busy} @click=${()=>this.starting?this.#cancelStart():this.#control('stop',{},'Browser stopped.')}>${this.starting?'Cancel':'Stop'}</button><button type="button" class="secondary" ?disabled=${this.busy} @click=${this.#disconnect}>Disconnect</button>
+
+           <p class="muted">${this.remote?.gateways.fresh?(this.remote.gateways.total>this.remote.gateways.owners.length?'More grants exist; enter the registered wallet manually below.':'Only current certified grants for your wallet are shown.'):'Waiting for the local node to certify current gateway access. Static invitations still work.'}</p>
+           <details class="manual" ?open=${!this.remote?.gateways.owners.length||Boolean(this.gateway&&!this.#selectedCertified)}><summary>Manual wallet or static invitation (optional)</summary><div class="peer">Your static peer ID: ${displayPeer(this.remote?.peerId??'')}</div><input id="gateway-id" type="text" aria-label="Manual gateway wallet or static peer ID" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="137" placeholder="lfc:… or peer:…" .value=${this.#selectedCertified?'':this.gateway} @input=${(e:Event)=>{this.#selectedCertified='';this.gateway=(e.target as HTMLInputElement).value}} ?disabled=${active||this.busy}></details></form>`}
         <p class="warning">HTTPS only · authenticated gateway · no direct fallback. The page renders in your local Chromium process, not at the exit gateway. Pairing is kept in memory only. Use Stop before leaving this view.</p>
         ${this.message?html`<p class="status-line" role="status">${this.message}</p>`:''}${this.error?html`<p class="error" role="alert">${this.error}</p>`:''}
       </section>

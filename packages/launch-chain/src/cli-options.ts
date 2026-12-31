@@ -14,6 +14,7 @@ export type CliOptions = {
   renewGateway?: boolean
   gateway?: boolean
   gatewayUi?: boolean
+  gatewayAutoOpen?: boolean
   gatewayExit?: boolean
   gatewayClient?: string
   gatewayAllow?: string[]
@@ -61,7 +62,7 @@ export const parseCliOptions = (args: string[]): CliOptions => {
     else if (argument === '--initialize') options.initialize = true
     else if (argument === '--new-transfer') options.newTransfer = true
     else if (argument === '--renew') options.renewGateway = true
-    else if (argument === '--gateway' || argument === '--gateway-ui') { options.gateway = true; options.gatewayUi = true }
+    else if (argument === '--gateway' || argument === '--gateway-ui') { options.gateway = true; options.gatewayUi = true; if(argument==='--gateway-ui')options.gatewayAutoOpen=true }
     else if (argument === '--gateway-id') options.gateway = true
     else if (argument === '--gateway-exit') options.gatewayExit = true
     else if (argument === '--gateway-client') options.gatewayClient = value(index++, argument)
@@ -123,4 +124,10 @@ export function validateGatewayOptions(o:CliOptions){
  if((o.gatewayChrome||o.gatewayUrl)&&!o.gatewayBrowser&&!o.gateway)throw Error('Browser settings require --gateway-browser or --gateway')
  if(o.gatewayUrl)gatewayHttpsAddress(o.gatewayUrl)
  if(o.stars?.length===0&&(o.gatewayExit||o.gatewayClient))throw Error('Gateway requires an authenticated discovery Star')
+}
+
+/** Auto-open only after the user explicitly requests the desktop Browser UI.
+ * Headless services and the existing --gateway shell never launch a window. */
+export function shouldOpenGatewayCompanion(o:CliOptions,platform:string,stdinTTY:boolean,stdoutTTY:boolean,desktopSession:boolean){
+ return !!(o.gatewayAutoOpen&&o.gatewayUi&&o.shell&&!o.gatewayExit&&!o.gatewayBrowser&&stdinTTY&&stdoutTTY&&(platform==='darwin'||platform==='linux'&&desktopSession))
 }

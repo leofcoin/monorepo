@@ -63,7 +63,7 @@ test(publicRenderer?'real local native Browser control denies unauthorized reque
  const preflight=await fetch(local+'/api/pair',{method:'OPTIONS',headers:{Origin:publicOrigin,'Access-Control-Request-Method':'POST','Access-Control-Request-Headers':'authorization,content-type','Access-Control-Request-Private-Network':'true'}})
  assert.equal(preflight.status,204);assert.equal(preflight.headers.get('access-control-allow-origin'),publicOrigin);assert.equal(preflight.headers.get('access-control-allow-private-network'),'true');assert.equal(preflight.headers.get('access-control-allow-credentials'),null)
  const rejected=await fetch(local+'/api/pair',{method:'OPTIONS',headers:{Origin:'https://attacker.example','Access-Control-Request-Method':'POST'}});assert.equal(rejected.status,403)
- const paired=await post('pair');assert.equal(paired.status,200);assert.equal((await paired.json()).active,false)
+ const paired=await post('pair');assert.equal(paired.status,200);const pairedState=await paired.json();assert.equal(pairedState.active,false);assert.deepEqual(pairedState.gateways,{fresh:false,owners:[],total:0})
  assert.equal((await post('start',{gateway:idB.replace(/^pq-peer1:/,'peer:'),url:'https://example.com',width:640,height:480})).status,400)
  assert.equal((await post('start',{gateway:idA,url:'http://example.com',width:640,height:480})).status,400)
  assert.equal((await post('start',{gateway:idA,url:'https://example.com',width:9999,height:480})).status,400)
@@ -97,6 +97,12 @@ test(publicRenderer?'real local native Browser control denies unauthorized reque
  assert.equal((await post('input',{kind:'key',key:'Tab'})).status,200)
  assert.equal((await post('input',{kind:'scroll',x:400,y:250,deltaX:0,deltaY:120})).status,200)
  assert.equal((await post('stop')).status,200)
+ assert.equal((await (await post('state')).json()).active,false)
+ // A cancellation can arrive while a slow start is still authenticating.
+ const pendingStart=post('start',{gateway:idA,url:'https://example.com',width:640,height:480})
+ await delay(25)
+ const cancelled=await post('stop');assert.equal(cancelled.status,200);assert.equal((await cancelled.json()).active,false)
+ assert([200,400].includes((await pendingStart).status))
  assert.equal((await (await post('state')).json()).active,false)
  // Real built Browser tab, public HTTPS origin mapped ONLY in this outer
  // test harness to a local static fixture. The inner renderer has ordinary
@@ -140,8 +146,23 @@ test(publicRenderer?'real local native Browser control denies unauthorized reque
  }
  // Also exercise the actual local fallback, independent of browser LNA policy.
  await cdp('Page.navigate',{url:pairing.pairingUrl},sessionId)
- await wait(()=>evaluate("document.querySelector('#start')&&!document.querySelector('#start').disabled"),'paired same-origin companion')
- await evaluate(`document.querySelector('#gateway').value=${JSON.stringify(idA)};document.querySelector('#start').click();true`)
+ await wait(()=>evaluate("document.querySelector('#gateway')&&!document.querySelector('#gateway').disabled&&document.querySelector('#status').textContent.includes('Paired')"),'paired same-origin companion')
+ // Test the actual same-origin companion's wallet picker with synthetic
+ // certified-list responses only. Every real tunnel still uses native control.
+ const ownerA='lfc:'+'2'.repeat(65),ownerB='lfc:'+'3'.repeat(65)
+ await evaluate(`globalThis.realCompanionFetch=globalThis.fetch;globalThis.ownerFixture={fresh:true,owners:[${JSON.stringify(ownerA)}],total:1};globalThis.fetch=async (url,options)=>{const response=await realCompanionFetch(url,options);if(String(url)==='/api/state'&&response.ok){const state=await response.json();state.gateways=ownerFixture;return new Response(JSON.stringify(state),{headers:{'Content-Type':'application/json'}})}return response};true`)
+ await wait(()=>evaluate(`document.querySelector('#owners').value===${JSON.stringify(ownerA)}`),'single certified owner preselection')
+ assert.equal(await evaluate("document.querySelector('#frame').hidden"),true)
+ await evaluate(`ownerFixture={fresh:true,owners:[${JSON.stringify(ownerA)},${JSON.stringify(ownerB)}],total:2};true`)
+ await wait(()=>evaluate("document.querySelector('#owners').options.length===3"),'multiple certified owners')
+ await evaluate(`const owners=document.querySelector('#owners');owners.value=${JSON.stringify(ownerB)};owners.dispatchEvent(new Event('change'));true`)
+ await wait(()=>evaluate(`document.querySelector('#owners').value===${JSON.stringify(ownerB)}`),'choose certified owner')
+ await evaluate("ownerFixture={fresh:false,owners:[],total:0};true")
+ await wait(()=>evaluate("document.querySelector('#owners').disabled&&document.querySelector('#owners').value===''"),'stale grants cleared')
+ await evaluate("ownerFixture={fresh:true,owners:[],total:0};true")
+ await wait(()=>evaluate("document.querySelector('#owners').textContent.includes('No current wallet grants')"),'no certified grants')
+ await evaluate("globalThis.fetch=realCompanionFetch;true")
+ await evaluate(`document.querySelector('#gateway').value=${JSON.stringify(idA)};document.querySelector('#gateway').dispatchEvent(new Event('input'));document.querySelector('#start').click();true`)
  await wait(()=>evaluate("document.querySelector('#frame')?.naturalWidth>0"),'actual same-origin renderer')
  await evaluate("document.querySelector('#stop').click();true")
  await wait(()=>evaluate("document.querySelector('#frame').hidden"),'local companion stops renderer')
