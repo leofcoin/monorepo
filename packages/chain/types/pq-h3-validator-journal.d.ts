@@ -1,5 +1,6 @@
+import type {H3CheckpointAnchor,H3CheckpointDescriptor,H3CheckpointSignature,h3CheckpointChunks} from '@leofcoin/lib/pq-h3-checkpoint';
 import { type H3ProofSigner } from '@leofcoin/lib/pq-h3-consensus';
-import { PqH3Ledger, type PqH3LedgerBody, type PqH3LedgerPreview } from './pq-h3-ledger.js';
+import { PqH3Ledger, type PqH3LedgerBody, type PqH3LedgerPreview,type PreparedH3Checkpoint } from './pq-h3-ledger.js';
 export type PqH3JournalPhase = 'proposal' | 'prevote' | 'precommit';
 export type PqH3PhaseEvidence = {
     kind: 'prevote' | 'precommit';
@@ -50,5 +51,8 @@ export declare class PqH3ValidatorJournal {
     prevoteNil(): Promise<Uint8Array<ArrayBuffer>>;
     /** Local driver invokes after its quorum-armed prevote timeout. */
     precommitNil(evidence: readonly PqH3PhaseEvidence[]): Promise<Uint8Array<ArrayBuffer>>;
+    signCheckpoint(anchor:H3CheckpointAnchor,prepared?:PreparedH3Checkpoint):Promise<{descriptor:H3CheckpointDescriptor;signature:H3CheckpointSignature;chunks:ReturnType<typeof h3CheckpointChunks>}>;
+    compactFinalized(height:bigint):Promise<{floor:{height:bigint;blockId:string;rosterDigest:string|null};deleted:number;syncBatches:number}>;
+    reclaimFinalizedDisk():Promise<void>;
     close(): Promise<void>;
 }

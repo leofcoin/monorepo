@@ -17,6 +17,7 @@ import {runH3WalletCli,ownerRoot} from './h3-profile.js'
 import {createH3GatewayContractContext} from './h3-gateway-contract.js'
 import {h3GatewayEnabledAt} from '@leofcoin/lib/pq-h3-gateway-access'
 import {runH3Transfer} from './h3-transfer.js'
+import {openNativePeerPairing} from './h3-native-peer-pairing.js'
 import {openH3NodeGateway} from './h3-gateway.js'
 import type {CliOptions} from './cli-options.js'
 export async function runH3ObserverCli(options:CliOptions){
@@ -52,6 +53,7 @@ export async function runH3ObserverCli(options:CliOptions){
  try{[replica,link]=await Promise.all([replicaReady,linkReady])}catch(error){replayActive=false;void replicaReady.then((value:{close():void})=>value.close()).catch(()=>{});void linkReady.then((value:{close():Promise<void>}|undefined)=>value?.close()).catch(()=>{});throw error}
  replayActive=false
  if(tty)process.stderr.write(`Local certified history verified; ${link?.peers.length??0} authenticated peers. Checking for missing records…\n`)
+ let pairing:Awaited<ReturnType<typeof openNativePeerPairing>>|undefined
  let gateway:Awaited<ReturnType<typeof openH3NodeGateway>>,stopped=false
  const root=resolve(homedir(),options.root??'.leofcoin/h3-lfc'),contract=createH3GatewayContractContext(g,replica,root,options.passwordFile)
  const isContractTarget=options.gatewayClient?.startsWith('lfc:')||options.gatewayExit&&!options.gatewayAllow?.length
@@ -63,6 +65,12 @@ export async function runH3ObserverCli(options:CliOptions){
   if(options.command==='transfer'||options.command==='gateway'&&options.positionals[0]!=='status'){await runH3Transfer({options,genesis:g,replica,link,stopped:()=>stopped});return}
   if(options.command==='node'){
    process.stdout.write(`H3 node (read-only, required PQ peer sessions): ${g.chainId}\n`)
+   if(options.nodeUi){
+    if(!link)throw Error('Native peer discovery is required for browser pairing')
+    await ownerRoot(root)
+    pairing=await openNativePeerPairing({root,peerId:link.peerId,chainId:g.chainId})
+    process.stdout.write(`Browser node pairing file (private): ${pairing.pairingFile}\nOpen Settings → Local native node on https://node.leofcoin.org; paste the current pairingUrl from this file.\n`)
+   }
    if(options.gateway||options.gatewayClient||options.gatewayExit){
     const root=resolve(homedir(),options.root??'.leofcoin/h3-lfc');await ownerRoot(root)
     if(!gatewayDeferred)gateway=await openH3NodeGateway(options,root,stars,Boolean(options.genesisFile&&options.experimentalPqNetwork),contract)
@@ -87,5 +95,5 @@ export async function runH3ObserverCli(options:CliOptions){
    if(options.command!=='node'&&Date.now()>deadline)throw Error('No certified H3 history available yet')
    await delay(1000)
   }
- }finally{process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);try{await gateway?.close()}finally{try{await contract.close()}finally{try{await link?.close()}finally{replica.close()}}}}
+ }finally{process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);try{await pairing?.close()}finally{try{await gateway?.close()}finally{try{await contract.close()}finally{try{await link?.close()}finally{replica.close()}}}}}
 }

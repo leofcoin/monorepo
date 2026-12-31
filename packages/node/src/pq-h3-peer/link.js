@@ -2,6 +2,8 @@
  * No arbitrary HTTP/RPC, no wallet keys or validator authority. Star only
  * discovers/relays encrypted records. Each participant independently executes
  * the complete certified prefix. */
+import {encodeValue,decodeValue} from '@leofcoin/binary'
+import {h3LocalCheckpointRootId,openH3CheckpointRoot,verifyH3CheckpointCertificate,advanceH3CheckpointAnchor,verifyH3CheckpointChunk,encodeH3CheckpointCacheBundle,H3_CHECKPOINT_MAX_PROOF_BYTES} from '@leofcoin/lib/pq-h3-checkpoint'
 import {verifyH3Transaction} from '@leofcoin/lib/pq-h3-transactions'
 import {validatePqH3Genesis} from '@leofcoin/lib/pq-h3-genesis'
 import {makeH3PeerProof,verifyH3PeerProof,H3_PEER_PROOF_BYTES,h3FreshTipChallenge,createH3FreshTipCollector} from './validator-auth.js'
@@ -21,6 +23,12 @@ const pair=n=>{if(!Number.isSafeInteger(n)||n<0||n>65535)throw Error('Legacy H3 
 const widePair=n=>{if(!Number.isSafeInteger(n)||n<0||n>H3_PEER_MAX_BLOCKS)throw Error('Invalid H3 cursor');const b=new Uint8Array(8);new DataView(b.buffer).setBigUint64(0,BigInt(n));return b}
 const wideCount=b=>{if(b.length!==8)throw Error('Invalid wide H3 cursor');const n=new DataView(b.buffer,b.byteOffset,b.byteLength).getBigUint64(0);if(n>BigInt(H3_PEER_MAX_BLOCKS))throw Error('H3 cursor outside representable range');return Number(n)}
 const SYNC_BATCH=32, RECORDS_PER_FRAME=8
+const CHECKPOINT_PROOF_BATCH=8,CHECKPOINT_BUDGET=64*1024*1024,checkpointLimits={maxBytes:H3_PEER_RECORD_MAX,maxDepth:10,maxNodes:256}
+const u32=n=>{if(!Number.isSafeInteger(n)||n<0||n>0xffffffff)throw Error('Checkpoint index out of bounds');const b=new Uint8Array(4);new DataView(b.buffer).setUint32(0,n);return b}
+const readU32=b=>new DataView(b.buffer,b.byteOffset,b.byteLength).getUint32(0)
+const checkpointFrame=v=>encodeValue(v,checkpointLimits)
+const checkpointDecode=bytes=>{const value=decodeValue(bytes,checkpointLimits);if(!sameBytes(checkpointFrame(value),bytes))throw Error('Noncanonical checkpoint frame');return value}
+const sameBytes=(a,b)=>a.length===b.length&&a.every((v,i)=>v===b[i])
 // A wide bounded batch is simply a sequence of uint32 lengths and exact
 // certified raw records. No compression, trusted state or new signed bytes.
 export const encodeH3PeerBatch=(records)=>{
@@ -53,7 +61,7 @@ export function verifiedFreshH3Tip(evidence,replica){
 }
 
 class H3PeerLink {
- #client;#identity;#bus;#listen;#replica;#genesis;#accept;#pending=new Map();#nonces=new Set();#rates=new Map();#busy=false;#closed=false;#validator;#bindings=new Map();#authPending=new Set();#authAt=new Map();#authTimer;#authCursor=0;#signWindow=0;#signCount=0;#batchWindow=0;#batchRecords=0;#freshCursor=0;#freshPending=false;#freshSignWindow=0;#freshSignCount=0;#freshSignPending=0;#freshSignAt=new Map()
+ #client;#identity;#bus;#listen;#replica;#genesis;#accept;#pending=new Map();#nonces=new Set();#rates=new Map();#busy=false;#closed=false;#validator;#bindings=new Map();#authPending=new Set();#authAt=new Map();#authTimer;#authCursor=0;#signWindow=0;#signCount=0;#batchWindow=0;#batchRecords=0;#freshCursor=0;#freshPending=false;#freshSignWindow=0;#freshSignCount=0;#freshSignPending=0;#freshSignAt=new Map();#checkpointPending=false;#nextCheckpointAttempt=0;#checkpointWindow=0;#checkpointRequests=0
  constructor(token,{Client,createIdentity,createProvider,replica,replicaReady,genesisBytes,expectedChainId,stars,allowLoopback,acceptTransfers,validator}){
   if(token!==INTERNAL||(!replica&&(!replicaReady||validator||acceptTransfers))||(replica&&replicaReady)||replica&&replica.chainId!==expectedChainId)throw Error('Verified dedicated H3 replica required')
   this.#genesis=validatePqH3Genesis(genesisBytes,expectedChainId)
@@ -179,7 +187,7 @@ class H3PeerLink {
    if(p.kind===1&&p.body.length===0)r=frame(0x81,pair(await this.#replica.count))
    else if(p.kind===6&&p.body.length===0)r=frame(0x86,widePair(await this.#replica.count))
    else if(p.kind===2&&p.body.length===2||p.kind===7&&p.body.length===8){
-    const index=p.kind===2?count(p.body):wideCount(p.body),bytes=await this.#replica.record(index)
+    const index=p.kind===2?count(p.body):wideCount(p.body),bytes=await (this.#replica.archivalRecord?this.#replica.archivalRecord(index):this.#replica.record(index))
     r=bytes?frame(p.kind===2?0x82:0x87,bytes):frame(0xff,Uint8Array.of(1))
    }else if(p.kind===8&&p.body.length===9){
     const index=wideCount(p.body.subarray(0,8)),limit=p.body[8]
@@ -189,12 +197,21 @@ class H3PeerLink {
     this.#batchRecords+=limit
     const count=await this.#replica.count,records=[];let total=0
     for(let i=0;i<limit&&index+i<count;i++){
-     const raw=await this.#replica.record(index+i)
+     const raw=await (this.#replica.archivalRecord?this.#replica.archivalRecord(index+i):this.#replica.record(index+i))
      if(!raw||!(raw instanceof Uint8Array)||!raw.length||raw.length>H3_PEER_RECORD_MAX)throw Error('Missing exact H3 batch record')
      if(total+4+raw.length>H3_PEER_RECORD_MAX)break
      records.push(raw);total+=4+raw.length
     }
     r=records.length?frame(0x88,encodeH3PeerBatch(records)):frame(0xff,Uint8Array.of(1))
+   }else if([10,11,12].includes(p.kind)&&h3LocalCheckpointRootId(this.#genesis)){
+    const bundle=this.#replica.checkpointForPeer?.();if(!bundle)throw Error('Checkpoint artifact unavailable')
+    if(now-this.#checkpointWindow>=1000){this.#checkpointWindow=now;this.#checkpointRequests=0}if(++this.#checkpointRequests>16)throw Error('Checkpoint dispatch budget exhausted')
+    if(p.kind===10&&p.body.length===0)r=frame(0x8a,checkpointFrame(['h3-checkpoint-offer:v1',bundle.root,bundle.proof.height,bundle.proof.id,bundle.proofs.length,bundle.chunks.length,bundle.proof.state.byteLength]))
+    else if(p.kind===11&&p.body.length===69||p.kind===12&&p.body.length===68){
+     if(bytesToHex(p.body.subarray(0,64))!==bundle.proof.id)throw Error('Checkpoint generation changed')
+     const index=readU32(p.body.subarray(64,68));if(p.kind===11){const limit=p.body[68];if(!limit||limit>CHECKPOINT_PROOF_BATCH||index>=bundle.proofs.length)throw Error('Invalid checkpoint proof range');let selected=[];for(const value of bundle.proofs.slice(index,index+limit)){if(selected.reduce((n,x)=>n+x.length,0)+value.length>H3_PEER_RECORD_MAX-1024)break;selected.push(value)}if(!selected.length)throw Error('Checkpoint proof range unavailable');r=frame(0x8b,checkpointFrame(selected))}
+     else {const chunk=bundle.chunks[index];if(!chunk)throw Error('Checkpoint chunk unavailable');r=frame(0x8c,checkpointFrame(chunk))}
+    }else throw Error('Invalid checkpoint request')
    }else if(p.kind===4&&this.#validator&&p.body.length===64){
     if(now-this.#signWindow>=1000){this.#signWindow=now;this.#signCount=0}
     if(++this.#signCount>32)throw Error('Peer proof budget exhausted')
@@ -258,9 +275,39 @@ class H3PeerLink {
     else{const raw=await this.#request(peerId,wide?frame(7,widePair(index)):frame(2,pair(index)),H3_PEER_RECORD_MAX,wide?0x87:0x82);await this.#replica.append(raw)}
     if(this.#replica.count<end)await sleep(150)
    }
+   // Checkpoint transfer is opportunistic and never blocks ordinary sync or
+   // freshness/transaction progress. Unupgraded peers simply refuse it.
+   if(this.#replica.count===total&&h3LocalCheckpointRootId(this.#genesis)&&typeof this.#replica.saveCheckpoint==='function'&&performance.now()>=this.#nextCheckpointAttempt&&!this.#checkpointPending){this.#nextCheckpointAttempt=performance.now()+60000;void this.fetchCheckpoint(peerId).catch(()=>{})}
    // A partial certified prefix is never reported as fully synchronized.
    return this.#replica.count===total?this.#replica.tip:null
   }finally{this.#busy=false}
+ }
+ /** Fully verify each bounded checkpoint proof and chunk before caching.
+  * This is never a new-node fast bootstrap: an existing exact local record
+  * and independently configured root are required. No central endpoint. */
+ async fetchCheckpoint(peerId){
+  const pin=h3LocalCheckpointRootId(this.#genesis);if(!pin||this.#checkpointPending||!this.#replica?.tip||typeof this.#replica.saveCheckpoint!=='function')return false
+  this.#checkpointPending=true
+  try{
+   const offer=checkpointDecode(await this.#request(peerId,frame(10),H3_PEER_RECORD_MAX,0x8a))
+   if(!Array.isArray(offer)||offer.length!==7||offer[0]!=='h3-checkpoint-offer:v1'||typeof offer[2]!=='bigint'||offer[2]<0n||offer[2]>this.#replica.tip.index||typeof offer[3]!=='string'||!/^[0-9a-f]{128}$/.test(offer[3])||!Number.isSafeInteger(offer[4])||offer[4]<1||offer[4]>8192||!Number.isSafeInteger(offer[5])||offer[5]<1||!Number.isSafeInteger(offer[6])||offer[6]<1||offer[6]>CHECKPOINT_BUDGET)throw Error('Invalid bounded checkpoint offer')
+   const [,root,height,id,proofCount,chunkCount,byteLength]=offer
+   if(height<=(this.#replica.savedCheckpointHeight??-1n))return false
+   let anchor=openH3CheckpointRoot(this.#genesis,root,pin),proof,total=0;const proofs=[],chunks=[],idBytes=hexToBytes(id)
+   while(proofs.length<proofCount){
+    if(this.#closed)return false
+    const count=Math.min(CHECKPOINT_PROOF_BATCH,proofCount-proofs.length),batch=checkpointDecode(await this.#request(peerId,frame(11,concat(idBytes,u32(proofs.length),Uint8Array.of(count))),H3_PEER_RECORD_MAX,0x8b))
+    if(!Array.isArray(batch)||!batch.length||batch.length>count)throw Error('Invalid checkpoint proof batch')
+    for(const wire of batch){if(!(wire instanceof Uint8Array)||!wire.length||wire.length>H3_CHECKPOINT_MAX_PROOF_BYTES||(total+=wire.length)>CHECKPOINT_BUDGET)throw Error('Checkpoint proof budget exhausted');proof=verifyH3CheckpointCertificate(anchor,wire);proofs.push(wire);if(proofs.length<proofCount){if(!proof.boundary)throw Error('Unexpected non-boundary checkpoint');anchor=advanceH3CheckpointAnchor(anchor,proof)}}
+    await sleep(160)
+   }
+   if(proof?.id!==id||proof.height!==height||proof.state.byteLength!==byteLength||proof.state.count!==chunkCount)throw Error('Checkpoint offered scope mismatch')
+   for(let index=0;index<chunkCount;index++){
+    if(this.#closed)return false
+    const chunk=checkpointDecode(await this.#request(peerId,frame(12,concat(idBytes,u32(index))),H3_PEER_RECORD_MAX,0x8c));if(chunk?.index!==index)throw Error('Checkpoint chunk index mismatch');verifyH3CheckpointChunk(proof.state,chunk);chunks.push(chunk);await sleep(160)
+   }
+   return await this.#replica.saveCheckpoint(encodeH3CheckpointCacheBundle({root,proofs,chunks}))
+  }finally{this.#checkpointPending=false}
  }
  /** Fresh live evidence from the exact next-height certified roster. Bound
   * concurrent challenges; rotate across connections without requiring IDs. */

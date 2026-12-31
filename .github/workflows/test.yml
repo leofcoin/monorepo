@@ -96,6 +96,27 @@ jobs:
           test -d "${LEOFCOIN_PQ_H3_WALLET_PACKAGE_DIR:?Missing verified installed H3 wallet provider}"
           node --test test/h3-cli-transfer.test.js
 
+      - name: Verify certified state checkpoint, real PQ peers and Chromium restart
+        timeout-minutes: 5
+        env:
+          H3_CHECKPOINT_BROWSER_TEST: '1'
+          PQ_CHROME_NO_SANDBOX: '1'
+        run: |
+          export CHROME_BIN="$(command -v google-chrome)"
+          test -x "$CHROME_BIN"
+          fixture_dir="$(mktemp -d)"
+          trap 'rm -rf "$fixture_dir"' EXIT
+          export LEOFCOIN_H3_CHECKPOINT_BROWSER_FIXTURE_OUTPUT="$fixture_dir/fixture.json"
+          # During staged dependency rollout old wallet 10.1 cannot sign the
+          # new dedicated purpose. Synthetic direct genuine PQ keys exercise
+          # the entire protocol until exact 10.2 is pinned, then require it.
+          wallet_dir="${LEOFCOIN_PQ_H3_WALLET_PACKAGE_DIR:?Missing verified installed H3 wallet provider}"
+          if node -e 'const p=require(process.argv[1]+"/package.json"); process.exit(p.version==="10.2.0"?0:1)' "$wallet_dir"; then
+            export LEOFCOIN_H3_CHECKPOINT_WALLET_CANDIDATE="$wallet_dir"
+          fi
+          node --test --test-concurrency=1 packages/lib/test/pq-h3-checkpoint.test.js packages/chain/test/unit/pq-h3-checkpoint-journal.test.js packages/chain/test/unit/pq-h3-production-policy.test.ts packages/chain/test/unit/pq-h3-journal-compaction.test.ts
+          node packages/node/scripts/fixtures/pq-h3-checkpoint-chrome.mjs
+
       - name: Verify ordinary native H3 gateway and private Browser control (isolated)
         timeout-minutes: 5
         env:

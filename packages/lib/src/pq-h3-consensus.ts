@@ -6,8 +6,10 @@ import {bytesToHex,hexToBytes} from '@noble/hashes/utils.js'
 import {PQ_H3_NETWORK,PQ_H3_SCHEME,PQ_H3_ID_PREFIX,PQ_H3_MAX_BLOCK_TRANSACTIONS,assertPqH3Id,pqH3ContentId,createPqH3SignaturePreimage,pqH3SignatureContext,type PqH3SignaturePurpose} from './pq-h3-profile.js'
 import {assertPinnedPqH3Genesis,pqH3GenesisValidatorKey,type PqH3Genesis} from './pq-h3-genesis.js'
 import {verifiedH3TransactionBytes,type VerifiedH3Transaction} from './pq-h3-transactions.js'
-import {isH3MembershipRoster,type H3MembershipRoster} from './pq-h3-validator-admission.js'
+import {isH3MembershipRoster,restoreH3CheckpointPriorRoster,type H3MembershipRoster} from './pq-h3-validator-admission.js'
 import {pqH3BoundPublicKey} from './pq-h3-address.js'
+import {h3CheckpointCertifiedContext,type VerifiedH3Checkpoint} from './pq-h3-checkpoint.js'
+import {verifyH3Transaction} from './pq-h3-transactions.js'
 export const H3_MAX_BLOCK_BYTES=16*1024,H3_MAX_VOTE_BYTES=8192,H3_MAX_CERTIFICATE_BYTES=32*1024,H3_MAX_BLOCK_TRANSACTIONS=PQ_H3_MAX_BLOCK_TRANSACTIONS
 export const H3_QUORUM=3
 const SIG_BYTES=4627,MAX_COORD=0xffffffffffffffffn,QUORUM=H3_QUORUM
@@ -228,4 +230,17 @@ export function inspectH3Vote(genesis:H3ProofContext,input:Uint8Array):Readonly<
 export function inspectH3UnsignedRoundProposal(genesis:H3ProofContext,scope:H3VoteScope,input:Uint8Array){
  const p=parseRound(genesis,scope,input)
  return Object.freeze({from:p.from,validRound:p.validRound})
+}
+
+/** Old v1 record recovery only after a separately authenticated post-state
+ * quorum bound that exact finalized block. Its own producer/body/finality are
+ * checked independently; ancestry comes from the authenticated checkpoint. */
+export function verifyH3CheckpointParent(genesis:PqH3Genesis,checkpoint:VerifiedH3Checkpoint,record:{block:Uint8Array;round:bigint;certificate:Uint8Array;transactions:readonly Uint8Array[]}){
+ const auth=h3CheckpointCertifiedContext(genesis,checkpoint),context=restoreH3CheckpointPriorRoster(genesis,checkpoint),p=parseH3SignedBlock(context,record.block)
+ const id=pqH3ContentId('block',p.wire,genesis.chainId),h=p.h
+ check(id===auth.blockId&&h.index===auth.height&&Array.isArray(record.transactions)&&record.transactions.length===h.transactionIds.length,'Checkpoint finalized block scope mismatch')
+ const txs=record.transactions.map(raw=>verifyH3Transaction(genesis,raw));check(txs.every((tx,i)=>tx.id===h.transactionIds[i]),'Checkpoint finalized transaction body mismatch')
+ verifyH3RosterSignature(context,h.producer,'producer',p.unsigned,p.sig)
+ const block=Object.freeze({...h,chainId:genesis.chainId,id});blockWire.set(block,p.wire);rememberRoster(context,block)
+ return verifyH3Certificate(context,block,record.round,record.certificate)
 }

@@ -4,14 +4,15 @@
 import {encodeValue,decodeValue} from '@leofcoin/binary'
 import {sha3_512} from '@noble/hashes/sha3.js'
 import {openH3BrowserRecordStorage} from './record-storage.js'
-import {hexToBytes} from '@noble/hashes/utils.js'
+import {h3LocalCheckpointRootId,verifyH3CheckpointCacheBundle} from '@leofcoin/lib/pq-h3-checkpoint'
+import {hexToBytes,bytesToHex} from '@noble/hashes/utils.js'
 import {validatePqH3Genesis} from '@leofcoin/lib/pq-h3-genesis'
 import {assertPqH3Address} from '@leofcoin/lib/pq-h3-address'
 import {verifyH3Transaction,assertH3DeploymentAdmissible} from '@leofcoin/lib/pq-h3-transactions'
 import {h3GatewayEnabledAt,initializeH3GatewayRegistry,applyH3GatewayAccess,advanceH3GatewayRegistry,h3GatewayRegistryDigest} from '@leofcoin/lib/pq-h3-gateway-access'
-import {advanceH3Membership,applyH3Admission,h3MembershipRoster,initializeH3Membership} from '@leofcoin/lib/pq-h3-validator-admission'
-import {verifyH3PrecommitProofForBlockScope,inspectH3BlockIdentity,H3_MAX_BLOCK_BYTES,H3_MAX_CERTIFICATE_BYTES,H3_MAX_BLOCK_TRANSACTIONS} from '@leofcoin/lib/pq-h3-consensus'
-import {PQ_H3_MAX_TRANSACTION_BYTES,PQ_H3_HEIGHT_LIMIT,assertPqH3Id} from '@leofcoin/lib/pq-h3-profile'
+import {advanceH3Membership,applyH3Admission,h3MembershipRoster,initializeH3Membership,restoreH3CheckpointMembership} from '@leofcoin/lib/pq-h3-validator-admission'
+import {verifyH3PrecommitProofForBlockScope,verifyH3CheckpointParent,inspectH3BlockIdentity,inspectH3Block,H3_MAX_BLOCK_BYTES,H3_MAX_CERTIFICATE_BYTES,H3_MAX_BLOCK_TRANSACTIONS} from '@leofcoin/lib/pq-h3-consensus'
+import {PQ_H3_MAX_TRANSACTION_BYTES,PQ_H3_HEIGHT_LIMIT,assertPqH3Id,pqH3ContentId} from '@leofcoin/lib/pq-h3-profile'
 import BinaryWorker from '@leofcoin/workers/binary-worker'
 export const H3_PEER_RECORD_MAX=256*1024,H3_PEER_MAX_BLOCKS=Number(PQ_H3_HEIGHT_LIMIT)
 const limits={maxBytes:H3_PEER_RECORD_MAX,maxDepth:8,maxNodes:64}
@@ -46,7 +47,7 @@ class DedicatedWorker {
   return new DedicatedWorker(await new BinaryWorker(String(url),{type:'module'}))
  }
  request(type,input){
-  if(this.#closed||this.#pending||!['initH3','applyH3','snapshotH3'].includes(type))return Promise.reject(Error('H3 worker unavailable or busy'))
+  if(this.#closed||this.#pending||!['initH3','applyH3','snapshotH3','beginH3CheckpointImport','advanceH3CheckpointImport','appendH3CheckpointChunk','restoreH3Checkpoint'].includes(type))return Promise.reject(Error('H3 worker unavailable or busy'))
   return new Promise((resolve,reject)=>{
    const id=String(++this.#sequence),timer=setTimeout(()=>this.close(Error('H3 verification timeout')),30000)
    this.#pending={id,timer,resolve,reject}
@@ -61,7 +62,7 @@ class DedicatedWorker {
  }
 }
 export class H3PeerReplica {
- #genesis;#worker;#membership;#contracts;#gatewayAccess;#gatewayView;#epochs=new Map();#recordHashes=new Map();#count=0;#storage;#committed=new Set();#nonces=new Map();#tip=null;#closed=false;#busy=false
+ #genesis;#worker;#membership;#contracts;#gatewayAccess;#gatewayView;#epochs=new Map();#recordHashes=new Map();#count=0;#storage;#committed=new Set();#nonces=new Map();#tip=null;#closed=false;#busy=false;#checkpointHeight=-1;#checkpointParent;#checkpointMembership;#archivalIds=[];#checkpointBundle
  constructor(token){if(token!==INTERNAL)throw Error('Create replica through the dedicated initializer')}
  static async open({genesisBytes,expectedChainId,workerURL,recordStorage,onReplayProgress}){
   return H3PeerReplica.#open({genesisBytes,expectedChainId,workerURL,recordStorage,onReplayProgress})
@@ -79,7 +80,16 @@ export class H3PeerReplica {
    if(!Number.isSafeInteger(stored)||stored<0||stored>H3_PEER_MAX_BLOCKS)throw Error('Invalid H3 cached height')
    let reportedAt=performance.now()
    onReplayProgress?.(0,stored)
-   for(let index=0;index<stored;index++){
+   if(stored&&h3LocalCheckpointRootId(replica.#genesis)&&typeof replica.#storage.readCheckpoint==='function'){
+    try{const artifact=await replica.#storage.readCheckpoint();if(artifact)await replica.#restoreCheckpoint(artifact,stored)}catch{
+     // A partial/invalid checkpoint never authorizes state or contaminates
+     // fallback. Discard its worker and independently verify existing history.
+     replica.#worker.close();replica.#worker=await DedicatedWorker.start(workerURL)
+     if(await replica.#worker.request('initH3',{genesis:Uint8Array.from(genesisBytes),expectedChainId})!==true)throw Error('H3 fallback worker init rejected')
+    }
+    if(replica.#count)onReplayProgress?.(replica.#count,stored)
+   }
+   for(let index=replica.#count;index<stored;index++){
     const raw=await replica.#storage.read(index)
     if(!raw)throw Error('Missing H3 cached record')
     await replica.#append(raw,false)
@@ -88,6 +98,83 @@ export class H3PeerReplica {
    return replica
   }
   catch(e){replica.close();throw e}
+ }
+ // The checkpoint quorum authenticates the target block ID, whose canonical
+ // previous-block digest transitively commits the retained header ancestry.
+ // Body IDs commit the exact signed transaction bytes. This walk does NOT
+ // reverify historic PQ producer/finality signatures or execute the VM.
+ #archiveBody(parsed){
+  const signed=decodeValue(parsed.input.block,{maxBytes:H3_MAX_BLOCK_BYTES,maxDepth:8,maxNodes:96}),header=decodeValue(signed[1],{maxBytes:H3_MAX_BLOCK_BYTES,maxDepth:8,maxNodes:96}),ids=header[5]
+  if(!Array.isArray(ids)||ids.length!==parsed.input.transactions.length||ids.some((id,i)=>!(id instanceof Uint8Array)||id.length!==64||pqH3ContentId('transaction',parsed.input.transactions[i],this.#genesis.chainId).slice(-128)!==bytesToHex(id)))throw Error('Checkpoint archive body ID mismatch')
+ }
+ async #verifyArchivedAncestry(height,tipId){
+  const ids=[];let expected=tipId
+  for(let i=height;i>=0;i--){const raw=await this.#storage.read(i),parsed=parseH3PeerRecord(this.#genesis,raw);if(parsed.index!==BigInt(i)||parsed.id!==expected)throw Error('Checkpoint archived ancestry mismatch');this.#archiveBody(parsed);ids[i]=parsed.id;expected=parsed.previousHash}
+  if(expected!=='0x0')throw Error('Checkpoint archived genesis ancestry mismatch');return ids
+ }
+ async #restoreCheckpoint(artifact,stored){
+  const bundle=verifyH3CheckpointCacheBundle(this.#genesis,artifact),{proof,authenticated}=bundle,index=Number(proof.height)
+  if(!Number.isSafeInteger(index)||index<0||index>=stored)throw Error('Checkpoint target not in existing contiguous local history')
+  const record=await this.#storage.read(index),parsed=parseH3PeerRecord(this.#genesis,record)
+  if(parsed.index!==proof.height||parsed.id!==proof.blockId)throw Error('Checkpoint record mismatch')
+  const archivalIds=await this.#verifyArchivedAncestry(index,proof.blockId)
+  const parent=verifyH3CheckpointParent(this.#genesis,proof,parsed.input),membership=restoreH3CheckpointMembership(this.#genesis,proof,authenticated.raw),state=authenticated.state
+  await this.#worker.request('beginH3CheckpointImport',{root:bundle.root})
+  for(const certificate of bundle.proofs)await this.#worker.request('advanceH3CheckpointImport',{certificate})
+  for(const chunk of bundle.chunks)await this.#worker.request('appendH3CheckpointChunk',{chunk})
+  const ack=await this.#worker.request('restoreH3Checkpoint',{record:parsed.input})
+  if(ack?.id!==proof.blockId||ack?.index!==proof.height||ack?.restored!==true)throw Error('Independent checkpoint worker acknowledgement mismatch')
+  const workerSnapshot=await this.#worker.request('snapshotH3'),{gatewayAccessDigest,...rest}=workerSnapshot
+  if(state.gatewayAccess&&(!(gatewayAccessDigest instanceof Uint8Array)||!same(gatewayAccessDigest,h3GatewayRegistryDigest(this.#genesis,state.gatewayAccess)))||!state.gatewayAccess&&gatewayAccessDigest!==undefined||!same(encodeValue(state.gatewayAccess?{...rest,gatewayAccess:state.gatewayAccess}:rest,{maxBytes:64*1024*1024,maxDepth:32,maxNodes:2000000}),authenticated.raw))throw Error('Independent checkpoint state round trip mismatch')
+  // Publish only after both host and worker independently authenticated the
+  // exact state. Historic certificate bytes are not silently considered fresh.
+  this.#membership=membership;this.#contracts=state.contracts;this.#gatewayAccess=state.gatewayAccess
+  this.#committed=new Set(state.committed);this.#nonces=new Map(state.nonces);this.#count=index+1;this.#tip={index:proof.height,id:proof.blockId}
+  this.#checkpointHeight=index;this.#checkpointBundle=bundle;this.#checkpointParent=parent;this.#checkpointMembership=membership;this.#archivalIds=archivalIds;this.#recordHashes.set(index,sha3_512(record));this.#gatewayView=this.#gatewayAccess?Object.freeze({chainId:this.#genesis.chainId,index:proof.height,id:proof.blockId,registry:this.#gatewayAccess}):undefined
+ }
+ get checkpointHeight(){return this.#checkpointHeight}
+ checkpointForPeer(){return this.#checkpointBundle}
+ get savedCheckpointHeight(){return this.#checkpointBundle?.proof.height??-1n}
+ /** Called only after independently authenticated proof+state match the actual
+  * current replica snapshot. Cache writes never change current authority. */
+ async saveCheckpoint(artifact){
+  if(this.#closed||this.#busy||!this.#tip||typeof this.#storage.writeCheckpoint!=='function')throw Error('Checkpoint cache unavailable')
+  this.#busy=true
+  try{const bundle=verifyH3CheckpointCacheBundle(this.#genesis,artifact,this.#checkpointBundle),{proof,authenticated}=bundle
+   const index=Number(proof.height);if(proof.height>this.#tip.index)throw Error('Checkpoint ahead of independently verified local history')
+   const raw=await this.archivalRecord(index),record=parseH3PeerRecord(this.#genesis,raw);if(record.id!==proof.blockId)throw Error('Checkpoint cache differs from retained verified history')
+   verifyH3CheckpointParent(this.#genesis,proof,record.input)
+   if(proof.height===this.#tip.index){const snapshot=await this.#worker.request('snapshotH3'),{gatewayAccessDigest,...rest}=snapshot,actual=this.#gatewayAccess?{...rest,gatewayAccess:this.#gatewayAccess}:rest
+    if(this.#gatewayAccess&&(!(gatewayAccessDigest instanceof Uint8Array)||!same(gatewayAccessDigest,h3GatewayRegistryDigest(this.#genesis,this.#gatewayAccess)))||!same(encodeValue(actual,{maxBytes:64*1024*1024,maxDepth:32,maxNodes:2000000}),authenticated.raw))throw Error('Checkpoint cache differs from independently executed local state')}
+   if(this.#checkpointBundle){const old=this.#checkpointBundle.proof;if(proof.height<old.height||proof.height===old.height&&proof.id!==old.id)throw Error('Checkpoint cache rollback or conflict')}
+   await this.#storage.writeCheckpoint(artifact,{height:index,id:proof.id});this.#checkpointBundle=bundle;return true
+  }finally{this.#busy=false}
+ }
+ /** Older bytes remain available to peers as an UNTRUSTED raw archive, and
+  * recipients still independently check v1 signatures, bodies and ancestry. */
+ async archivalRecord(index){
+  if(this.#closed||!Number.isSafeInteger(index)||index<0||index>=this.#count)return undefined
+  if(index>=this.#checkpointHeight)return this.record(index)
+  const raw=await this.#storage.read(index);if(!raw)return undefined
+  const parsed=parseH3PeerRecord(this.#genesis,raw);if(parsed.index!==BigInt(index)||parsed.id!==this.#archivalIds[index])throw Error('Checkpoint archived record changed');this.#archiveBody(parsed);return raw
+ }
+ /** Explorer projection of checkpoint-authenticated old header/body ancestry.
+  * Reconstruct only small membership transitions for producer identities, and
+  * verify exact nonempty transaction signatures. Individual historic quorum
+  * signer bytes are NOT asserted; only target quorum was freshly verified. */
+ async checkpointHistory(){
+  if(this.#checkpointHeight<0)return undefined
+  let membership=initializeH3Membership(this.#genesis);const rows=[]
+  for(let index=0;index<=this.#checkpointHeight;index++){
+   const record=await this.archivalRecord(index),p=parseH3PeerRecord(this.#genesis,record),context=h3MembershipRoster(this.#genesis,membership,p.index),header=inspectH3Block(context,p.input.block),txs=p.input.transactions.map(b=>verifyH3Transaction(this.#genesis,b))
+   if(header.id!==p.id||txs.some((t,i)=>t.id!==header.transactionIds[i]))throw Error('Checkpoint archive projection body mismatch')
+   if(!this.#epochs.has(membership.epoch))this.#epochs.set(membership.epoch,membership)
+   for(const tx of txs)if(tx.method==='validator-admission')membership=applyH3Admission(this.#genesis,membership,tx,(1n<<256n)-1n).membership
+   membership=advanceH3Membership(this.#genesis,membership,p.index)
+   rows.push({header,txs,sizes:p.input.transactions.map(b=>b.length),size:record.length,signers:index===this.#checkpointHeight?this.#checkpointParent.signers:[],proofSource:index===this.#checkpointHeight?'quorum':'checkpoint-ancestry'})
+  }
+  if(!same(encodeValue(membership),encodeValue(this.#checkpointMembership)))throw Error('Checkpoint archived membership differs from restored verified state')
+  return {rows,parent:this.#checkpointParent}
  }
  get chainId(){return this.#genesis.chainId}
  get tip(){return this.#tip?Object.freeze({...this.#tip}):null}
@@ -105,6 +192,7 @@ export class H3PeerReplica {
  async record(index){
   if(this.#closed||!Number.isSafeInteger(index)||index<0||index>=this.#count)return undefined
   try{
+   if(index<this.#checkpointHeight)return undefined
    const bytes=await this.#storage.read(index)
    if(!bytes||!same(sha3_512(bytes),this.#recordHashes.get(index)))throw Error('Certified H3 cache record changed')
    return bytes

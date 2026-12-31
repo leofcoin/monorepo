@@ -102,6 +102,7 @@ export class ExplorerBlock extends LiteElement {
   render() {
     const block = this.block
     const economics = blockEconomics(block)
+    const checkpointHistory=(block as any)?.proofSource==='checkpoint-ancestry'
     return html`
       <main>
         <nav aria-label="Block navigation">
@@ -129,7 +130,7 @@ export class ExplorerBlock extends LiteElement {
           </header>
           <section class="metrics" aria-label="Block summary">
             <article><span>Transactions</span><strong>${block.transactions.length.toLocaleString()}</strong></article>
-            <article><span>Validators</span><strong>${block.validators.length.toLocaleString()}</strong></article>
+            <article><span>Validators</span><strong>${checkpointHistory?'—':block.validators.length.toLocaleString()}</strong></article>
             <article><span>Fees paid</span><strong title=${`${formatLfc(economics.fees)} LFC`}>${compactLfc(economics.fees)} <small>LFC</small></strong></article>
             <article><span>Minted subsidy</span><strong title=${`${formatLfc(economics.minted)} LFC`}>${compactLfc(economics.minted)} <small>LFC</small></strong></article>
             <article><span>Burned</span><strong title=${`${formatLfc(economics.burned)} LFC`}>${compactLfc(economics.burned)} <small>LFC</small></strong></article>
@@ -163,8 +164,8 @@ export class ExplorerBlock extends LiteElement {
             ${block.transactions.length > PAGE_SIZE ? html`<div class="section-heading"><button ?disabled=${this.transactionsLoading || this.transactionOffset === 0} @click=${() => this.loadTransactions(this.transactionOffset - PAGE_SIZE)}>← Previous transactions</button><span>${this.transactionOffset + 1}–${Math.min(this.transactionOffset + PAGE_SIZE, block.transactions.length)} of ${block.transactions.length}</span><button ?disabled=${this.transactionsLoading || this.transactionOffset + PAGE_SIZE >= block.transactions.length} @click=${() => this.loadTransactions(this.transactionOffset + PAGE_SIZE)}>Next transactions →</button></div>` : ''}
           </section>
           <section class="panel">
-            <div class="section-heading"><h2>Validators</h2><span class="badge">${block.validators.length}</span></div>
-            ${block.validators.length ? html`<ul>${block.validators.map((validator, index) => html`<li>
+            <div class="section-heading"><h2>Validators</h2><span class="badge">${checkpointHistory?'Checkpoint':block.validators.length}</span></div>
+            ${checkpointHistory?html`<p>History authenticated through the certified checkpoint. Individual historical validator signatures were not replayed for this block.</p>`:block.validators.length ? html`<ul>${block.validators.map((validator, index) => html`<li>
               <span class="badge">${index + 1}</span><code title=${displayIdentifier(validator.address)}>${short(validator.address)}</code>
               <button aria-label=${`Copy validator ${index + 1} address`} @click=${() => this.#copy(validator.address, 'Validator address')}>Copy</button>
             </li>`)}</ul>` : html`<div class="empty"><h3>No validators recorded</h3><p>This block has no validator entries.</p></div>`}

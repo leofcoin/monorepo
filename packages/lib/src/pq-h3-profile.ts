@@ -41,7 +41,7 @@ export function pqH3ContentId(kind: PqH3Kind, bytes: Uint8Array, chainId?: strin
 export const PQ_H3_SCHEME = 'ML-DSA-87:pure:h3-research:v1'
 export const PQ_H3_MAX_TRANSACTION_BYTES = 16 * 1024
 export const PQ_H3_MAX_BLOCK_TRANSACTIONS = 8
-const signaturePurposes = ['transaction','producer','proposal','prevote','precommit','round-proposal'] as const
+const signaturePurposes = ['transaction','producer','proposal','prevote','precommit','round-proposal','checkpoint'] as const
 export type PqH3SignaturePurpose = typeof signaturePurposes[number]
 
 /** Full pure ML-DSA message preimage; caller validates the inner message. */
@@ -49,7 +49,7 @@ export function createPqH3SignaturePreimage(purpose: PqH3SignaturePurpose, chain
   bytes: Uint8Array, validatorContract?: string): Uint8Array {
   if (!signaturePurposes.includes(purpose)) throw new TypeError('Invalid H3 signature purpose')
   assertPqH3Id(chainId,'chain')
-  const consensus=purpose==='proposal'||purpose==='prevote'||purpose==='precommit'||purpose==='round-proposal'
+  const consensus=purpose==='proposal'||purpose==='prevote'||purpose==='precommit'||purpose==='round-proposal'||purpose==='checkpoint'
   if (consensus) assertPqH3Id(validatorContract,'contract')
   else if (validatorContract!==undefined) throw new TypeError('Unexpected H3 validator scope')
   if (!(bytes instanceof Uint8Array)||!bytes.length||bytes.length>PQ_H3_MAX_CONTENT_BYTES)

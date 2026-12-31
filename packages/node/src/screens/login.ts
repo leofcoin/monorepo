@@ -1,3 +1,4 @@
+import '../elements/local-native-node.js'
 import { displayIdentifier, compactIdentifier } from '../identifier-display.js'
 import { html, css, LiteElement, property, customElement, map } from '@vandeurenglenn/lite'
 import { render } from 'lit-html'
@@ -162,7 +163,7 @@ export class LoginScreen extends LiteElement {
         this.subline = 'Create a wallet or import one to continue'
       }
       await this.requestRender()
-      if (getSelectedNetwork().key !== 'pq') void this.#probeLocalNode()
+      if (!['pq','h3'].includes(getSelectedNetwork().key)) void this.#probeLocalNode()
       const onClick = async (event) => {
         const nodePreferenceTarget = event.composedPath().find((element: any) => element?.dataset?.nodePreference) as HTMLElement
         if (nodePreferenceTarget) {
@@ -796,6 +797,7 @@ export class LoginScreen extends LiteElement {
         <p class="node-source-heading">${network.label} · Browser node</p>
         <p class="source-note">This network uses a separate PQ wallet. Switch networks to open your classical wallet.</p>
         <code title=${displayIdentifier(network.chainId)}>${compactIdentifier(network.chainId, 15, 8)}</code>
+        ${network.key==='h3'?html`<local-native-node></local-native-node>`:''}
       </section>
     `
     return html`

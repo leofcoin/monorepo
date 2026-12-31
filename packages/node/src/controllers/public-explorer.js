@@ -1,3 +1,4 @@
+import { nativePeerPairingState } from './native-peer-pairing.ts'
 import addresses from '@leofcoin/addresses'
 import { createChainIdentity, verifyChainIdentity } from '@leofcoin/lib/chain-identity'
 import { encodeWire, decodeWire, BINARY_CONTENT_TYPE } from '@leofcoin/binary'
@@ -199,7 +200,11 @@ export async function explorerSystemContracts(source, network = getSelectedNetwo
 export async function getExplorerSource() {
   const network = getSelectedNetwork()
   const preference = getExplorerSourcePreference()
-  const browserSource = () => globalThis.chain ? { kind: 'local', label: 'Your browser node', chain: globalThis.chain, client: globalThis.client,
+  const pairing=nativePeerPairingState()
+  const label=network.key==='h3'&&pairing.peerId
+    ? (['verified','fresh'].includes(pairing.connection)?'Local native node · browser-verified':'Selected native node · awaiting sync')
+    : 'Your browser node'
+  const browserSource = () => globalThis.chain ? { kind: 'local', label, chain: globalThis.chain, client: globalThis.client,
     peernet: globalThis.peernet, transactionStore: globalThis.transactionStore, transactionPoolStore: globalThis.transactionPoolStore } : undefined
   const browser = browserSource()
   if(network.network==='leofcoin:pq-research-h3'){if(browser?.chain.h3)return browser;throw new Error('Wait for the local H3 browser node to start.')}
