@@ -195,3 +195,22 @@ retain the historical `Gateway invitation ID: pq-peer1:…` output. Private
 pairing JSON retains canonical `peerId` for machines and includes `peer`
 as the display alias. The transport namespace, proof/signature bytes and
 persisted routing seed are unchanged.
+
+### Easier desktop Browser startup
+
+An interactive desktop `leofcoin node --gateway-ui` automatically opens
+the protected same-origin local Browser companion using the existing
+loopback-only pairing link. It never prints that private link/token. No
+browser window opens for noninteractive invocations, `--no-shell`, volunteer
+exit mode, or the older `--gateway` shell. If opening fails, the terminal
+still reports the owner-only pairing file path.
+
+Both local companion and paired public Browser tab list only gateway wallet
+owners for which the running node has a current certified grant and exact
+fresh quorum. One available grant is preselected, but **Start browser**
+is always an explicit choice. Stale/unknown/no grants do not authorize a
+connection; manual static invitations remain supported. The first 20
+certified owners are shown with compact labels and an indication if more
+exist; a manual wallet target is independently verified on use. Cancel
+queues a safe stop and cleans up an in-flight browser start; no fallback to
+direct internet browsing is allowed.

@@ -8,6 +8,7 @@ import {randomBytes,timingSafeEqual} from 'node:crypto'
 import {open,unlink} from 'node:fs/promises'
 import {join,dirname} from 'node:path'
 import {once} from 'node:events'
+import {spawn} from 'node:child_process'
 import {writePrivateExclusive} from './pq-profile.js'
 import {browserAddress,browserSize,browserInput,openLocalBrowserRenderer,type LocalBrowserRenderer} from './h3-browser-renderer.js'
 import {companionHtml,companionCss,companionJs} from './h3-browser-companion.js'
@@ -17,7 +18,8 @@ const maxBody=4096
 const peerPattern=/^pq-peer1:[0-9a-f]{128}$/
 const validTarget=(id:unknown)=>{if(normalizeGatewayPeerId(id))return true;try{assertPqH3Address(id);return true}catch{return false}}
 function object(value:unknown,keys:string[]){if(!value||typeof value!=='object'||Object.getPrototypeOf(value)!==Object.prototype||Object.keys(value).length!==keys.length||keys.some(k=>!Object.hasOwn(value,k)))throw Error('Invalid browser control request')}
-type ControlOptions={root:string;peerId:string;chrome?:string;role:()=>{mode:'inactive'|'exit'|'client';gateway?:string};startClient:(id:string)=>Promise<{port:number;owned:boolean}>;stopClient:()=>Promise<void>;runExclusive:<T>(fn:()=>Promise<T>)=>Promise<T>}
+type GatewayOwners={fresh:boolean;owners:string[];total:number}
+type ControlOptions={root:string;peerId:string;chrome?:string;autoOpen?:boolean;authorizedOwners?:()=>Promise<GatewayOwners>;role:()=>{mode:'inactive'|'exit'|'client';gateway?:string};startClient:(id:string)=>Promise<{port:number;owned:boolean}>;stopClient:()=>Promise<void>;runExclusive:<T>(fn:()=>Promise<T>)=>Promise<T>}
 const validAuth=(header:unknown,expected:Buffer)=>typeof header==='string'&&/^Bearer [A-Za-z0-9_-]{43}$/.test(header)&&timingSafeEqual(Buffer.from(header.slice(7)),expected)
 async function body(req:IncomingMessage){
  if(!/^application\/json(?:;\s*charset=utf-8)?$/i.test(req.headers['content-type']??'')||req.headers['content-encoding'])throw Error('Unsupported request')
@@ -36,9 +38,20 @@ const staticFiles=new Map([
 export async function openBrowserControl(options:ControlOptions){
  if(!peerPattern.test(options.peerId))throw Error('Invalid local gateway identity')
  const token=randomBytes(32).toString('base64url'),expected=Buffer.from(token),sockets=new Set<import('node:net').Socket>()
- let renderer:LocalBrowserRenderer|undefined,ownsClient=false,port=0,closed=false,serial=Promise.resolve(),pending=0,closeTask:Promise<void>|undefined
+ let renderer:LocalBrowserRenderer|undefined,ownsClient=false,port=0,closed=false,starting=false,cancelStart=false,serial=Promise.resolve(),pending=0,closeTask:Promise<void>|undefined
  let rateWindow=performance.now(),requests=0,frames=0,lastActivity=0,startedAt=0,expiring=false
- const state=()=>({peerId:options.peerId,mode:options.role().mode,active:Boolean(renderer?.active),url:renderer?.active?renderer.url:'',width:renderer?.active?renderer.width:0,height:renderer?.active?renderer.height:0})
+ const gatewayOwners=async():Promise<GatewayOwners>=>{
+  let timer:ReturnType<typeof setTimeout>|undefined
+  try{
+   const result=await Promise.race([options.authorizedOwners?.()??Promise.resolve({fresh:false,owners:[],total:0}),new Promise<GatewayOwners>(resolve=>{timer=setTimeout(()=>resolve({fresh:false,owners:[],total:0}),2000)})])
+   if(result.fresh!==true||!Array.isArray(result.owners)||result.owners.length>128||!Number.isSafeInteger(result.total)||result.total<result.owners.length)throw Error('Gateway grants unavailable')
+   const owners=[...new Set(result.owners)].sort()
+   if(owners.length!==result.owners.length)throw Error('Invalid gateway grants')
+   for(const owner of owners)assertPqH3Address(owner)
+   return {fresh:true,owners:owners.slice(0,20),total:result.total}
+  }catch{return {fresh:false,owners:[],total:0}}finally{clearTimeout(timer)}
+ }
+ const state=async()=>({peerId:options.peerId,mode:options.role().mode,active:Boolean(renderer?.active),url:renderer?.active?renderer.url:'',width:renderer?.active?renderer.width:0,height:renderer?.active?renderer.height:0,gateways:await gatewayOwners()})
  const stopRenderer=async()=>{const current=renderer;renderer=undefined;await current?.close()}
  const stopOwnedClient=async()=>{try{await stopRenderer()}finally{if(ownsClient){ownsClient=false;await options.stopClient()}}}
  const expiry=()=>Boolean(renderer&&(!renderer.active||performance.now()-lastActivity>120000||performance.now()-startedAt>20*60*1000))
@@ -67,18 +80,20 @@ export async function openBrowserControl(options:ControlOptions){
   if(req.method!=='POST'||!validAuth(req.headers.authorization,expected)){json(res,401,{error:'Pairing required'});return}
   if(performance.now()-rateWindow>=1000){rateWindow=performance.now();requests=0;frames=0}
   if(++requests>30||op==='frame'&&++frames>3||pending>=4){json(res,429,{error:'Browser control busy'});return}
-  pending++
+  pending++;let ownsStart=false
   try{
    const value=await body(req)
+   if(op==='stop'){object(value,[]);if(starting)cancelStart=true}
+   if(op==='start'){if(starting)throw Error('Browser connection already starting');starting=true;ownsStart=true;cancelStart=false;res.once('close',()=>{if(!res.writableEnded&&starting)cancelStart=true})}
    const task=options.runExclusive(async()=>{
     if(closed)throw Error('Browser control closed')
     if(op==='pair'||op==='state'){object(value,[]);if(renderer?.active)lastActivity=performance.now();return state()}
     if(op==='start'){
      object(value,['gateway','url','width','height'])
      const gateway=normalizeGatewayPeerId(value.gateway)??value.gateway
-     if(!validTarget(gateway)||gateway===options.peerId||renderer||options.role().mode==='exit')throw Error('Browser unavailable')
+     if(cancelStart||!validTarget(gateway)||gateway===options.peerId||renderer||options.role().mode==='exit')throw Error('Browser unavailable')
      const address=browserAddress(value.url),size=browserSize(value.width,value.height)
-     try{const proxy=await options.startClient(gateway);ownsClient=proxy.owned;renderer=await openLocalBrowserRenderer({proxyPort:proxy.port,url:address,...size,chrome:options.chrome});startedAt=lastActivity=performance.now();return state()}
+     try{const proxy=await options.startClient(gateway);ownsClient=proxy.owned;if(cancelStart)throw Error('Browser connection cancelled');renderer=await openLocalBrowserRenderer({proxyPort:proxy.port,url:address,...size,chrome:options.chrome});if(cancelStart)throw Error('Browser connection cancelled');startedAt=lastActivity=performance.now();return state()}
      catch(error){await stopOwnedClient();throw error}
     }
     if(op==='stop'){object(value,[]);await stopOwnedClient();return state()}
@@ -96,7 +111,7 @@ export async function openBrowserControl(options:ControlOptions){
    if(Buffer.isBuffer(result)){res.writeHead(200,{'Content-Type':'image/jpeg','Content-Length':result.length});res.end(result)}
    else json(res,200,result)
   }catch{if(!res.destroyed&&!res.headersSent)json(res,400,{error:'Browser control unavailable; no direct fallback'})}
-  finally{pending--}
+  finally{if(ownsStart){starting=false;cancelStart=false}pending--}
  })
  server.maxConnections=12
  server.on('connection',socket=>{sockets.add(socket);socket.on('error',()=>{});socket.once('close',()=>sockets.delete(socket));socket.setTimeout(70000,()=>socket.destroy())})
@@ -112,11 +127,22 @@ export async function openBrowserControl(options:ControlOptions){
   // The token is never printed, even to a TTY. The owner explicitly opens
   // the private pairing file and copies its URL into the Browser tab.
   process.stdout.write('Browser tab pairing file (private): '+pairingFile+'\n')
+  if(options.autoOpen&&/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/#([A-Za-z0-9_-]{43})$/.test(pairingUrl)){
+   const opener=process.platform==='darwin'?'/usr/bin/open':process.platform==='linux'?'/usr/bin/xdg-open':undefined
+   if(opener){
+    // No shell, no URL in logs, no credentials sent to a website. The local
+    // companion removes its private fragment before making any request.
+    const child=spawn(opener,[pairingUrl],{shell:false,stdio:'ignore',detached:true})
+    child.once('error',()=>process.stdout.write('Browser did not open automatically. Open the private pairing file locally.\n'))
+    child.once('exit',code=>{if(code)process.stdout.write('Browser did not open automatically. Open the private pairing file locally.\n')})
+    child.unref()
+   }
+  }
   return Object.freeze({async stopRenderer(){await stopRenderer();ownsClient=false},async close(){
    if(closeTask)return closeTask
-   closed=true;clearInterval(sweep);expected.fill(0)
+   closed=true;cancelStart=true;clearInterval(sweep);expected.fill(0)
    closeTask=(async()=>{for(const socket of sockets)socket.destroy();await new Promise<void>(resolve=>server.close(()=>resolve()));try{await serial;await stopRenderer()}finally{if(pairingFile)await unlink(pairingFile).catch(()=>{})}})()
    return closeTask
   }})
- }catch(error){closed=true;clearInterval(sweep);expected.fill(0);for(const socket of sockets)socket.destroy();server.close();if(pairingFile)await unlink(pairingFile).catch(()=>{});throw error}
+ }catch(error){closed=true;cancelStart=true;clearInterval(sweep);expected.fill(0);for(const socket of sockets)socket.destroy();server.close();if(pairingFile)await unlink(pairingFile).catch(()=>{});throw error}
 }
