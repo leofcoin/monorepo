@@ -12,10 +12,15 @@ import {PQ_H3_HEIGHT_LIMIT} from '../exports/pq-h3-profile.js'
 import {encodePqH3AddressDigest} from '../exports/pq-h3-address.js'
 const wallet=process.env.LEOFCOIN_H3_WALLET_CANDIDATE??process.env.LEOFCOIN_PQ_H3_WALLET_PACKAGE_DIR
 const a='pq-peer1:'+'ab'.repeat(64),b='pq-peer1:'+'cd'.repeat(64),challenge=Buffer.alloc(64,27)
-test('public genesis remains byte-for-byte unchanged and development activation is disabled',()=>{
+test('public genesis remains byte-for-byte unchanged and activates exactly at reviewed epoch height 5300',()=>{
  const raw=Buffer.from(publicGenesisBase64,'base64'),g=validatePqH3Genesis(raw,publicChainId)
  assert.deepEqual(Buffer.from(encodePqH3Genesis(g)),raw)
- assert.equal(g.gatewayPolicy,undefined);assert.equal(G.h3GatewayActivationHeight(g),undefined);assert.equal(G.h3GatewayEnabledAt(g,4096n),false);assert.throws(()=>G.initializeH3GatewayRegistry(g))
+ assert.equal(g.gatewayPolicy,undefined);assert.equal(G.h3GatewayActivationHeight(g),5300n);assert.equal(5300%g.validatorPolicy.epochBlocks,0);assert.equal(G.h3GatewayEnabledAt(g,5299n),false);assert.equal(G.h3GatewayEnabledAt(g,5300n),true);assert.equal(G.h3GatewayEnabledAt(g,5301n),true);assert.deepEqual(G.advanceH3GatewayRegistry(g,G.initializeH3GatewayRegistry(g),5300n).registrations,[]);assert.throws(()=>G.advanceH3GatewayRegistry(g,G.initializeH3GatewayRegistry(g),5299n),/not active/)
+})
+test('exact public activation rejects a genuine signed gateway operation before height 5300 and accepts it at the boundary',{skip:!wallet},async t=>{
+ const {PqH3Wallet}=await import(pathToFileURL(join(wallet,'exports/pq-h3-wallet.js')).href),w=PqH3Wallet.fromSeed(createHash('sha512').update('synthetic-only-public-gateway-boundary').digest(),0);t.after(()=>w.destroy());w.bindChainId(publicChainId)
+ const g=validatePqH3Genesis(Buffer.from(publicGenesisBase64,'base64'),publicChainId),transaction=await G.signH3GatewayAccess(g,G.encodeH3UnsignedGatewayAccess({from:w.selectedAccount,kind:'register',client:null,expiresAt:5400n,nonce:1,timestamp:2}),w),state=G.initializeH3GatewayRegistry(g)
+ assert.equal(verifyH3Transaction(g,G.verifiedH3GatewayAccessBytes(transaction)).id,transaction.id);assert.throws(()=>G.applyH3GatewayAccess(g,state,transaction,5299n),/not active/);const active=G.applyH3GatewayAccess(g,state,transaction,5300n);assert(G.isH3GatewayRegistered(g,active,w.selectedAccount,5300n));assert(!G.isH3GatewayRegistered(g,active,w.selectedAccount,5400n))
 })
 test('gateway wallet registry is signed, private, bounded, expiring, and revocable after activation',{skip:!wallet},async t=>{
  const {PqH3Wallet}=await import(pathToFileURL(join(wallet,'exports/pq-h3-wallet.js')).href)

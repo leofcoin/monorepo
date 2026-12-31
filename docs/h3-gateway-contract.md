@@ -1,8 +1,11 @@
-# Wallet-controlled H3 browser gateway (development candidate)
+# Wallet-controlled H3 browser gateway
 
-**Not activated on the public testnet.** The current public genesis and
-all certified history remain unchanged. The production activation height
-is deliberately `undefined` until a coordinated, reviewed release. Local
+**Scheduled for certified height 5300 on the existing public testnet.**
+The public genesis and all certified history remain unchanged. The
+reviewed epoch-aligned height was selected after observing certified
+height 5018 with all four original validators active. Deploy every active
+validator well before this boundary; requalify a later schedule rather
+than roll out too late or with an unupgraded current roster. Local
 isolated fixtures opt in and exercise activation at certified height 2;
 no separate public network or new public genesis is required or intended.
 
@@ -155,7 +158,7 @@ loopback companion.
   transfers, revocations and finalized transactions are never replaceable.
 - This is a testnet feature, not a production audit or open anonymous VPN.
 
-## Release and activation sequence (not performed)
+## Coordinated release and activation sequence
 
 1. Qualify/publish the canonical wallet's new typed gateway transaction and
    peer-authorization proof as a new version, not altered existing v10.
@@ -168,7 +171,7 @@ loopback companion.
    versions (`lib`, `workers`, `chain`, `endpoints`, `launch-chain`),
    regenerate registry-only lock, build, run native/real-browser/legacy
    compatibility and multi-validator tests; verify packed clean consumer.
-3. Only at rollout readiness, independently read the current actual public
+3. At rollout readiness, independently read the current actual public
    certified height/roster and select a conservative future certified
    activation height. Idle heartbeat is 30 seconds; active transactions can
    finalize immediately and the protocol has no hard minimum real-time block

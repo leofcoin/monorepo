@@ -35,10 +35,10 @@ const search=<T>(values:readonly T[],key:string,get:(x:T)=>string)=>{let lo=0,hi
 const ownerOf=(r:H3GatewayRegistration)=>r.owner,clientOf=(g:H3GatewayGrant)=>g.client
 const kinds=['register','grant','revoke'] as const
 const coord=(x:unknown):x is bigint=>typeof x==='bigint'&&x>=0n&&x<PQ_H3_HEIGHT_LIMIT
-// Deliberately disabled for the EXISTING public genesis in development. A
-// coordinated release must replace this with an independently reviewed future
-// certified height AFTER checking the actual live height and upgrade readiness.
-export const H3_PUBLIC_GATEWAY_ACTIVATION_HEIGHT:bigint|undefined=undefined
+// Existing pinned public chain only. Reviewed at certified height 5018 with
+// four unchanged active validators; epoch-aligned coordinated activation.
+// Genesis, previous block bytes and preactivation state remain unchanged.
+export const H3_PUBLIC_GATEWAY_ACTIVATION_HEIGHT:bigint|undefined=5300n
 export function h3GatewayActivationHeight(genesis:PqH3Genesis):bigint|undefined{
  assertPinnedPqH3Genesis(genesis)
  if(genesis.chainId===publicChainId)return H3_PUBLIC_GATEWAY_ACTIVATION_HEIGHT
