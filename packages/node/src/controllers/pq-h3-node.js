@@ -24,11 +24,15 @@ export async function startH3BrowserNode(){
   if(!globalThis.isSecureContext||window.top!==window)throw Error('A trusted top-level H3 browser is required')
   const genesis=h3Genesis(),pubsub=globalThis.pubsub
   pubsub.publish('node:starting',true)
-  const replica=await H3PeerReplica.open({genesisBytes:raw,expectedChainId:H3_CHAIN_ID,workerURL:new URL('./workers/machine-worker.js',document.baseURI)})
-  let link,closed=false,syncing=false,verifiedState,parent=null,timer
+  let replay={verified:0,total:null,peers:[]},replayActive=true
+  const progress=update=>{if(!replayActive)return;replay={...replay,...update};pubsub.publish('node:local-replay',replay)}
+  progress({})
+  const replicaReady=H3PeerReplica.open({genesisBytes:raw,expectedChainId:H3_CHAIN_ID,workerURL:new URL('./workers/machine-worker.js',document.baseURI),onReplayProgress:(verified,total)=>progress({verified,total})})
+  const linkReady=openH3PeerLink({replicaReady,genesisBytes:raw,expectedChainId:H3_CHAIN_ID,stars:[...publicStars],allowLoopback:!!genesis.validatorPolicy&&publicStars.every(s=>/^ws:\/\/127\.0\.0\.1:[0-9]+$/.test(s)),onDiscovery:peers=>progress({peers})})
+  let replica,link,closed=false,syncing=false,verifiedState,parent=null,timer
   const blocks=[],transactions=new Map(),pending=new Map()
-  try{link=await openH3PeerLink({replica,genesisBytes:raw,expectedChainId:H3_CHAIN_ID,stars:[...publicStars],allowLoopback:!!genesis.validatorPolicy&&publicStars.every(s=>/^ws:\/\/127\.0\.0\.1:[0-9]+$/.test(s))})}
-  catch(e){replica.close();throw e}
+  try{[replica,link]=await Promise.all([replicaReady,linkReady])}
+  catch(e){replayActive=false;void replicaReady.then(value=>value.close()).catch(()=>{});void linkReady.then(value=>value.close()).catch(()=>{});pubsub.publish('node:local-replay',null);throw e}
   const state={chain:'loading',sync:'syncing'}
   const selected=()=>document.querySelector('app-shell')?.wallet?.selectedAccount
   const native=()=>{if(!verifiedState)throw Error('Waiting for certified state');return verifiedState.snapshot.states[genesis.addresses.nativeToken]}
@@ -182,6 +186,7 @@ export async function startH3BrowserNode(){
   const peernet={ledgerNetwork:H3_NETWORK,get id(){return link.peerId},get peerId(){return link.peerId},get selectedAccount(){return selected()},get connections(){return Object.fromEntries(link.peers.map(id=>[id,{connected:true,version:H3_PROTOCOL}]))},get peers(){return Object.entries(peernet.connections)}}
   const client={balances:()=>chain.balances,balanceOf:a=>chain.balanceOf(a),staticCall:(...args)=>chain.staticCall(...args),nativeTransfers:()=>chain.nativeTransfers,nativeBurns:()=>0,nativeMints:()=>0,nativeCalls:()=>chain.nativeCalls,totalContracts:()=>chain.totalContracts,lastBlockHeight:()=>chain.lastBlockHeight,totalTransactions:()=>chain.totalTransactions,totalSize:()=>blocks.reduce((n,b)=>n+b.size,0),transactionsInPool:()=>pending.size,transactionPoolSize:()=>[...pending.values()].reduce((n,p)=>n+p.size,0),peers:()=>peernet.peers,blocks:amount=>chain.getBlocks(Math.max(0,blocks.length-Math.abs(amount)),blocks.length)}
   Object.assign(globalThis,{chain,peernet,client,transactionPoolStore:{keys:async(limit=101)=>[...pending.keys()].slice(0,limit),has:async id=>pending.has(id)}})
+  replayActive=false;pubsub.publish('node:local-replay',null)
   timer=setInterval(()=>void sync(),5000);addEventListener('pagehide',()=>void chain.close(),{once:true})
   await sync();return chain
  })().catch(e=>{globalThis.pubsub?.publish('node:start-error',e.message);throw e}).finally(()=>{startup=undefined})

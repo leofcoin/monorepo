@@ -42,9 +42,17 @@ export async function runH3ObserverCli(options:CliOptions){
  if(options.command==='node')await runH3WalletCli({command:'account',positionals:[],root:options.root,passwordFile:options.passwordFile,chainId,httpPort:false,wsPort:false,shell:false})
  globalThis.pubsub=new PubSub()
  const recordStorage=await openNativeCertifiedRecordStorage(join(resolve(homedir(),options.root??'.leofcoin/h3-lfc'),'certified',g.chainId.slice(-128)))
- if(process.stderr.isTTY)process.stderr.write('Verifying local certified history…\n')
- const replica=await H3PeerReplica.open({genesisBytes:bytes,expectedChainId:g.chainId,recordStorage,workerURL:fileURLToPath(import.meta.resolve('@leofcoin/workers/machine-worker'))})
- let link,gateway:Awaited<ReturnType<typeof openH3NodeGateway>>,stopped=false
+ const tty=process.stderr.isTTY
+ let verified=0,total:number|null=null,peers=0,replayReportAt=0,replayActive=true
+ const reportReplay=(force=false)=>{const now=Date.now();if(replayActive&&tty&&(force||now-replayReportAt>=1000)){replayReportAt=now;process.stderr.write(`Verifying local certified history: ${verified}/${total??'…'} records; ${peers} authenticated peers\n`)}}
+ if(tty)process.stderr.write('Verifying local certified history; discovering authenticated PQ peers…\n')
+ const replicaReady=H3PeerReplica.open({genesisBytes:bytes,expectedChainId:g.chainId,recordStorage,workerURL:fileURLToPath(import.meta.resolve('@leofcoin/workers/machine-worker')),onReplayProgress:(done:number,stored:number)=>{verified=done;total=stored;reportReplay(done===stored)}})
+ const linkReady=stars.length?openH3PeerLink({replicaReady,genesisBytes:bytes,expectedChainId:g.chainId,stars,allowLoopback:Boolean(options.genesisFile&&options.experimentalPqNetwork),onDiscovery:(ids:string[])=>{peers=ids.length;reportReplay()}}):Promise.resolve(undefined)
+ let replica,link
+ try{[replica,link]=await Promise.all([replicaReady,linkReady])}catch(error){replayActive=false;void replicaReady.then((value:{close():void})=>value.close()).catch(()=>{});void linkReady.then((value:{close():Promise<void>}|undefined)=>value?.close()).catch(()=>{});throw error}
+ replayActive=false
+ if(tty)process.stderr.write(`Local certified history verified; ${link?.peers.length??0} authenticated peers. Checking for missing records…\n`)
+ let gateway:Awaited<ReturnType<typeof openH3NodeGateway>>,stopped=false
  const root=resolve(homedir(),options.root??'.leofcoin/h3-lfc'),contract=createH3GatewayContractContext(g,replica,root,options.passwordFile)
  const isContractTarget=options.gatewayClient?.startsWith('lfc:')||options.gatewayExit&&!options.gatewayAllow?.length
  const usesContract=Boolean(isContractTarget||options.gatewayUi)
@@ -52,8 +60,6 @@ export async function runH3ObserverCli(options:CliOptions){
  const stop=()=>{stopped=true}
  process.once('SIGINT',stop);process.once('SIGTERM',stop)
  try{
-  if(process.stderr.isTTY&&stars.length)process.stderr.write('Connecting to authenticated PQ peers…\n')
-  if(stars.length)link=await openH3PeerLink({replica,genesisBytes:bytes,expectedChainId:g.chainId,stars,allowLoopback:Boolean(options.genesisFile&&options.experimentalPqNetwork)})
   if(options.command==='transfer'||options.command==='gateway'&&options.positionals[0]!=='status'){await runH3Transfer({options,genesis:g,replica,link,stopped:()=>stopped});return}
   if(options.command==='node'){
    process.stdout.write(`H3 node (read-only, required PQ peer sessions): ${g.chainId}\n`)

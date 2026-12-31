@@ -54,8 +54,8 @@ export function verifiedFreshH3Tip(evidence,replica){
 
 class H3PeerLink {
  #client;#identity;#bus;#listen;#replica;#genesis;#accept;#pending=new Map();#nonces=new Set();#rates=new Map();#busy=false;#closed=false;#validator;#bindings=new Map();#authPending=new Set();#authAt=new Map();#authTimer;#authCursor=0;#signWindow=0;#signCount=0;#batchWindow=0;#batchRecords=0;#freshCursor=0;#freshPending=false;#freshSignWindow=0;#freshSignCount=0;#freshSignPending=0;#freshSignAt=new Map()
- constructor(token,{Client,createIdentity,createProvider,replica,genesisBytes,expectedChainId,stars,allowLoopback,acceptTransfers,validator}){
-  if(token!==INTERNAL||!replica||replica.chainId!==expectedChainId)throw Error('Verified dedicated H3 replica required')
+ constructor(token,{Client,createIdentity,createProvider,replica,replicaReady,genesisBytes,expectedChainId,stars,allowLoopback,acceptTransfers,validator}){
+  if(token!==INTERNAL||(!replica&&(!replicaReady||validator||acceptTransfers))||(replica&&replicaReady)||replica&&replica.chainId!==expectedChainId)throw Error('Verified dedicated H3 replica required')
   this.#genesis=validatePqH3Genesis(genesisBytes,expectedChainId)
   if(!Array.isArray(stars)||!stars.length||stars.length>3||stars.some(s=>{try{const u=new URL(s);return (u.protocol!=='wss:'&&!(allowLoopback===true&&u.protocol==='ws:'&&['127.0.0.1','localhost'].includes(u.hostname)))||u.username||u.password||u.hash}catch{return true}}))throw Error('Explicit WSS stars required (loopback fixture only exception)')
   if(validator){
@@ -70,7 +70,22 @@ class H3PeerLink {
   this.#listen=msg=>{void this.#receive(msg).catch(()=>{})}
   this.#bus.subscribe('peer:data',this.#listen)
  }
- static async open(options){const p=new H3PeerLink(INTERNAL,options);try{await p.#client.ready;if(p.#validator)p.#authTimer=setInterval(()=>p.#refreshBindings(),400);return p}catch(e){await p.close();throw e}}
+ static async open(options){
+  const p=new H3PeerLink(INTERNAL,options);let progressTimer
+  try{
+   if(options.replicaReady){
+    // Transport-only startup. A partially replayed replica is never attached,
+    // so incoming/outgoing ledger RPCs cannot run during cache verification.
+    if(options.onDiscovery){const report=()=>{try{options.onDiscovery(p.peers)}catch{}};report();progressTimer=setInterval(report,500)}
+    const [replica]=await Promise.all([options.replicaReady,p.#client.ready])
+    if(!replica||replica.closed||replica.chainId!==options.expectedChainId)throw Error('Verified dedicated H3 replica required')
+    p.#replica=replica
+   }else await p.#client.ready
+   if(p.#validator)p.#authTimer=setInterval(()=>p.#refreshBindings(),400)
+   options.onDiscovery?.(p.peers)
+   return p
+  }catch(e){await p.close();throw e}finally{clearInterval(progressTimer)}
+ }
  get peerId(){return this.#client.peerId}
  get peers(){return Object.entries(this.#client.connections).filter(([id,peer])=>validId(id)&&peer.connected===true).map(([id])=>id)}
  /** Only current authenticated Swarm connections and fresh challenge proofs.
@@ -157,6 +172,9 @@ class H3PeerLink {
   }
   let r
   try{
+   // Refuse rather than leave other nodes waiting on a replaying peer. No
+   // partial count, record, transaction, or signature can be returned.
+   if(!this.#replica||this.#replica.closed)throw Error('Local certified replay incomplete')
    const p=parse(data,MAX_TX)
    if(p.kind===1&&p.body.length===0)r=frame(0x81,pair(await this.#replica.count))
    else if(p.kind===6&&p.body.length===0)r=frame(0x86,widePair(await this.#replica.count))
@@ -209,7 +227,7 @@ class H3PeerLink {
   if(!this.#closed&&this.#client.getPeer(from)===peer)await peer.send(r,id)
  }
  async #request(peerId,request,max,kind){
-  if(this.#closed||!validId(peerId))throw Error('H3 link unavailable')
+  if(this.#closed||!this.#replica||this.#replica.closed||!validId(peerId))throw Error('H3 link unavailable')
   const peer=this.#client.getPeer(peerId);if(!peer?.connected)throw Error('Authenticated H3 peer unavailable')
   const response=parse(await peer.request(request),max)
   if(this.#client.getPeer(peerId)!==peer)throw Error('H3 peer rejected or returned incompatible response')
@@ -247,7 +265,7 @@ class H3PeerLink {
  /** Fresh live evidence from the exact next-height certified roster. Bound
   * concurrent challenges; rotate across connections without requiring IDs. */
  async attestFreshTip(){
-  if(this.#closed||this.#freshPending||this.#busy||this.#replica.closed)return undefined
+  if(this.#closed||this.#freshPending||this.#busy||!this.#replica||this.#replica.closed)return undefined
   const tip=this.#replica.tip,startedAt=performance.now();if(!tip||typeof this.#replica.proofContextAt!=='function')return undefined
   const roster=this.#replica.proofContextAt(tip.index+1n),committee=new Set(roster.committee)
   if(committee.size<H3_QUORUM)return undefined

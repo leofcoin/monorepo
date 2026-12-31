@@ -107,6 +107,7 @@ class AppShell extends LiteElement {
 
   @property({ type: Boolean, provides: true })
   accessor nodeStarted = false
+  #localReplay: {verified:number;total:number|null;peers:string[]} | null = null
   @property({ type: String }) accessor browserNodeRole = ''
   @property({ type: Number }) accessor connectedPeers = 0
   @property({ type: Number }) accessor compatiblePeers = 0
@@ -206,7 +207,7 @@ class AppShell extends LiteElement {
       sync: globalThis.chain?.state?.sync, local: this.lastBlockIndex,
       target: this.syncTargetIndex, start: this.syncStartIndex,
       connections: globalThis.peernet?.connections || {}, version: globalThis.chain?.version,
-      resolved: this.totalResolved, loaded: this.totalLoaded })
+      resolved: this.totalResolved, loaded: this.totalLoaded, replay: this.#localReplay })
   }
 
   #resolveNodeReady: (value: boolean) => void
@@ -564,12 +565,18 @@ class AppShell extends LiteElement {
     subscribe('lastBlock', () => this.#refreshCanonicalTip())
     subscribe('node:starting', () => {
       this.nodeStarted = true
+      this.#localReplay = null
       this.nodeStartError = ''
       this.lastBlockIndex = null
       this.syncTargetIndex = null
       this.#refreshNodeStatus()
     })
+    subscribe('node:local-replay', (replay) => {
+      this.#localReplay = replay
+      this.#refreshNodeStatus()
+    })
     subscribe('node:start-error', (message) => {
+      this.#localReplay = null
       this.nodeStartError = String(message)
       this.#refreshNodeStatus()
     })
