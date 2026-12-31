@@ -18,15 +18,15 @@ type GatewayWallet=PqH3Wallet&{authorizeGatewayPeer(role:'owner'|'client',owner:
 export function createH3GatewayContractContext(genesis:PqH3Genesis,replica:GatewayReplica,root:string,passwordFile?:string){
  let wallet:GatewayWallet|undefined,opening:Promise<GatewayWallet>|undefined,closed=false
  let certified:FreshTip|undefined,lastAttempt=-Infinity
- const available=()=>{
+ const available=(requireCurrent=false)=>{
   const view=replica.gatewayState(),proof=certified,now=performance.now()
   // The same append-only independently verified replica cannot roll back. New
   // certified blocks apply immediately; ancestor evidence keeps ONLY its
   // original deadline while a new exact-tip quorum is being requested.
-  return !closed&&!replica.closed&&view&&proof&&view.chainId===genesis.chainId&&view.index>=proof.index&&(view.index!==proof.index||view.id===proof.id)&&now>=proof.startedAt&&now<proof.expiresAt&&h3GatewayEnabledAt(genesis,view.index)?view:undefined
+  return !closed&&!replica.closed&&view&&proof&&view.chainId===genesis.chainId&&view.index>=proof.index&&(view.index!==proof.index||view.id===proof.id)&&now>=proof.startedAt&&now<proof.expiresAt&&h3GatewayEnabledAt(genesis,view.index)&&(!requireCurrent||view.id===proof.id&&verifiedFreshH3Tip(proof,replica))?view:undefined
  }
- const registered=(owner:string)=>{const s=available();return !!s&&isH3GatewayRegistered(genesis,s.registry,owner,s.index)}
- const allowed=(owner:string,client:string)=>{const s=available();return !!s&&isH3GatewayAllowed(genesis,s.registry,owner,client,s.index)}
+ const registered=(owner:string,requireCurrent=false)=>{const s=available(requireCurrent);return !!s&&isH3GatewayRegistered(genesis,s.registry,owner,s.index)}
+ const allowed=(owner:string,client:string,requireCurrent=false)=>{const s=available(requireCurrent);return !!s&&isH3GatewayAllowed(genesis,s.registry,owner,client,s.index)}
  const open=async()=>{
   if(closed)throw Error('Gateway contract context closed')
   if(wallet)return wallet
@@ -48,19 +48,19 @@ export function createH3GatewayContractContext(genesis:PqH3Genesis,replica:Gatew
   update(evidence:FreshTip|undefined){
    if(!closed&&evidence&&verifiedFreshH3Tip(evidence,replica)&&replica.gatewayState())certified=evidence
   },
-  fresh(){return !!available()},
+  fresh(){return !!available(true)},
   async access(mode:'exit'|'client',target?:string):Promise<GatewayContractAccess>{
    const w=await open(),account=w.selectedAccount,owner=mode==='exit'?account:target!;assertPqH3Address(owner)
-   if(mode==='exit'?!registered(owner):!allowed(owner,account))throw Error('No fresh certified gateway registration/grant for this wallet')
+   if(mode==='exit'?!registered(owner,true):!allowed(owner,account,true))throw Error('No fresh certified gateway registration/grant for this wallet')
    return {owner,chainId:genesis.chainId,...(mode==='client'?{account}:{}),
     async prove({role,localPeer,remotePeer,challenge}){
-     if(role!==(mode==='exit'?'owner':'client')||(mode==='exit'?!registered(owner):!allowed(owner,account)))throw Error('Fresh certified gateway permission required')
+     if(role!==(mode==='exit'?'owner':'client')||(mode==='exit'?!registered(owner,true):!allowed(owner,account,true)))throw Error('Fresh certified gateway permission required')
      const signature=w.authorizeGatewayPeer(role,owner,localPeer,remotePeer,challenge),proof=new Uint8Array(7219);proof.set(w.publicKey);proof.set(signature,2592);return proof
     },
     async verify({role,localPeer,remotePeer,challenge,proof}){
      if(role!==(mode==='exit'?'client':'owner'))return undefined
      try{const signer=verifyH3GatewayPeerProof(genesis.chainId,role,owner,remotePeer,localPeer,challenge,proof)
-      return (mode==='exit'?allowed(owner,signer):signer===owner&&allowed(owner,account))?signer:undefined
+      return (mode==='exit'?allowed(owner,signer,true):signer===owner&&allowed(owner,account,true))?signer:undefined
      }catch{return undefined}
     },
     stillAllowed(client){return allowed(owner,client)&&(mode==='exit'||client===account)}
