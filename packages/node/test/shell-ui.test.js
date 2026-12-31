@@ -2357,7 +2357,7 @@ test('H3 Payments keeps inactive features unavailable and requires explicit revi
  const owner=encodePqH3AddressDigest(new Uint8Array(48).fill(11)),merchant=encodePqH3AddressDigest(new Uint8Array(48).fill(12))
  const channelId='lfc-pq-research-h3:transaction:'+'11'.repeat(64),incomingId='lfc-pq-research-h3:transaction:'+'22'.repeat(64),settleId='lfc-pq-research-h3:transaction:'+'33'.repeat(64),mandateId='lfc-pq-research-h3:transaction:'+'44'.repeat(64)
  const now=Date.now(),requestId='12345678-1234-4234-8234-123456789abc'
- const {evaluate,waitFor,resize,errors}=await createShellFixture(t)
+ const {evaluate,waitFor,resize,click,call,errors}=await createShellFixture(t)
  await evaluate(`localStorage.setItem('leofcoin:selected-network:v2','h3');
   globalThis.paymentsActive=false;globalThis.paymentCalls=[];globalThis.certifiedHeight=500n;const H=3600000;
   globalThis.payFixtureOwner=${JSON.stringify(owner)};globalThis.payFixtureMerchant=${JSON.stringify(merchant)};globalThis.payFixtureChain=${JSON.stringify(publicChainId)};globalThis.payFixtureNow=${now};
@@ -2365,7 +2365,7 @@ test('H3 Payments keeps inactive features unavailable and requires explicit revi
   globalThis.payFixtureMandates=[{id:${JSON.stringify(mandateId)},owner:payFixtureMerchant,merchant:payFixtureOwner,perPeriodLimit:10n,totalLimit:100n,totalSpent:0n,startsAt:payFixtureNow-60000,expiresAt:payFixtureNow+20*24*H,lastPeriod:null},{id:'lfc-pq-research-h3:transaction:'+'66'.repeat(64),owner:payFixtureOwner,merchant:payFixtureMerchant,perPeriodLimit:10n,totalLimit:100n,totalSpent:0n,startsAt:payFixtureNow-60000,expiresAt:payFixtureNow+20*24*H,lastPeriod:null}];
   const clean=value=>JSON.parse(JSON.stringify(value,(_,v)=>typeof v==='bigint'?String(v):v instanceof Uint8Array?{binaryLength:v.length}:v));
   const resultState=row=>({chainId:payFixtureChain,escrow:payFixtureMerchant,channelId:row.channelId,payer:row.payer,payee:row.payee,deposit:row.deposit,expiresAt:row.expiresAt,sequence:row.signedSequence??row.sequence,paid:row.signedPaid??row.paid});
-  chain.h3=true;chain.state.sync='synced';chain.paymentCapabilities=async()=>({chainId:payFixtureChain,certifiedHeight,certifiedTime:payFixtureNow,active:paymentsActive});
+  chain.h3=true;chain.state.sync='synced';chain.balanceOf=async()=>1250n;shell.chainName='Testnet';shell.selectedNetworkKey='h3';chain.paymentCapabilities=async()=>({chainId:payFixtureChain,certifiedHeight,certifiedTime:payFixtureNow,active:paymentsActive});
   chain.paymentMandates=async account=>{if(account!==payFixtureOwner)throw Error('wrong account');return payFixtureMandates};
   chain.paymentChannels=async account=>{if(account!==payFixtureOwner)throw Error('wrong account');return payFixtureChannels};
   chain.submitPaymentOperation=async(op,scope)=>{paymentCalls.push({kind:'submit',op:clean(op),scope:clean(scope)});return {hash:'lfc-pq-research-h3:transaction:'+'55'.repeat(64),wait:new Promise(resolve=>globalThis.finishPaymentOperation=resolve)}};
@@ -2377,14 +2377,46 @@ test('H3 Payments keeps inactive features unavailable and requires explicit revi
  await waitFor(`shell.shadowRoot.querySelector('wallet-view')?.shadowRoot?.querySelector('wallet-payments')?.shadowRoot?.querySelector('nav')`)
  await evaluate(`globalThis.paymentWallet=shell.shadowRoot.querySelector('wallet-view');globalThis.payments=paymentWallet.shadowRoot.querySelector('wallet-payments');true`)
  assert.deepEqual(await evaluate(`[...paymentWallet.shadowRoot.querySelectorAll('.wallet-nav a')].map(a=>a.textContent.trim())`),['Payments','Activity'])
- assert.equal(await evaluate(`payments.shadowRoot.querySelector('a[href="#!/wallet/pay"]')!==null&&payments.shadowRoot.querySelector('a[href="#!/wallet/receive"]')!==null`),true)
- await evaluate(`payments.shadowRoot.querySelector('nav button:nth-child(2)').click();true`)
+ await waitFor(`payments.shadowRoot.querySelector('wallet-pay')?.shadowRoot?.querySelector('textarea')`)
+ assert.deepEqual(await evaluate(`[...payments.shadowRoot.querySelectorAll('nav button')].map(b=>b.textContent.trim())`),['Pay','Receive'])
+ assert.equal(await evaluate(`payments.shadowRoot.querySelectorAll('.advanced button[data-tab]').length`),2)
+ assert.equal(await evaluate(`payments.shadowRoot.textContent.includes('H3 PQ testnet')`),false)
+ for(const width of [320,390,1280]){
+  await resize(width,844);await waitFor(`payments.shadowRoot.querySelector('wallet-pay').shadowRoot.querySelector('textarea').getBoundingClientRect().width>0`)
+  assert.equal(await evaluate(`(()=>{const w=payments.shadowRoot.querySelector('wallet-pay'),m=payments.shadowRoot.querySelector('main');return payments.scrollWidth<=payments.clientWidth+1&&w.scrollWidth<=w.clientWidth+1&&m.getBoundingClientRect().top-payments.getBoundingClientRect().top<40&&m.getBoundingClientRect().top<220})()`),true,`Payment form layout at ${width}`)
+  if(process.env.LFC_UI_SCREENSHOTS){const shot=await call('Page.captureScreenshot',{format:'png'});await writeFile(join(process.env.LFC_UI_SCREENSHOTS,`payments-entry-${width}.png`),Buffer.from(shot.data,'base64'))}
+ }
+ await evaluate(`globalThis.inlinePay=payments.shadowRoot.querySelector('wallet-pay');inlinePay.requestInput=payFixtureMerchant;inlinePay.amount='7';await inlinePay.updateComplete;inlinePay.shadowRoot.querySelector('input[aria-label="Payment amount in LFC"]').focus();true`)
+ await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
+ await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
+ await waitFor(`inlinePay.paymentState==='review'&&inlinePay.preview.state==='ready'`)
+ assert.equal(await evaluate(`inlinePay.preview.quote.amount`),'7');assert.equal(await evaluate(`inlinePay.preview.quote.to`),merchant);assert.equal(await evaluate(`paymentCalls.length`),0)
+ assert.match(await evaluate(`inlinePay.shadowRoot.textContent`),/Total to send/)
+ await resize(390,844)
+ assert.equal(await evaluate(`(()=>{const r=inlinePay.shadowRoot,total=r.querySelector('.total').getBoundingClientRect(),footer=r.querySelector('footer').getBoundingClientRect();return total.bottom<=footer.top&&footer.bottom<=payments.getBoundingClientRect().bottom+1})()`),true,'Review total visible above Confirm at mobile size')
+ if(process.env.LFC_UI_SCREENSHOTS){const shot=await call('Page.captureScreenshot',{format:'png'});await writeFile(join(process.env.LFC_UI_SCREENSHOTS,'payments-review-mobile.png'),Buffer.from(shot.data,'base64'))}
+ await evaluate(`inlinePay.shadowRoot.querySelector('footer button').click();true`)
+ await waitFor(`inlinePay.paymentState==='entry'`);assert.equal(await evaluate(`inlinePay.requestInput`),merchant)
+ await click(`payments.shadowRoot.querySelector('nav [data-tab="receive"]')`)
+ await waitFor(`payments.shadowRoot.querySelector('wallet-receive')?.qrCodeDataUrl`)
+ await resize(320,740);assert.equal(await evaluate(`(()=>{const w=payments.shadowRoot.querySelector('wallet-receive'),b=w.shadowRoot.querySelector('.actions button');return w.scrollWidth<=payments.clientWidth+1&&b.getBoundingClientRect().bottom<=payments.getBoundingClientRect().bottom+1})()`),true,'Copy address available immediately at 320px')
+ if(process.env.LFC_UI_SCREENSHOTS){const shot=await call('Page.captureScreenshot',{format:'png'});await writeFile(join(process.env.LFC_UI_SCREENSHOTS,'payments-receive-320.png'),Buffer.from(shot.data,'base64'))}
+ await resize(390,844);assert.equal(await evaluate(`payments.shadowRoot.querySelector('wallet-receive').scrollWidth<=payments.clientWidth+1`),true)
+ if(process.env.LFC_UI_SCREENSHOTS){const shot=await call('Page.captureScreenshot',{format:'png'});await writeFile(join(process.env.LFC_UI_SCREENSHOTS,'payments-receive-mobile.png'),Buffer.from(shot.data,'base64'))}
+ assert.equal(await evaluate(`(()=>{const w=payments.shadowRoot.querySelector('wallet-receive'),b=w.shadowRoot.querySelector('.actions button');return b.getBoundingClientRect().bottom<=payments.getBoundingClientRect().bottom+1})()`),true,'Copy address available immediately on mobile')
+ await evaluate(`globalThis.inlineReceive=payments.shadowRoot.querySelector('wallet-receive');inlineReceive.shadowRoot.querySelector('.request-options').open=true;inlineReceive.amount='5';true`)
+ await waitFor(`inlineReceive.qrCodeDataUrl&&JSON.parse(inlineReceive.requestText).amount==='5'`)
+ assert.equal(await evaluate(`JSON.parse(inlineReceive.requestText).chainId`),publicChainId)
+ await evaluate(`inlineReceive.amount='';inlineReceive.shadowRoot.querySelector('.request-options').open=false;true`)
+ await resize(1280,844)
+ if(process.env.LFC_UI_SCREENSHOTS){const shot=await call('Page.captureScreenshot',{format:'png'});await writeFile(join(process.env.LFC_UI_SCREENSHOTS,'payments-receive-desktop.png'),Buffer.from(shot.data,'base64'))}
+ await evaluate(`payments.shadowRoot.querySelector('.advanced [data-tab=recurring]').click();true`)
  await waitFor(`payments.availability==='inactive'&&payments.shadowRoot.textContent.includes('not activated')`)
  assert.equal(await evaluate(`payments.shadowRoot.querySelector('form')===null&&paymentCalls.length===0`),true)
- await evaluate(`payments.shadowRoot.querySelector('nav button:nth-child(3)').click();true`)
+ await evaluate(`payments.shadowRoot.querySelector('.advanced [data-tab=shop]').click();true`)
  assert.match(await evaluate(`payments.shadowRoot.textContent`),/not activated/)
  assert.equal(await evaluate(`payments.shadowRoot.querySelector('form')===null`),true)
- await evaluate(`paymentsActive=true;await payments.refresh();payments.shadowRoot.querySelector('nav button:nth-child(2)').click();true`)
+ await evaluate(`paymentsActive=true;await payments.refresh();payments.shadowRoot.querySelector('.advanced [data-tab=recurring]').click();true`)
  await waitFor(`payments.availability==='active'&&payments.shadowRoot.querySelector('input[name="monthly"]')`)
  for(const width of [320,390,1280]){await resize(width);assert.equal(await evaluate(`payments.scrollWidth<=payments.clientWidth`),true,`Payments overflow at ${width}`)}
  await evaluate(`var f=payments.shadowRoot.querySelector('input[name="monthly"]').form;f.closest('details').open=true;f.elements.namedItem('merchant').value=payFixtureMerchant;f.elements.namedItem('monthly').value='12';f.elements.namedItem('total').value='144';f.requestSubmit();true`)
@@ -2403,7 +2435,7 @@ test('H3 Payments keeps inactive features unavailable and requires explicit revi
  await evaluate(`var b=[...payments.shadowRoot.querySelectorAll('button')].find(b=>b.textContent==='Revoke mandate');b.closest('details').open=true;b.click();true`)
  await waitFor(`payments.review?.operation?.kind==='revoke'`)
  assert.equal(await evaluate('paymentCalls.length'),1)
- await evaluate(`[...payments.shadowRoot.querySelectorAll('.review button')].find(b=>b.textContent==='Cancel').click();payments.shadowRoot.querySelector('nav button:nth-child(3)').click();true`)
+ await evaluate(`[...payments.shadowRoot.querySelectorAll('.review button')].find(b=>b.textContent==='Cancel').click();payments.shadowRoot.querySelector('.advanced [data-tab=shop]').click();true`)
  await waitFor(`payments.shadowRoot.querySelector('input[name="deposit"]')`)
  await evaluate(`var f=payments.shadowRoot.querySelector('input[name="deposit"]').form;f.closest('details').open=true;f.elements.namedItem('merchant').value=payFixtureMerchant;f.elements.namedItem('deposit').value='50';f.requestSubmit();true`)
  await waitFor(`payments.review?.operation?.kind==='open'`)
@@ -2466,7 +2498,7 @@ test('H3 Payments keeps inactive features unavailable and requires explicit revi
  await evaluate(`location.hash='#!/wallet/receive';true`)
  await waitFor(`paymentWallet.shadowRoot.querySelector('wallet-receive')?.qrCodeDataUrl`)
  await evaluate(`globalThis.h3Receive=paymentWallet.shadowRoot.querySelector('wallet-receive');h3Receive.amount='1.25';true`)
- await waitFor(`h3Receive.qrError.includes('whole H3')&&!h3Receive.requestUrl&&!h3Receive.qrCodeDataUrl`)
+ await waitFor(`h3Receive.qrError.includes('whole LFC')&&!h3Receive.requestUrl&&!h3Receive.qrCodeDataUrl`)
  await evaluate(`h3Receive.amount='7';true`)
  await waitFor(`h3Receive.requestUrl.includes('chainId=')&&h3Receive.qrCodeDataUrl`)
  assert.equal(await evaluate(`new URLSearchParams(new URL(h3Receive.requestUrl).hash.split('?')[1]).get('chainId')`),publicChainId)
@@ -2482,5 +2514,32 @@ test('H3 Payments keeps inactive features unavailable and requires explicit revi
  // Legacy unpinned links remain reviewable on the selected pinned H3 profile.
  assert.equal(await evaluate(`l1Pay.paymentState`),'review')
  assert.equal(await evaluate('paymentCalls.length'),4)
+ assert.deepEqual(errors,[])
+})
+
+
+test('Unified Payments accepts a real scanned QR into review, scoped contacts and never signs before explicit confirmation', {skip:!runShellUiTests,timeout:30000},async t=>{
+ const {publicChainId}=await import('@leofcoin/lib/pq-h3-public-profile')
+ const {encodePqH3AddressDigest}=await import('@leofcoin/lib/pq-h3-address')
+ const owner=encodePqH3AddressDigest(new Uint8Array(48).fill(21)),merchant=encodePqH3AddressDigest(new Uint8Array(48).fill(22))
+ const QRCode=(await import('qrcode')).default,dir=await realpath(await mkdtemp(join(tmpdir(),'lfc-pay-camera-')));t.after(()=>rm(dir,{recursive:true,force:true}))
+ const request=JSON.stringify({action:'pay',protocol:'json',network:'leofcoin:pq-research-h3',chainId:publicChainId,to:merchant,amount:'8'}),modules=QRCode.create(request,{errorCorrectionLevel:'M'}).modules
+ const w=1280,h=960,scale=Math.floor((h-80)/(modules.size+8)),x0=Math.floor((w-modules.size*scale)/2),y0=Math.floor((h-modules.size*scale)/2),frame=Buffer.alloc(w*h*3/2,128);frame.fill(235,0,w*h)
+ for(let y=0;y<modules.size;y++)for(let x=0;x<modules.size;x++)if(modules.get(y,x))for(let dy=0;dy<scale;dy++){const offset=(y0+y*scale+dy)*w+x0+x*scale;frame.fill(16,offset,offset+scale)}
+ const cameraFile=join(dir,'camera.y4m');await writeFile(cameraFile,Buffer.concat([Buffer.from(`YUV4MPEG2 W${w} H${h} F10:1 Ip A1:1 C420jpeg\nFRAME\n`),frame]),{mode:0o600})
+ const {evaluate,waitFor,click,resize,errors}=await createShellFixture(t,undefined,cameraFile)
+ await evaluate(`localStorage.setItem('leofcoin:selected-network:v2','h3');shell.selectedNetworkKey='h3';shell.chainName='Leofcoin testnet';chain.h3=true;chain.balanceOf=async()=>100n;chain.paymentCapabilities=async()=>({chainId:${JSON.stringify(publicChainId)},active:false,certifiedHeight:10n,certifiedTime:Date.now()});globalThis.paymentSignatures=0;globalThis.identityController={signer:async()=>{paymentSignatures++;throw Error('No signature permitted in this fixture')}};shell.wallet={selectedAccount:${JSON.stringify(owner)},selectedAccountIndex:0,accounts:[['Synthetic',${JSON.stringify(owner)},${JSON.stringify(owner)}]]};localStorage.setItem('leofcoin:pq-research-h3:wallet-address-book:v1',JSON.stringify({version:1,contacts:[{name:'Store',address:${JSON.stringify(merchant)}}]}));location.hash='#!/wallet/payments';true`)
+ await waitFor(`shell.shadowRoot.querySelector('wallet-view')?.shadowRoot?.querySelector('wallet-payments')?.shadowRoot?.querySelector('wallet-pay')?.shadowRoot?.querySelector('textarea')`)
+ await evaluate(`globalThis.payPage=shell.shadowRoot.querySelector('wallet-view').shadowRoot.querySelector('wallet-payments').shadowRoot.querySelector('wallet-pay');globalThis.fixtureTracks=[];const getMedia=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);navigator.mediaDevices.getUserMedia=async options=>{const stream=await getMedia(options);fixtureTracks.push(...stream.getTracks());return stream};true`)
+ await resize(390,844)
+ await click(`[...payPage.shadowRoot.querySelectorAll('button')].find(b=>b.textContent.trim()==='Contacts')`)
+ await waitFor(`payPage.shadowRoot.querySelector('dialog').open`)
+ assert.equal(await evaluate(`payPage.contacts.length`),1)
+ await click(`payPage.shadowRoot.querySelector('.contact-list button')`)
+ assert.equal(await evaluate('payPage.requestInput'),merchant)
+ await click(`[...payPage.shadowRoot.querySelectorAll('button')].find(b=>b.textContent.trim()==='Scan QR code')`)
+ await waitFor(`payPage.paymentState==='review'&&payPage.preview.state==='ready'`,260)
+ assert.equal(await evaluate('payPage.to'),merchant);assert.equal(await evaluate('payPage.amount'),'8');assert.equal(await evaluate('payPage.requestedChainId'),publicChainId);assert.equal(await evaluate('paymentSignatures'),0)
+ await waitFor(`fixtureTracks.length>0&&fixtureTracks.every(track=>track.readyState==='ended')&&!payPage.scannerOpen&&payPage.shadowRoot.querySelector('video')===null`)
  assert.deepEqual(errors,[])
 })
