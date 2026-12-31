@@ -105,7 +105,7 @@ test('normal browser Validator page signs real admission against separately pinn
   // certified membership snapshot. Capture both inside the event callback;
   // the old implementation deterministically reads stale membership before
   // awaiting snapshotH3, even if a later manual refresh happens to succeed.
-  await js(`(()=>{globalThis.claimProjection=[];pubsub.subscribe('block-loaded',b=>{if(Number(b.index)>=7){const height=chain.lastBlockHeight;chain.validatorStatus(${JSON.stringify(candidate.selectedAccount)}).then(s=>claimProjection.push({height,epoch:String(s.epoch),claimable:s.claimable}),e=>claimProjection.push({height,error:e.message}))}});return true})()`)
+  await js(`(()=>{globalThis.claimProjection=[];pubsub.subscribe('block-loaded',b=>{if(Number(b.index)>=7){const height=chain.lastBlockHeight;chain.validatorStatus(globalThis.peernet.selectedAccount).then(s=>claimProjection.push({height,epoch:String(s.epoch),claimable:s.claimable}),e=>claimProjection.push({height,error:e.message}))}});return true})()`)
   for(let i=4;i<8;i++)await command('append',{bytes:B(await record())})
   await until(()=>js("globalThis.chain.lastBlockHeight>=7"),'browser verifies unbonding epochs')
   await until(()=>js('claimProjection.length>0'),'certified block event projection');assert.deepEqual(await js('claimProjection[0]'),{height:7,epoch:'4',claimable:true},'block height and certified membership must become visible atomically')
