@@ -17,7 +17,7 @@ const run = (command, args, cwd, timeout = 180_000) => execFileSync(command, arg
 try {
   const dependencies = {}
   const artifacts = new Set()
-  for (const name of ['crypto', 'storage', 'addresses', 'lib', 'workers', 'chain', 'endpoints', 'endpoint-clients', 'launch-chain']) {
+  for (const name of ['crypto', 'storage', 'addresses', 'utils', 'lib', 'workers', 'chain', 'endpoints', 'endpoint-clients', 'launch-chain']) {
     const directory = join(packages, name)
     const entry = name === 'crypto' ? 'crypto.js' : 'exports/'
     assert.ok(existsSync(join(directory, entry)), `missing ${name} entry before test:package`)
@@ -40,6 +40,9 @@ try {
     1,
     'all packages must use the same genesis addresses'
   )
+  const utilsVersion = JSON.parse(readFileSync(join(packages, 'utils/package.json'), 'utf8')).version
+  assert.equal(lock.packages['node_modules/@leofcoin/utils'].version, utilsVersion)
+  assert.equal(Object.keys(lock.packages).filter(path => path === 'node_modules/@leofcoin/utils' || path.endsWith('/node_modules/@leofcoin/utils')).length, 1, 'all consumers use the exact candidate numeric implementation')
   for (const [path, entry] of Object.entries(lock.packages)) {
     if (artifacts.has(path)) continue
     assert.ok(!entry.link, `unexpected workspace link: ${path}`)
