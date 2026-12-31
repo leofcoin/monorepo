@@ -155,10 +155,12 @@ test('five independent H3 consensus drivers, durable journals and workers join a
  const claim=await action('claim',0n,3);await nodes[4].driver.submit(verifiedH3TransactionBytes(claim))
  status=await poll(s=>s.every(x=>!x.snapshot.membership.candidates.some(c=>c.account===accounts[4])),30000)
  assert(status.every(x=>x.snapshot.snapshot.states[g.addresses.nativeToken].balances[accounts[4]]===1000n))
- // The idle network still emits an occasional certified heartbeat. It is not
- // a permanent no-empty rule and needs no new transaction to keep epochs alive.
- const afterClaim=status[0].tip.index,start=Date.now()
- const heartbeat=await poll(s=>s.every(x=>x.tip.index>afterClaim),H3_IDLE_HEARTBEAT_MS+12000)
- assert(Date.now()-start>=H3_IDLE_HEARTBEAT_MS-3000,'unexpected rapid idle block after completed claim')
- assert(heartbeat.every(x=>x.snapshot.snapshot.states[g.addresses.nativeToken].balances[accounts[4]]===1000n))
+ // Completed epoch work no longer creates unnecessary empty heartbeat blocks.
+ // Observe longer than the old heartbeat, then actual transaction wakes it.
+ const afterClaim=status[0].tip.index
+ await delay(H3_IDLE_HEARTBEAT_MS+2500)
+ assert((await Promise.all(nodes.map(n=>n.driver.status()))).every(x=>x.tip.index===afterClaim),'idle chain emitted unnecessary heartbeat')
+ await nodes[0].driver.submit(await move(4))
+ const awake=await poll(s=>s.every(x=>x.tip.index>afterClaim&&x.snapshot.nonces.some(([a,n])=>a===accounts[0]&&n===4)),15000)
+ assert(awake.every(x=>x.snapshot.snapshot.states[g.addresses.nativeToken].balances[accounts[4]]===1000n))
 })

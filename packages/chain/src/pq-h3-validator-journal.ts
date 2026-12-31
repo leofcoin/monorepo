@@ -5,8 +5,11 @@ import { mkdir,lstat,realpath,readdir } from 'node:fs/promises'
 import { dirname,join,resolve } from 'node:path'
 import { encodeValue,decodeValue } from '@leofcoin/binary'
 import {bytesToHex,hexToBytes} from '@noble/hashes/utils.js'
+import {ml_dsa87} from '@noble/post-quantum/ml-dsa.js'
+import {isConfiguredH3CheckpointAnchor,type H3CheckpointAnchor} from '@leofcoin/lib/pq-h3-checkpoint'
+import {publicChainId} from '@leofcoin/lib/pq-h3-public-profile'
 import Store from '@leofcoin/storage/store'
-import { PQ_H3_PROFILE,PQ_H3_NETWORK,PQ_H3_SCHEME,PQ_H3_ID_PREFIX,PQ_H3_MAX_TRANSACTION_BYTES,PQ_H3_HEIGHT_LIMIT,assertPqH3Id,pqH3ContentId } from '@leofcoin/lib/pq-h3-profile'
+import { PQ_H3_PROFILE,PQ_H3_NETWORK,PQ_H3_SCHEME,PQ_H3_ID_PREFIX,PQ_H3_MAX_TRANSACTION_BYTES,PQ_H3_HEIGHT_LIMIT,assertPqH3Id,pqH3ContentId,createPqH3SignaturePreimage,pqH3SignatureContext } from '@leofcoin/lib/pq-h3-profile'
 import {decodePqH3Address,assertPqH3Address} from '@leofcoin/lib/pq-h3-address'
 import {isH3MembershipRoster,type H3MembershipRoster} from '@leofcoin/lib/pq-h3-validator-admission'
 import { validatePqH3Genesis,type PqH3Genesis } from '@leofcoin/lib/pq-h3-genesis'
@@ -14,7 +17,8 @@ import { H3_MAX_BLOCK_BYTES,H3_MAX_VOTE_BYTES,H3_MAX_BLOCK_TRANSACTIONS,H3_MAX_C
   signH3Vote,verifyH3Vote,h3VoteBytes,encodeH3UnsignedVote,inspectH3Vote,inspectH3Block,inspectH3BlockIdentity,
   verifyH3PrevoteProof,h3PrevoteProofBytes,encodeH3UnsignedRoundProposal,signH3RoundProposal,verifyH3RoundProposal,h3RoundProposalBytes,inspectH3UnsignedRoundProposal,
   permitsH3Prevote,type H3ProofSigner,type H3VoteScope,type VerifiedH3PrevoteProof,type VerifiedH3RoundProposal } from '@leofcoin/lib/pq-h3-consensus'
-import { PqH3Ledger,type PqH3LedgerBody,type PqH3LedgerPreview,type PqH3LedgerTip } from './pq-h3-ledger.js'
+import {H3_JOURNAL_PRUNE_FLOOR_KEY,verifyH3JournalPruneFloor,compactH3FinalizedJournal,reclaimH3JournalDisk} from './pq-h3-journal-compaction.js'
+import { PqH3Ledger,type PqH3LedgerBody,type PqH3LedgerPreview,type PqH3LedgerTip,type PreparedH3Checkpoint } from './pq-h3-ledger.js'
 
 export type PqH3JournalPhase='proposal'|'prevote'|'precommit'
 export type PqH3PhaseEvidence={kind:'prevote'|'precommit';bytes:Uint8Array}
@@ -113,6 +117,7 @@ export class PqH3ValidatorJournal {
   #queue:Promise<unknown>=Promise.resolve()
   #closed=false
   #highestReserved?:bigint
+  #pruneVerified=false
   private constructor(genesis:PqH3Genesis,validator:string,signer:H3ProofSigner,ledger:PqH3Ledger,store:Store){
     this.#genesis=genesis;this.#context=genesis;this.#validator=validator;this.#signer=signer;this.#ledger=ledger;this.#store=store
   }
@@ -136,10 +141,12 @@ export class PqH3ValidatorJournal {
         check((await store.keys(1)).length===0,'H3 signing store must be empty')
         check(await store.reserveUnique(ROOT,marker)==='new','H3 signing root already initialized')
       }else check(same(await store.get(ROOT),marker),'H3 signing root scope mismatch')
+      await PqH3Ledger.withJournalCompaction(ledger,async(tip,lookup)=>{await verifyH3JournalPruneFloor(store.db,result.#pruneScope(),tip.index,lookup);result.#pruneVerified=true})
       await result.state()
       return result
     }catch(error){try{await store.db?.close()}catch{};throw error}
   }
+  #pruneScope(){return {chainId:this.#genesis.chainId,validator:this.#validator,dynamicRoster:!!this.#genesis.validatorPolicy}}
   #checkSigner(){
     const s=this.#signer as H3ProofSigner & {sign?:unknown;locked?:unknown}
     check(s&&s.network===PQ_H3_NETWORK&&s.scheme===PQ_H3_SCHEME&&s.chainId===this.#genesis.chainId&&s.selectedAccount===this.#validator&&
@@ -187,7 +194,7 @@ export class PqH3ValidatorJournal {
     this.#context=context
     const h=heightFromTip(tip)
     const keyHeight=(key:string):bigint=>{
-      const match=/^height:([0-9]{4,16})$/.exec(key)??/^(?:enter|valid|lock):([0-9]{4,16}):[0-9]{4}$/.exec(key)??/^(?:vote|wire):([0-9]{4,16}):[0-9]{4}:(?:proposal|prevote|precommit)$/.exec(key)??/^body:([0-9]{4,16}):[0-9a-f]{128}$/.exec(key)??/^candidate:([0-9]{4,16}):[0-9]{4}:[0-9a-f]{128}$/.exec(key)
+      const match=/^(?:checkpoint-decision|checkpoint-wire):([0-9]{4,16})$/.exec(key)??/^height:([0-9]{4,16})$/.exec(key)??/^(?:enter|valid|lock):([0-9]{4,16}):[0-9]{4}$/.exec(key)??/^(?:vote|wire):([0-9]{4,16}):[0-9]{4}:(?:proposal|prevote|precommit)$/.exec(key)??/^body:([0-9]{4,16}):[0-9a-f]{128}$/.exec(key)??/^candidate:([0-9]{4,16}):[0-9]{4}:[0-9a-f]{128}$/.exec(key)
       check(match,'Corrupt H3 journal key')
       const at=BigInt(match![1]);check(coordinate(at,MAX_HEIGHT)&&pad(at)===match![1],'Corrupt H3 journal height');return at
     }
@@ -199,7 +206,15 @@ export class PqH3ValidatorJournal {
       let highest=-1n
       for await(const key of this.#store.db.keys()){
         if(key===ROOT)continue
+        if(key===H3_JOURNAL_PRUNE_FLOOR_KEY){check(this.#pruneVerified,'Unverified H3 prune floor');continue}
         const at=keyHeight(key)
+        if(key.startsWith('checkpoint-')){
+          check(at<h.height,'H3 signer refuses rollback behind finalized checkpoint')
+          const decision=await this.#store.get('checkpoint-decision:'+pad(at)),d=unframe(decision)
+          check(Array.isArray(d)&&d.length===5&&d[0]==='h3-checkpoint-decision:v1'&&d[1]===this.#genesis.chainId&&d[2]===this.#validator&&d[3]===at&&d[4] instanceof Uint8Array,'Missing or corrupt checkpoint signing reservation')
+          if(key.startsWith('checkpoint-wire:'))check((await this.#store.get(key)).length===4627,'Corrupt checkpoint outbox')
+          continue
+        }
         check(at<=h.height,'H3 signer refuses ledger rollback behind durable signing height')
         if(at<h.height)check(await this.#store.has(heightKey(at)),'Missing historical H3 signing height reservation')
         if(at>highest)highest=at
@@ -460,6 +475,32 @@ export class PqH3ValidatorJournal {
     check(same(await this.#store.get(out),verified),'H3 outgoing readback failed')
     return Uint8Array.from(verified)
   }
+  /** Sign only a state derived from the actual current finalized ledger, never
+   * peer-supplied bytes. The one immutable reservation precedes signing and
+   * the exact verified signature is durably stored before leaving this API.
+   * Public chain stays disabled until explicit reviewed activation. */
+  /** Explicit operator maintenance only, never automatic on signing path. */
+  compactFinalized(height:bigint){return this.#run(()=>PqH3Ledger.withJournalCompaction(this.#ledger,async(tip,lookup)=>{
+    const result=await compactH3FinalizedJournal(this.#store.db,this.#pruneScope(),tip.index,height,lookup);this.#pruneVerified=true;return result
+  }))}
+  reclaimFinalizedDisk(){return this.#run(async()=>{check(this.#pruneVerified,'Unverified H3 prune floor');await reclaimH3JournalDisk(this.#store.db)})}
+  signCheckpoint(anchor:H3CheckpointAnchor,prepared?:PreparedH3Checkpoint){return this.#run(async()=>{
+   const sign=async(value:Parameters<Parameters<typeof PqH3Ledger.withCheckpointSnapshot>[2]>[0])=>{
+    const {descriptor,unsigned,context,chunks}=value
+    check(this.#genesis.chainId!==publicChainId||isConfiguredH3CheckpointAnchor(anchor),'Public H3 checkpoint signing not activated')
+    const slot=context.committee.indexOf(this.#validator);check(slot>=0,'Only certified prior roster may sign checkpoint')
+    const height=descriptor.height,key='checkpoint-decision:'+pad(height),out='checkpoint-wire:'+pad(height)
+    const decision=frame(['h3-checkpoint-decision:v1',this.#genesis.chainId,this.#validator,height,unsigned])
+    await this.#store.reserveUnique(key,decision);check(same(await this.#store.get(key),decision),'Conflicting durable checkpoint signing decision')
+    const preimage=createPqH3SignaturePreimage('checkpoint',this.#genesis.chainId,unsigned,this.#genesis.addresses.validators)
+    const verify=(raw:Uint8Array)=>{const signature=bounded(raw,4627);check(signature.length===4627&&ml_dsa87.verify(signature,preimage,hexToBytes(context.committeeKeys[this.#validator]),{context:pqH3SignatureContext(this.#genesis.chainId)}),'Invalid local checkpoint signature');return signature}
+    let signature:Uint8Array
+    if(await this.#store.has(out))signature=verify(await this.#store.get(out))
+    else{this.#checkSigner();signature=verify(await this.#signer.signPreimage('checkpoint',preimage,this.#genesis.addresses.validators));this.#checkSigner();await this.#store.reserveUnique(out,signature)}
+    check(same(await this.#store.get(out),signature),'Checkpoint outbox readback failed')
+    return {descriptor,signature:Object.freeze([slot,Uint8Array.from(signature)] as const),chunks}
+   };return prepared?PqH3Ledger.withPreparedCheckpoint(this.#ledger,anchor,prepared,sign):PqH3Ledger.withCheckpointSnapshot(this.#ledger,anchor,sign)
+  })}
   /** Propose local new block or the exact recovered valid value. Signature
    * stays local until actual execution preview and synced wire succeed. */
   async propose(input:PqH3LedgerBody){

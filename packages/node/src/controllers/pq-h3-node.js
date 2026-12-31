@@ -2,6 +2,8 @@
  * No alternate UI, legacy hash reconstruction, remote endpoint or validator keys. */
 import {H3PeerReplica,parseH3PeerRecord} from '../pq-h3-peer/replica.js'
 import {openH3PeerLink} from '../pq-h3-peer/link-browser.js'
+import {verifiedFreshH3Tip} from '../pq-h3-peer/link.js'
+import {getPairedNativePeer,selectedH3SyncPeers,setNativePeerConnection,subscribeNativePeerPairing} from './native-peer-pairing.ts'
 import {publicChainId,publicGenesisBase64,publicStars} from '@leofcoin/lib/pq-h3-public-profile'
 import {validatePqH3Genesis} from '@leofcoin/lib/pq-h3-genesis'
 import {verifyH3Block,verifyH3Certificate} from '@leofcoin/lib/pq-h3-consensus'
@@ -36,20 +38,32 @@ export async function startH3BrowserNode(){
   const state={chain:'loading',sync:'syncing'}
   const selected=()=>document.querySelector('app-shell')?.wallet?.selectedAccount
   const native=()=>{if(!verifiedState)throw Error('Waiting for certified state');return verifiedState.snapshot.states[genesis.addresses.nativeToken]}
-  const certifiedCurrent=()=>verifiedState&&state.sync==='synced'&&verifiedState.tip===(replica.tip?.id??'0x0')
+  let pairedPeer=getPairedNativePeer(),pairedFresh
+  let stopPairingListener=()=>{}
+  const certifiedCurrent=()=>verifiedState&&state.sync==='synced'&&verifiedState.tip===(replica.tip?.id??'0x0')&&
+   (!getPairedNativePeer()||pairedPeer===getPairedNativePeer()&&verifiedFreshH3Tip(pairedFresh,replica))
   const sync=async()=>{
    if(closed||syncing)return
-   if(!link.peers.length){state.sync='syncing';pubsub.publish('connection-status',{});return}
+   const selectedPeer=getPairedNativePeer(),candidates=selectedH3SyncPeers(link.peers,selectedPeer)
+   if(!candidates.length){if(selectedPeer)setNativePeerConnection(selectedPeer,'waiting');pairedFresh=undefined;state.sync='syncing';pubsub.publish('connection-status',{});return}
+   if(selectedPeer&&!verifiedFreshH3Tip(pairedFresh,replica))setNativePeerConnection(selectedPeer,'connected')
    syncing=true
    try{
     let syncedCount=-1
-    for(const peer of link.peers.slice(0,5))try{if(await link.syncFrom(peer))syncedCount=replica.count}catch{}
-    const served=syncedCount===replica.count
+    for(const peer of candidates)try{if(await link.syncFrom(peer))syncedCount=replica.count}catch{}
+    const served=syncedCount===replica.count&&getPairedNativePeer()===selectedPeer
     // Build only the missing projection. Do not publish a new height,
     // transaction or event while membership/balance still describe the old
     // certified tip. The independently executed snapshot is authoritative.
     const stagedBlocks=[],stagedTransactions=[];let stagedParent=parent
-    for(let index=blocks.length;index<replica.count;index++){
+    if(!blocks.length&&replica.checkpointHeight>=0){
+     const history=await replica.checkpointHistory()
+     for(const row of history.rows){const h=row.header,block={index:h.index,hash:h.id,previousHash:h.previousHash,timestamp:h.timestamp,producer:h.producer,transactions:[...h.transactionIds],validators:row.signers.map(address=>({address,reward:0n})),proofSource:row.proofSource,fees:0n,reward:0n,size:row.size,loaded:true,protocolVersion:H3_PROTOCOL}
+      for(const [i,t] of row.txs.entries())stagedTransactions.push([t.id,{hash:t.id,transaction:{from:t.from,to:t.method==='validator-admission'?genesis.addresses.validators:t.to,method:t.method==='validator-admission'?t.kind:t.method,params:t.method==='transfer'?[t.recipient,t.amount.toString()]:t.method==='deploy-contract'?[t.contract.address]:[t.amount.toString()],nonce:t.nonce,timestamp:t.timestamp},size:row.sizes[i]}]);stagedBlocks.push(block)
+     }
+     stagedParent=history.parent
+    }
+    for(let index=blocks.length+stagedBlocks.length;index<replica.count;index++){
      const record=await replica.record(index),p=parseH3PeerRecord(genesis,record),txs=p.input.transactions.map(b=>verifyH3Transaction(genesis,b))
      const context=replica.proofContextAt(p.index),verified=verifyH3Block(context,p.input.block,stagedParent,txs),certificate=verifyH3Certificate(context,verified,p.input.round,p.input.certificate)
      const block={index:verified.index,hash:verified.id,previousHash:verified.previousHash,timestamp:verified.timestamp,producer:verified.producer,transactions:[...verified.transactionIds],validators:certificate.signers.map(address=>({address,reward:0n})),fees:0n,reward:0n,size:record.length,loaded:true,protocolVersion:H3_PROTOCOL}
@@ -63,10 +77,29 @@ export async function startH3BrowserNode(){
     // the same verified snapshot, membership, transactions and height.
     for(const entry of stagedTransactions)transactions.set(...entry)
     for(const block of stagedBlocks)blocks.push(block)
-    parent=stagedParent;verifiedState=snapshot;state.chain=blocks.length?'loaded':'loading';state.sync=served?'synced':'syncing'
+    parent=stagedParent;verifiedState=snapshot;state.chain=blocks.length?'loaded':'loading'
+    // Native peer pairing selects only the certified record source. It does
+    // not establish live quorum by itself, and an unavailable/stale selected
+    // node is never silently replaced. Browser sign/read state verification
+    // remains independent. Ask validators for fresh tip attestation.
+    let ready=served
+    if(selectedPeer){
+     ready=false
+     if(served&&!closed){
+      if(!verifiedFreshH3Tip(pairedFresh,replica)){
+       setNativePeerConnection(selectedPeer,'verified')
+       state.sync='syncing'
+       pairedFresh=await link.attestFreshTip()
+      }
+      ready=getPairedNativePeer()===selectedPeer&&link.peers.includes(selectedPeer)&&verifiedFreshH3Tip(pairedFresh,replica)
+      if(ready)setNativePeerConnection(selectedPeer,'fresh')
+     }else pairedFresh=undefined
+    }
+    if(getPairedNativePeer()!==selectedPeer){ready=false;pairedFresh=undefined}
+    state.sync=ready?'synced':'syncing'
     for(const block of stagedBlocks)pubsub.publish('block-loaded',block)
     for(const [id,p] of pending)if(replica.hasCommitted(id)){pending.delete(id);p.resolve(true);try{const key='leofcoin:h3:pending:'+H3_CHAIN_ID+':'+p.from;const saved=JSON.parse(localStorage.getItem(key)||'null');if(saved?.id===id)localStorage.removeItem(key)}catch{}}
-    if(blocks.length)pubsub.publish('lastBlock',blocks.at(-1));if(served)pubsub.publish('node:ready',true)
+    if(blocks.length)pubsub.publish('lastBlock',blocks.at(-1));if(ready)pubsub.publish('node:ready',true)
    }catch(error){state.sync='errored';pubsub.publish('node:start-error',error.message)}
    finally{syncing=false;pubsub.publish('connection-status',{})}
   }
@@ -181,12 +214,16 @@ export async function startH3BrowserNode(){
     })
    },
    hasTransactionToHandle(){return pending.size>0},
-   async close(){closed=true;clearInterval(timer);replica.close();await link.close()}
+   async close(){closed=true;stopPairingListener();clearInterval(timer);replica.close();await link.close()}
   }
   const peernet={ledgerNetwork:H3_NETWORK,get id(){return link.peerId},get peerId(){return link.peerId},get selectedAccount(){return selected()},get connections(){return Object.fromEntries(link.peers.map(id=>[id,{connected:true,version:H3_PROTOCOL}]))},get peers(){return Object.entries(peernet.connections)}}
   const client={balances:()=>chain.balances,balanceOf:a=>chain.balanceOf(a),staticCall:(...args)=>chain.staticCall(...args),nativeTransfers:()=>chain.nativeTransfers,nativeBurns:()=>0,nativeMints:()=>0,nativeCalls:()=>chain.nativeCalls,totalContracts:()=>chain.totalContracts,lastBlockHeight:()=>chain.lastBlockHeight,totalTransactions:()=>chain.totalTransactions,totalSize:()=>blocks.reduce((n,b)=>n+b.size,0),transactionsInPool:()=>pending.size,transactionPoolSize:()=>[...pending.values()].reduce((n,p)=>n+p.size,0),peers:()=>peernet.peers,blocks:amount=>chain.getBlocks(Math.max(0,blocks.length-Math.abs(amount)),blocks.length)}
   Object.assign(globalThis,{chain,peernet,client,transactionPoolStore:{keys:async(limit=101)=>[...pending.keys()].slice(0,limit),has:async id=>pending.has(id)}})
   replayActive=false;pubsub.publish('node:local-replay',null)
+  stopPairingListener=subscribeNativePeerPairing(next=>{
+   if(next.peerId===pairedPeer)return
+   pairedPeer=next.peerId;pairedFresh=undefined;state.sync='syncing';pubsub.publish('connection-status',{});void sync()
+  })
   timer=setInterval(()=>void sync(),5000);addEventListener('pagehide',()=>void chain.close(),{once:true})
   await sync();return chain
  })().catch(e=>{globalThis.pubsub?.publish('node:start-error',e.message);throw e}).finally(()=>{startup=undefined})

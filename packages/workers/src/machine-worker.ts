@@ -12,10 +12,12 @@ import { checkBallot, electorate, recordVote, requireApproval, validImplementati
 import { validatePqH3Genesis,pqH3GenesisContractBytes,type PqH3Genesis,type PqH3GenesisName } from '@leofcoin/lib/pq-h3-genesis'
 import { PQ_H3_PROFILE,PQ_H3_VERSION,pqH3ContentId } from '@leofcoin/lib/pq-h3-profile'
 import { assertPqH3Address } from '@leofcoin/lib/pq-h3-address'
-import { verifyH3Transaction,assertH3DeploymentAdmissible,type H3PublishedContract } from '@leofcoin/lib/pq-h3-transactions'
+import { verifyH3Transaction,assertH3DeploymentAdmissible,inspectH3RecordContract,h3RecordContractAddress,H3_MAX_PUBLISHED_CONTRACTS,H3_MAX_CONTRACTS_PER_CREATOR,type H3PublishedContract } from '@leofcoin/lib/pq-h3-transactions'
 import {h3GatewayEnabledAt,initializeH3GatewayRegistry,applyH3GatewayAccess,advanceH3GatewayRegistry,h3GatewayRegistryDigest,type H3GatewayRegistry} from '@leofcoin/lib/pq-h3-gateway-access'
-import { advanceH3Membership,applyH3Admission,h3MembershipRoster,h3MembershipStake,h3StakeEscrow,initializeH3Membership,type H3Membership } from '@leofcoin/lib/pq-h3-validator-admission'
-import { verifyH3Block,verifyH3Certificate,verifyH3RoundProposal,H3_MAX_BLOCK_TRANSACTIONS,type VerifiedH3Certificate } from '@leofcoin/lib/pq-h3-consensus'
+import { advanceH3Membership,applyH3Admission,h3MembershipRoster,h3MembershipStake,h3StakeEscrow,initializeH3Membership,restoreH3CheckpointMembership,type H3Membership } from '@leofcoin/lib/pq-h3-validator-admission'
+import { verifyH3Block,verifyH3Certificate,verifyH3RoundProposal,verifyH3CheckpointParent,H3_MAX_BLOCK_TRANSACTIONS,type VerifiedH3Certificate } from '@leofcoin/lib/pq-h3-consensus'
+import {openH3CheckpointRoot,verifyH3CheckpointCertificate,advanceH3CheckpointAnchor,verifyH3CheckpointChunk,h3CheckpointAuthenticatedState,H3_PUBLIC_CHECKPOINT_ROOT_ID,isConfiguredH3CheckpointAnchor,type H3CheckpointAnchor,type VerifiedH3Checkpoint,type H3CheckpointChunk} from '@leofcoin/lib/pq-h3-checkpoint'
+import {publicChainId} from '@leofcoin/lib/pq-h3-public-profile'
 import LittlePubSub from '@vandeurenglenn/little-pubsub'
 import { DEFAULT_CONTRACT_EXECUTION_UNITS, ExecutionMeter, instrumentContractSource } from './execution-meter.js'
 import { createCryptoBridge, DeterministicCrypto } from './deterministic-crypto.js'
@@ -40,6 +42,11 @@ let h3Ready=false
 let h3Failed=false
 let h3Genesis:PqH3Genesis|undefined
 let h3Parent:VerifiedH3Certificate|null=null
+// No public root has been independently reviewed or configured. A synthetic
+// test may supply an externally trusted pin at isolated process startup;
+// neither IPC nor a downloaded/stored artifact may choose its own root.
+const syntheticCheckpointRootPin=typeof process!=='undefined'&&process.versions?.node?process.env.LEOFCOIN_H3_SYNTHETIC_CHECKPOINT_ROOT:undefined
+let checkpointImport:{anchor:H3CheckpointAnchor;proof?:VerifiedH3Checkpoint;chunks:Uint8Array[];bytes:number}|undefined
 let h3Nonces=new Map<string,number>()
 let h3Committed=new Set<string>()
 let h3Membership:H3Membership|undefined
@@ -754,10 +761,105 @@ const _ = {
     return {profile:PQ_H3_PROFILE,chainId:genesis.chainId,tip:h3Parent?.block.id??'0x0',
       nonces:[...h3Nonces.entries()].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0),committed:[...h3Committed].sort(),...(h3Membership?{membership:h3Membership}:{}),...(genesis.contractPolicy?{contracts:structuredClone(h3Contracts)}:{}),...(h3GatewayRegistry?{gatewayAccessDigest:h3GatewayRegistryDigest(genesis,h3GatewayRegistry)}:{}),snapshot}
   },
+  beginH3CheckpointImport:async(input:{root:Uint8Array})=>{
+    const genesis=requireH3()
+    if(h3Parent||checkpointImport||!h3Exact(input,['root']))throw Error('Fresh isolated H3 checkpoint worker required')
+    // Public import remains unreachable until a future separately qualified
+    // release embeds an independently established activation root.
+    const isPublic=genesis.chainId===publicChainId,pin=isPublic?H3_PUBLIC_CHECKPOINT_ROOT_ID:syntheticCheckpointRootPin
+    if(!pin)throw Error('Independently pinned checkpoint import not activated')
+    try{const anchor=openH3CheckpointRoot(genesis,input.root,pin);if(isPublic&&!isConfiguredH3CheckpointAnchor(anchor))throw Error('Public checkpoint root not configured');checkpointImport={anchor,chunks:[],bytes:0};return true}catch(error){h3Failed=true;throw error}
+  },
+  advanceH3CheckpointImport:async(input:{certificate:Uint8Array})=>{
+    requireH3();const pending=checkpointImport
+    if(!pending||h3Parent||pending.chunks.length||!h3Exact(input,['certificate']))throw Error('Checkpoint proof stage unavailable')
+    try{
+      const minimum=pending.proof?{height:pending.proof.height,blockId:pending.proof.blockId,checkpointId:pending.proof.id}:undefined
+      const proof=verifyH3CheckpointCertificate(pending.anchor,input.certificate,minimum)
+      if(proof.boundary)pending.anchor=advanceH3CheckpointAnchor(pending.anchor,proof)
+      pending.proof=proof;return {id:proof.id,height:proof.height,state:proof.state}
+    }catch(error){h3Failed=true;throw error}
+  },
+  appendH3CheckpointChunk:async(input:{chunk:H3CheckpointChunk})=>{
+    requireH3();const pending=checkpointImport
+    if(!pending?.proof||h3Parent||!h3Exact(input,['chunk']))throw Error('Checkpoint chunk stage unavailable')
+    try{
+      if(pending.proof.state.byteLength>64*1024*1024||input.chunk.index!==pending.chunks.length)throw Error('Checkpoint chunk exceeds local bounded import or is unordered')
+      const bytes=verifyH3CheckpointChunk(pending.proof.state,input.chunk);pending.chunks.push(bytes);pending.bytes+=bytes.length;return pending.chunks.length
+    }catch(error){h3Failed=true;throw error}
+  },
+  restoreH3Checkpoint:async(input:{record:H3Apply})=>{
+    const genesis=requireH3(),pending=checkpointImport
+    if(!pending?.proof||h3Parent||!h3Exact(input,['record'])||!h3Exact(input.record,['block','round','certificate','transactions']))throw Error('Checkpoint restore unavailable')
+    try{
+      const proof=pending.proof
+      if(pending.bytes!==proof.state.byteLength||pending.chunks.length!==proof.state.count)throw Error('Incomplete checkpoint state chunks')
+      const assembled=new Uint8Array(pending.bytes);let offset=0;for(const chunk of pending.chunks){assembled.set(chunk,offset);offset+=chunk.length}pending.chunks=[]
+      const authenticated=h3CheckpointAuthenticatedState(genesis,proof,assembled),state=authenticated.state as any,stateBytes=authenticated.raw
+      const membership=restoreH3CheckpointMembership(genesis,proof,assembled),cert=verifyH3CheckpointParent(genesis,proof,input.record)
+      const block=cert.block,snap=state?.snapshot,previous=await _.snapshotH3(),gatewayEnabled=h3GatewayEnabledAt(genesis,block.index)
+      const optional=['membership',...(genesis.contractPolicy?['contracts']:[]),...(gatewayEnabled?['gatewayAccess']:[])]
+      if(!h3Exact(state,['profile','chainId','tip','nonces','committed','snapshot',...optional])||state.profile!==PQ_H3_PROFILE||state.chainId!==genesis.chainId||state.tip!==block.id||
+        !h3Exact(snap,['lastBlock','states','info'])||!h3Exact(snap.states,Object.values(genesis.addresses))||!h3Exact(snap.info,[...Object.keys(snapshotCounters()),'totalBlocks'])||
+        !h3Exact(snap.lastBlock,['index','previousHash','timestamp','producer','transactions','protocolVersion','reward','fees','hash']))throw Error('Invalid canonical checkpoint state schema')
+      const last=snap.lastBlock
+      if(last.index!==block.index||last.previousHash!==block.previousHash||last.timestamp!==block.timestamp||last.producer!==block.producer||last.hash!==block.id||last.protocolVersion!==PQ_H3_VERSION||last.reward!==0n||last.fees!==0n||
+        !h3Equal(encodeValue(last.transactions),encodeValue(block.transactionIds)))throw Error('Checkpoint tip mismatch')
+      if(!Array.isArray(state.nonces)||!Array.isArray(state.committed))throw Error('Checkpoint transaction metadata missing')
+      const nonces=new Map<string,number>(),committed=new Set<string>();let earlier='',total=0n
+      for(const row of state.nonces){if(!Array.isArray(row)||row.length!==2)throw Error('Invalid checkpoint nonce row');assertPqH3Address(row[0]);if(row[0]<=earlier||!Number.isSafeInteger(row[1])||row[1]<1)throw Error('Invalid checkpoint nonce');earlier=row[0];total+=BigInt(row[1]);nonces.set(row[0],row[1])}
+      earlier='';for(const id of state.committed){if(typeof id!=='string'||!/^lfc-pq-research-h3:transaction:[0-9a-f]{128}$/.test(id)||id.length!=='lfc-pq-research-h3:transaction:'.length+128||id<=earlier)throw Error('Invalid checkpoint committed set');earlier=id;committed.add(id)}
+      if(total!==BigInt(committed.size)||!block.transactionIds.every(id=>committed.has(id)))throw Error('Invalid checkpoint transaction count')
+      if(Object.values(snap.info).some(v=>typeof v!=='bigint'||v<0n)||snap.info.totalBlocks!==block.index+1n||(snap.info.totalTransactions<previous.snapshot.info.totalTransactions||snap.info.totalTransactions>total+previous.snapshot.info.totalTransactions)||snap.info.totalMintAmount!==0n||snap.info.totalBurnAmount!==0n||snap.info.nativeMints!==0n||snap.info.nativeBurns!==0n)throw Error('Invalid checkpoint accounting')
+      // H3 only mutates native token balances and separate typed registries;
+      // never roles, supply or approvals. For the one mutable contract validate the
+      // complete immutable surface and nonnegative conserved balances.
+      for(const address of Object.values(genesis.addresses))if(address!==nativeToken&&!h3Equal(encodeValue(snap.states[address]),encodeValue(previous.snapshot.states[address])))throw Error('Unexpected non-token checkpoint state')
+      const token=snap.states[nativeToken],initial=previous.snapshot.states[nativeToken]
+      if(!h3Exact(token,Object.keys(initial)))throw Error('Checkpoint token state shape mismatch')
+      for(const k of Object.keys(initial))if(k!=='balances'&&k!=='holders'&&!h3Equal(encodeValue(token[k]),encodeValue(initial[k])))throw Error('Immutable checkpoint token field changed')
+      if(!token.balances||typeof token.balances!=='object'||Array.isArray(token.balances))throw Error('Checkpoint balances missing')
+      let supply=0n,holders=0n
+      for(const [address,value] of Object.entries(token.balances)){assertPqH3Address(address);if(typeof value!=='bigint'||value<0n||value>H3_MAX_AMOUNT)throw Error('Invalid checkpoint balance');supply+=value;if(value)holders++}
+      if(supply!==token.totalSupply||holders!==token.holders)throw Error('Checkpoint token conservation mismatch')
+      if((token.balances[h3StakeEscrow(genesis)]??0n)!==h3MembershipStake(genesis,membership))throw Error('Checkpoint stake escrow mismatch')
+      let restoredContracts:Readonly<Record<string,H3PublishedContract>>=Object.freeze({})
+      if(genesis.contractPolicy){
+        const registry=state.contracts
+        if(!registry||typeof registry!=='object'||Array.isArray(registry)||Object.keys(registry).length>H3_MAX_PUBLISHED_CONTRACTS)throw Error('Invalid checkpoint immutable registry')
+        const owners=new Map<string,number>(),ids=new Set<string>()
+        for(const [address,value] of Object.entries(registry) as [string,H3PublishedContract][]){
+          if(!h3Exact(value,['address','creator','source','constructorParameters','state','transactionId'])||address!==value.address||Object.values(genesis.addresses).includes(address)||!committed.has(value.transactionId)||ids.has(value.transactionId))throw Error('Invalid checkpoint contract scope')
+          assertPqH3Address(value.creator);ids.add(value.transactionId);const n=(owners.get(value.creator)??0)+1;owners.set(value.creator,n);if(n>H3_MAX_CONTRACTS_PER_CREATOR)throw Error('Checkpoint immutable creator capacity exceeded')
+          const inspected=inspectH3RecordContract(value.source,value.constructorParameters)
+          if(address!==h3RecordContractAddress(genesis,{from:value.creator,source:value.source,constructorParameters:value.constructorParameters})||!h3Equal(encodeValue(inspected.state),encodeValue(value.state)))throw Error('Invalid checkpoint immutable contract state')
+        }
+        restoredContracts=Object.freeze(structuredClone(registry))
+      }
+      let restoredGateway:H3GatewayRegistry|undefined
+      if(gatewayEnabled){
+        restoredGateway=advanceH3GatewayRegistry(genesis,state.gatewayAccess,block.index)
+        if(!h3Equal(encodeValue(restoredGateway),encodeValue(state.gatewayAccess)))throw Error('Invalid checkpoint expired or noncanonical gateway registry')
+      }
+      // Use the actual pinned genesis contract definition and isolated SES
+      // constructor restore path; never instantiate checkpoint-provided code.
+      beginExecution('h3:checkpoint-restore:'+block.id,block.timestamp)
+      await instantiateContract(nativeToken,token)
+      ;({nativeBurns,nativeCalls,nativeMints,nativeTransfers,totalBurnAmount,totalMintAmount,totalTransactions,totalTransferAmount,totalBlocks}=snap.info)
+      lastBlock=cloneState(last);blocks.length=0;blocks.push(lastBlock)
+      h3Nonces=nonces;h3Committed=committed;h3Parent=cert;h3Membership=membership;h3Contracts=restoredContracts;h3GatewayRegistry=restoredGateway
+      checkpointImport=undefined
+      const reconstructed=await _.snapshotH3(),{gatewayAccessDigest,...rest}=reconstructed
+      const roundTrip=encodeValue(restoredGateway?{...rest,gatewayAccess:restoredGateway}:rest,{maxBytes:64*1024*1024,maxDepth:32,maxNodes:2000000})
+      if(!h3Equal(roundTrip,stateBytes))throw Error('Checkpoint reconstructed state mismatch')
+      return {id:block.id,index:block.index,restored:true}
+    }catch(error){h3Failed=true;throw error}
+  },
   applyH3:async(input:H3Apply)=>_.executeH3(input,false),
   previewH3:async(input:H3Preview)=>_.executeH3(input,true),
   executeH3:async(input:H3Apply|H3Preview,preview:boolean)=>{
     const genesis=requireH3()
+    if(checkpointImport)throw Error('Complete or discard checkpoint import before block execution')
     if(!h3Exact(input,['block','round',preview?'proposal':'certificate','transactions'])||!Array.isArray(input.transactions)||
       input.transactions.length>H3_MAX_BLOCK_TRANSACTIONS)throw new Error('Invalid bounded H3 block execution request')
     const transactions=input.transactions.map(raw=>verifyH3Transaction(genesis,raw))
@@ -1064,11 +1166,11 @@ worker.onmessage(({ id, type, input, error }) => {
     h3Requested=true;queueTask(id,'initH3',input);return
   }
   if(h3Requested){
-    if(type==='applyH3'||type==='previewH3'||type==='snapshotH3')queueTask(id,type,input)
+    if(type==='applyH3'||type==='previewH3'||type==='snapshotH3'||type==='beginH3CheckpointImport'||type==='advanceH3CheckpointImport'||type==='appendH3CheckpointChunk'||type==='restoreH3Checkpoint')queueTask(id,type,input)
     else worker.postMessage({type:type+'Error',id,message:'Raw IPC unavailable in H3 execution worker'})
     return
   }
-  if(type==='applyH3'||type==='previewH3'||type==='snapshotH3'){worker.postMessage({type:type+'Error',id,message:'H3 worker is not initialized'});return}
+  if(type==='applyH3'||type==='previewH3'||type==='snapshotH3'||type==='beginH3CheckpointImport'||type==='advanceH3CheckpointImport'||type==='appendH3CheckpointChunk'||type==='restoreH3Checkpoint'){worker.postMessage({type:type+'Error',id,message:'H3 worker is not initialized'});return}
   legacyRequested=true
   switch (type) {
     case 'init':

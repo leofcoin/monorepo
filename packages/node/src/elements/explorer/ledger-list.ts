@@ -132,7 +132,7 @@ export class ExplorerLedgerList extends LitElement {
         <td><a href=${explorerLink('block', { selected: block.hash, index: block.index })}>#${block.index.toLocaleString()}</a><br/><code class="muted row-hash" title=${displayIdentifier(block.hash)}>${shortId(block.hash, 8, 6)}</code></td>
         <td class="optional" title=${new Date(Number(block.timestamp)).toLocaleString()}>${age(block.timestamp)}</td>
         <td class="numeric"><a href=${explorerLink('block', { selected: block.hash, index: block.index })}>${block.transactions.length.toLocaleString()}</a></td>
-        <td class="numeric optional">${block.validators.length}</td>
+        <td class="numeric optional" title=${block.proofSource==='checkpoint-ancestry'?'Verified checkpoint history; individual signatures not replayed':''}>${block.proofSource==='checkpoint-ancestry'?'—':block.validators.length}</td>
         <td class="numeric"><span title=${`${formatLfc(economics.fees)} LFC`}>${compactLfc(economics.fees)}</span></td>
         <td class="numeric optional" title=${`${formatLfc(economics.minted)} LFC`}>${compactLfc(economics.minted)}</td>
         <td class="numeric optional" title=${`${formatLfc(economics.burned)} LFC`}>${compactLfc(economics.burned)}</td>

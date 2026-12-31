@@ -1,3 +1,4 @@
+import { nativePeerPairingState, subscribeNativePeerPairing } from '../controllers/native-peer-pairing.js'
 import { css, html, LiteElement, property, customElement } from '@vandeurenglenn/lite'
 import type { CustomPages } from '@vandeurenglenn/lite-elements/pages.js'
 import { getSelectedNetwork } from '../network-selection.js'
@@ -26,6 +27,7 @@ export class ExplorerView extends LiteElement {
   @property() accessor sourceLabel = 'Connecting…'
   @property() accessor sourceError = ''
   #sourceRequest = 0
+  #unsubscribeNative?:()=>void
 
   #connectSource = async () => {
     const request = ++this.#sourceRequest
@@ -44,12 +46,19 @@ export class ExplorerView extends LiteElement {
   connectedCallback() {
     super.connectedCallback()
     globalThis.pubsub?.subscribe('node:ready', this.#connectSource)
+    const sourceKey=(value:ReturnType<typeof nativePeerPairingState>)=>value.peerId?value.peerId+(['verified','fresh'].includes(value.connection)?':verified':':waiting'):''
+    let previous=sourceKey(nativePeerPairingState())
+    this.#unsubscribeNative=subscribeNativePeerPairing(value=>{
+      const key=sourceKey(value)
+      if(key!==previous){previous=key;void this.#connectSource()}
+    })
     void this.#connectSource()
   }
 
   disconnectedCallback() {
     super.disconnectedCallback()
     this.#sourceRequest++
+    this.#unsubscribeNative?.();this.#unsubscribeNative=undefined
     globalThis.pubsub?.unsubscribe('node:ready', this.#connectSource, { keepValue: true })
   }
 

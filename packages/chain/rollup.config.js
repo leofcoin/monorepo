@@ -48,7 +48,8 @@ export default [
       './src/consensus/beacon-lifecycle.ts',
       './src/pq-h3-ledger.ts',
       './src/pq-h3-private-consensus.ts',
-      './src/pq-h3-validator-journal.ts'
+      './src/pq-h3-validator-journal.ts',
+      './src/pq-h3-checkpoint-coordinator.ts'
     ],
     output: {
       dir: './exports',

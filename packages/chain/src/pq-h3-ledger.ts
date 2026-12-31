@@ -5,22 +5,26 @@ import { mkdir, lstat, realpath, readdir } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { encodeValue, decodeValue } from '@leofcoin/binary'
-import { hexToBytes } from '@noble/hashes/utils.js'
+import { bytesToHex,hexToBytes } from '@noble/hashes/utils.js'
 import { sha3_512 } from '@noble/hashes/sha3.js'
 import Store from '@leofcoin/storage/store'
 import BinaryWorker from '@leofcoin/workers/binary-worker'
 import { validatePqH3Genesis, type PqH3Genesis } from '@leofcoin/lib/pq-h3-genesis'
-import { PQ_H3_PROFILE, PQ_H3_ID_PREFIX, PQ_H3_MAX_TRANSACTION_BYTES, PQ_H3_HEIGHT_LIMIT, assertPqH3Id } from '@leofcoin/lib/pq-h3-profile'
-import { H3_MAX_BLOCK_BYTES, H3_MAX_CERTIFICATE_BYTES, H3_MAX_BLOCK_TRANSACTIONS, H3_MAX_ROUND_PROPOSAL_BYTES, inspectH3BlockIdentity } from '@leofcoin/lib/pq-h3-consensus'
+import { PQ_H3_PROFILE, PQ_H3_ID_PREFIX, PQ_H3_MAX_TRANSACTION_BYTES, PQ_H3_HEIGHT_LIMIT, assertPqH3Id,pqH3ContentId } from '@leofcoin/lib/pq-h3-profile'
+import { H3_MAX_BLOCK_BYTES, H3_MAX_CERTIFICATE_BYTES, H3_MAX_BLOCK_TRANSACTIONS, H3_MAX_ROUND_PROPOSAL_BYTES, inspectH3BlockIdentity,verifyH3CheckpointParent,type VerifiedH3Certificate } from '@leofcoin/lib/pq-h3-consensus'
 
 export type PqH3LedgerBody={block:Uint8Array;round:bigint;transactions:Uint8Array[]}
 export type PqH3LedgerCommit=PqH3LedgerBody & {certificate:Uint8Array}
 export type PqH3LedgerPreview=PqH3LedgerBody & {proposal:Uint8Array}
 export type PqH3LedgerTip={index:bigint;id:string}
+export type PreparedH3Checkpoint=Readonly<{height:bigint;blockId:string;anchorId:string}>
+type CheckpointSigningValue={descriptor:H3CheckpointDescriptor;unsigned:Uint8Array;context:H3MembershipRoster;chunks:ReturnType<typeof h3CheckpointChunks>}
+const preparedCheckpoints=new WeakMap<object,{ledger:PqH3Ledger;anchor:H3CheckpointAnchor;value:CheckpointSigningValue}>()
 export type PqH3LedgerResult=PqH3LedgerTip & {transactions:number}
 export type PqH3LedgerPreviewResult=PqH3LedgerResult & {round:bigint;parent:string;preview:true}
 import {h3GatewayEnabledAt,initializeH3GatewayRegistry,applyH3GatewayAccess,advanceH3GatewayRegistry,h3GatewayRegistryDigest,type H3GatewayRegistry} from '@leofcoin/lib/pq-h3-gateway-access'
-import { advanceH3Membership,applyH3Admission,h3MembershipRoster,initializeH3Membership,type H3Membership,type H3MembershipRoster } from '@leofcoin/lib/pq-h3-validator-admission'
+import { advanceH3Membership,applyH3Admission,h3MembershipRoster,initializeH3Membership,isH3MembershipRoster,restoreH3CheckpointMembership,type H3Membership,type H3MembershipRoster } from '@leofcoin/lib/pq-h3-validator-admission'
+import {h3CheckpointChunks,h3CheckpointSigningBytes,createH3CheckpointAnchorFromReplayRecord,h3LocalCheckpointRootId,verifyH3CheckpointCacheBundle,type H3CheckpointAnchor,type H3CheckpointDescriptor} from '@leofcoin/lib/pq-h3-checkpoint'
 import { verifyH3Transaction,assertH3DeploymentAdmissible,type H3PublishedContract } from '@leofcoin/lib/pq-h3-transactions'
 export type PqH3LedgerSnapshot={
   profile:typeof PQ_H3_PROFILE;chainId:string;tip:string;nonces:[string,number][];committed:string[]
@@ -31,7 +35,7 @@ export type PqH3LedgerSnapshot={
 }
 type WorkerSnapshot=Omit<PqH3LedgerSnapshot,'gatewayAccess'>&{gatewayAccessDigest?:Uint8Array}
 const DB_NAME='h3-ledger'
-const GENESIS_KEY='genesis'
+const GENESIS_KEY='genesis',CHECKPOINT_KEY='checkpoint:latest:v1'
 const HEIGHT_LIMIT=PQ_H3_HEIGHT_LIMIT
 export const MAX_H3_RECORD_BYTES=256*1024
 const limits={maxBytes:MAX_H3_RECORD_BYTES,maxDepth:8,maxNodes:64}
@@ -148,7 +152,7 @@ class H3Worker {
     try {check(await client.request('initH3',{genesis,expectedChainId:chainId})===true,'H3 worker initialization failed');return client}
     catch(error){client.close();throw error}
   }
-  request(type:'initH3'|'applyH3'|'previewH3'|'snapshotH3',input?:unknown):Promise<unknown> {
+  request(type:'initH3'|'applyH3'|'previewH3'|'snapshotH3'|'beginH3CheckpointImport'|'advanceH3CheckpointImport'|'appendH3CheckpointChunk'|'restoreH3Checkpoint',input?:unknown):Promise<unknown> {
     if(this.#closed||this.#pending)return Promise.reject(new Error('H3 worker unavailable or busy'))
     return new Promise((resolve,reject)=>{
       const id=String(++this.#sequence)
@@ -170,6 +174,7 @@ class H3Worker {
 export class PqH3Ledger {
   #chainId:string
   #genesis:PqH3Genesis
+  #genesisBytes:Uint8Array
   #store:Store
   #worker:H3Worker
   #membership:H3Membership|undefined
@@ -180,7 +185,9 @@ export class PqH3Ledger {
   #queue:Promise<unknown>=Promise.resolve()
   #closed=false
   #poisoned=false
-  private constructor(genesis:PqH3Genesis,store:Store,worker:H3Worker){this.#genesis=genesis;this.#chainId=genesis.chainId;this.#store=store;this.#worker=worker;if(genesis.validatorPolicy)this.#membership=initializeH3Membership(genesis);if(genesis.contractPolicy)this.#contracts=Object.freeze({})}
+  #checkpointParent?:VerifiedH3Certificate
+  #checkpointBundle?:ReturnType<typeof verifyH3CheckpointCacheBundle>
+  private constructor(genesis:PqH3Genesis,genesisBytes:Uint8Array,store:Store,worker:H3Worker){this.#genesis=genesis;this.#genesisBytes=Uint8Array.from(genesisBytes);this.#chainId=genesis.chainId;this.#store=store;this.#worker=worker;if(genesis.validatorPolicy)this.#membership=initializeH3Membership(genesis);if(genesis.contractPolicy)this.#contracts=Object.freeze({})}
   static create(root:string,genesisBytes:Uint8Array,expectedChainId:string) {
     return PqH3Ledger.#start(root,genesisBytes,expectedChainId,true)
   }
@@ -203,8 +210,8 @@ export class PqH3Ledger {
         check(await store.reserveUnique(GENESIS_KEY,marker)==='new','H3 genesis marker already exists')
       }else check(same(await store.get(GENESIS_KEY),marker),'H3 durable genesis pin mismatch')
       worker=await H3Worker.start(artifact,pinned.chainId)
-      const ledger=new PqH3Ledger(pinned,store,worker)
-      await ledger.#recover(anchor)
+      const ledger=new PqH3Ledger(pinned,artifact,store,worker)
+      await ledger.#recover(anchor,artifact)
       return ledger
     }catch(error){worker?.close();try{await store.db?.close()}catch{};throw error}
   }
@@ -235,7 +242,7 @@ export class PqH3Ledger {
     return h3MembershipRoster(this.#genesis,prior!,height)
   }
   proofContextAt(height:bigint){return this.#run(async()=>{await this.#snapshot();return this.#contextAt(height)})}
-  async #recover(anchor?:PqH3LedgerTip){
+  async #recover(anchor:PqH3LedgerTip|undefined,genesisBytes:Uint8Array){
     // Stream the durable key namespace rather than loading every historic
     // record/key into one bounded lifetime array. Existing four-digit keys
     // remain byte-for-byte unchanged; larger indices use their canonical
@@ -243,6 +250,7 @@ export class PqH3Ledger {
     let blocks=0n,receipts=0n,genesisPresent=false
     for await(const key of this.#store.db.keys()){
       if(key===GENESIS_KEY){check(!genesisPresent,'Duplicate genesis marker');genesisPresent=true;continue}
+      if(key===CHECKPOINT_KEY)continue
       const m=/^(block|receipt):([0-9]{4,16})$/.exec(key)
       check(m,'Unknown H3 durable key')
       const index=BigInt(m![2]),kind=m![1] as 'block'|'receipt'
@@ -251,7 +259,12 @@ export class PqH3Ledger {
     }
     check(genesisPresent&&blocks<=HEIGHT_LIMIT,'Invalid H3 durable key set')
     let missingReceipt:{key:string;bytes:Uint8Array}|undefined,seenReceipts=0n
-    for(let index=0n;index<blocks;index++){
+    if(blocks&&h3LocalCheckpointRootId(this.#genesis)&&await this.#store.has(CHECKPOINT_KEY)){
+      try{await this.#restoreCheckpoint(await this.#store.get(CHECKPOINT_KEY),blocks);seenReceipts=BigInt(this.#records.length)}catch{
+        this.#worker.close();this.#worker=await H3Worker.start(genesisBytes,this.#chainId);this.#records=[];this.#epochs.clear();this.#checkpointParent=undefined;this.#checkpointBundle=undefined;this.#membership=this.#genesis.validatorPolicy?initializeH3Membership(this.#genesis):undefined;this.#contracts=this.#genesis.contractPolicy?Object.freeze({}):undefined;this.#gatewayAccess=undefined
+      }
+    }
+    for(let index=BigInt(this.#records.length);index<blocks;index++){
       const blockKey=keyAt('block',index),receiptKey=keyAt('receipt',index)
       check(await this.#store.has(blockKey),'Missing or noncontiguous H3 durable block')
       const record=readRecord(this.#genesis,index,await this.#store.get(blockKey))
@@ -268,6 +281,44 @@ export class PqH3Ledger {
     await this.#snapshot()
     if(missingReceipt)await this.#store.reserveUnique(missingReceipt.key,missingReceipt.bytes)
   }
+  async #restoreCheckpoint(artifact:Uint8Array,blocks:bigint){
+    const bundle=verifyH3CheckpointCacheBundle(this.#genesis,artifact),{proof,authenticated}=bundle,height=proof.height
+    check(height<blocks,'Checkpoint missing retained ledger prefix')
+    // Authenticate every retained header/body through target's backward hash
+    // chain and exact body IDs. Receipts are checked for corruption, not used as
+    // state authority. No old PQ certificate revalidation or VM execution.
+    let expected=proof.blockId;const records:(PqH3LedgerTip & {receipt:Uint8Array})[]=[]
+    for(let index=height;index>=0n;index--){
+      const record=readRecord(this.#genesis,index,await this.#store.get(keyAt('block',index)))
+      check(record.tip.id===expected&&await this.#store.has(keyAt('receipt',index))&&same(await this.#store.get(keyAt('receipt',index)),record.receipt),'Checkpoint archived ledger ancestry or receipt mismatch')
+      const block=inspectH3BlockIdentity(this.#genesis,record.input.block),signed=decodeValue(record.input.block,limits) as any[],header=decodeValue(signed[1],limits) as any[],ids=header[5]
+      check(Array.isArray(ids)&&ids.length===record.input.transactions.length&&ids.every((id:Uint8Array,i:number)=>id instanceof Uint8Array&&id.length===64&&pqH3ContentId('transaction',record.input.transactions[i],this.#chainId).slice(-128)===bytesToHex(id)),'Checkpoint archived ledger body mismatch')
+      records[Number(index)]={...record.tip,receipt:Uint8Array.from(record.receipt)};expected=block.previousHash
+    }
+    check(expected==='0x0','Checkpoint archived ledger genesis mismatch')
+    const target=readRecord(this.#genesis,height,await this.#store.get(keyAt('block',height))),parent=verifyH3CheckpointParent(this.#genesis,proof,target.input),membership=restoreH3CheckpointMembership(this.#genesis,proof,authenticated.raw),state=authenticated.state as PqH3LedgerSnapshot
+    // Derive historical proof rosters using only the authenticated admission
+    // transaction bodies. No user balance/contract state is replayed here.
+    const epochs=new Map<bigint,H3Membership>();let prior=initializeH3Membership(this.#genesis)
+    for(let i=0n;i<=height;i++){const record=readRecord(this.#genesis,i,await this.#store.get(keyAt('block',i)));check(record.tip.id===records[Number(i)].id&&same(record.receipt,records[Number(i)].receipt),'Checkpoint archive changed during membership derivation');if(!epochs.has(prior.epoch))epochs.set(prior.epoch,prior);for(const raw of record.input.transactions){const tx=verifyH3Transaction(this.#genesis,raw);if(tx.method==='validator-admission')prior=applyH3Admission(this.#genesis,prior,tx,(1n<<256n)-1n).membership}prior=advanceH3Membership(this.#genesis,prior,i)}
+    check(same(encodeValue(prior),encodeValue(membership)),'Checkpoint historic membership mismatch')
+    await this.#worker.request('beginH3CheckpointImport',{root:bundle.root});for(const certificate of bundle.proofs)await this.#worker.request('advanceH3CheckpointImport',{certificate});for(const chunk of bundle.chunks)await this.#worker.request('appendH3CheckpointChunk',{chunk})
+    const ack=await this.#worker.request('restoreH3Checkpoint',{record:target.input}) as any;check(ack?.id===proof.blockId&&ack.index===height&&ack.restored===true,'Checkpoint restore worker acknowledgement mismatch')
+    this.#records=records;this.#epochs=epochs;this.#membership=membership;this.#contracts=state.contracts;this.#gatewayAccess=state.gatewayAccess;this.#checkpointParent=parent;this.#checkpointBundle=bundle
+    check(same(encodeValue(await this.#snapshot(),{maxBytes:64*1024*1024,maxDepth:32,maxNodes:2000000}),authenticated.raw),'Checkpoint ledger state mismatch')
+  }
+  /** Real current ledger state must independently match the entire sidecar
+   * before writing. A corrupt cache can be replaced only after actual replay.
+   * LevelDB exclusive lock + synchronous put makes update atomic. */
+  saveCheckpoint(artifact:Uint8Array){return this.#run(async()=>{
+    const bundle=verifyH3CheckpointCacheBundle(this.#genesis,artifact,this.#checkpointBundle),{proof,authenticated}=bundle,tip=this.#tip();check(proof.height<=tip.index,'Checkpoint ahead of verified local ledger');const record=await this.#readStored(proof.height);check(record.tip.id===proof.blockId,'Checkpoint differs from retained local history');verifyH3CheckpointParent(this.#genesis,proof,record.input);if(proof.height===tip.index)check(same(encodeValue(await this.#snapshot(),{maxBytes:64*1024*1024,maxDepth:32,maxNodes:2000000}),authenticated.raw),'Checkpoint differs from independently executed local ledger')
+    if(await this.#store.has(CHECKPOINT_KEY)){let prior=this.#checkpointBundle?.proof;try{prior??=verifyH3CheckpointCacheBundle(this.#genesis,await this.#store.get(CHECKPOINT_KEY)).proof}catch{}if(prior)check(prior.height<proof.height||prior.height===proof.height&&prior.id===proof.id,'Checkpoint cache rollback or conflict')}
+    await this.#store.db.put(CHECKPOINT_KEY,artifact,{sync:true});check(same(await this.#store.get(CHECKPOINT_KEY),artifact),'Checkpoint cache durable readback failed');this.#checkpointBundle=bundle;return true
+  })}
+  /** Verified branded ancestor produced only by a successful checkpoint import;
+   * consensus driver independently verifies every subsequent record. */
+  checkpointForPeer(){return this.#checkpointBundle}
+  recoveryCheckpointParent(){return this.#run(async()=>this.#checkpointParent)}
   get chainId(){return this.#chainId}
   #run<T>(fn:()=>Promise<T>):Promise<T>{
     const operation=this.#queue.then(async()=>{if(this.#closed||this.#poisoned)throw new Error('H3 ledger closed or must be reopened');return fn()})
@@ -340,6 +391,63 @@ export class PqH3Ledger {
       try{await ledger.#snapshot()}catch(error){ledger.#poison();throw error}
       return action(Object.freeze(ledger.#tip()),ledger.#contextAt(BigInt(ledger.#records.length)))
     })
+  }
+  /** Only a fully replayed actual ledger can establish this local anchor. */
+  checkpointReplayAnchor(height?:bigint){return this.#run(async()=>{
+    await this.#snapshot();const tip=this.#tip(),at=height??tip.index;check(at>=0n&&at<=tip.index,'Missing local checkpoint anchor')
+    const current=this.#contextAt(at),next=this.#contextAt(at+1n)
+    check(isH3MembershipRoster(current)&&isH3MembershipRoster(next),'Checkpoint requires authenticated dynamic roster')
+    return createH3CheckpointAnchorFromReplayRecord(this.#genesis,(await this.#readStored(at)).input,current as H3MembershipRoster,next as H3MembershipRoster)
+  })}
+  /** Keep actual finalized tip, independently-derived roster and whole worker
+   * snapshot under the same ledger lock; no untrusted supplied descriptor. */
+  static withCheckpointSnapshot<T>(ledger:PqH3Ledger,anchor:H3CheckpointAnchor,action:(value:CheckpointSigningValue)=>Promise<T>):Promise<T>{
+    return ledger.#run(async()=>{
+      const snap=await ledger.#snapshot(),tip=ledger.#tip();check(tip.index>=0n,'Missing checkpoint tip')
+      const current=ledger.#contextAt(tip.index),next=ledger.#contextAt(tip.index+1n)
+      check(isH3MembershipRoster(current)&&isH3MembershipRoster(next)&&current.rosterDigest===anchor.rosterDigest&&anchor.chainId===ledger.#chainId,'Checkpoint anchor does not match local verified roster')
+      check(ledger.#records[Number(anchor.height)]?.id===anchor.blockId,'Checkpoint anchor absent from local verified history')
+      const context=current as H3MembershipRoster,post=next as H3MembershipRoster
+      // Explicit resource policy for this implementation; exceeding it never
+      // blocks ordinary block verification. Future streaming state encoding
+      // can grow without imposing a chain lifetime limit.
+      const chunks=h3CheckpointChunks(encodeValue(snap,{maxBytes:64*1024*1024,maxDepth:32,maxNodes:2000000}))
+      const descriptor=Object.freeze({height:tip.index,blockId:tip.id,nextKeys:Object.freeze(post.committee.map(a=>post.committeeKeys[a])),state:chunks.manifest})
+      const unsigned=h3CheckpointSigningBytes(anchor,descriptor)
+      return action({descriptor,unsigned,context,chunks})
+    })
+  }
+  /** Recover a missed epoch sidecar without blocking the live signing journal
+   * or live ledger queue during history execution. A fresh worker verifies the
+   * exact immutable local records (or an already certified older checkpoint
+   * plus its tail), producing a private signing capability, never raw authority. */
+  async prepareHistoricalCheckpoint(anchor:H3CheckpointAnchor,height:bigint):Promise<PreparedH3Checkpoint>{
+    const captured=await this.#run(async()=>{
+      const tip=this.#tip();check(height>=0n&&height<=tip.index&&this.#records[Number(anchor.height)]?.id===anchor.blockId,'Historical checkpoint anchor missing')
+      const context=this.#contextAt(height),post=this.#contextAt(height+1n)
+      check(isH3MembershipRoster(context)&&isH3MembershipRoster(post)&&context.rosterDigest===anchor.rosterDigest&&(height+1n)%BigInt(this.#genesis.validatorPolicy!.epochBlocks)===0n,'Historical checkpoint not exact epoch boundary')
+      const membership=height===tip.index?this.#membership:this.#epochs.get((height+1n)/BigInt(this.#genesis.validatorPolicy!.epochBlocks));check(membership,'Missing historical membership proof')
+      const cached=this.#checkpointBundle&&this.#checkpointBundle.proof.height<height?this.#checkpointBundle:undefined
+      return {context:context as H3MembershipRoster,post:post as H3MembershipRoster,membership:membership!,blockId:this.#records[Number(height)].id,cached}
+    })
+    const worker=await H3Worker.start(this.#genesisBytes,this.#chainId);let from=0n,gateway:H3GatewayRegistry|undefined
+    try{
+      if(captured.cached){const b=captured.cached;await worker.request('beginH3CheckpointImport',{root:b.root});for(const certificate of b.proofs)await worker.request('advanceH3CheckpointImport',{certificate});for(const chunk of b.chunks)await worker.request('appendH3CheckpointChunk',{chunk});const ack=await worker.request('restoreH3Checkpoint',{record:await this.record(b.proof.height)}) as any;check(ack?.id===b.proof.blockId&&ack.index===b.proof.height&&ack.restored===true,'Historical checkpoint prior restore failed');from=b.proof.height+1n;gateway=(b.authenticated.state as PqH3LedgerSnapshot).gatewayAccess}
+      for(let i=from;i<=height;i++){
+        const record=await this.record(i),expected=blockIdentity(this.#genesis,record.block);matchResult(await worker.request('applyH3',record),expected,record.transactions.length)
+        if(h3GatewayEnabledAt(this.#genesis,i)){gateway??=initializeH3GatewayRegistry(this.#genesis);for(const raw of record.transactions){const tx=verifyH3Transaction(this.#genesis,raw);if(tx.method==='gateway-access')gateway=applyH3GatewayAccess(this.#genesis,gateway,tx,i)}gateway=advanceH3GatewayRegistry(this.#genesis,gateway,i)}
+      }
+      const snapshot=await worker.request('snapshotH3') as WorkerSnapshot,{gatewayAccessDigest,...rest}=snapshot
+      check(snapshot.tip===captured.blockId&&snapshot.chainId===this.#chainId&&same(encodeValue(snapshot.membership),encodeValue(captured.membership))&&(!gateway?gatewayAccessDigest===undefined:gatewayAccessDigest instanceof Uint8Array&&same(gatewayAccessDigest,h3GatewayRegistryDigest(this.#genesis,gateway))),'Historical worker reconstructed unexpected state')
+      const chunks=h3CheckpointChunks(encodeValue(gateway?{...rest,gatewayAccess:gateway}:rest,{maxBytes:64*1024*1024,maxDepth:32,maxNodes:2000000})),descriptor=Object.freeze({height,blockId:captured.blockId,nextKeys:Object.freeze(captured.post.committee.map(a=>captured.post.committeeKeys[a])),state:chunks.manifest}),unsigned=h3CheckpointSigningBytes(anchor,descriptor)
+      const prepared=Object.freeze({height,blockId:captured.blockId,anchorId:anchor.id});preparedCheckpoints.set(prepared,{ledger:this,anchor,value:{descriptor,unsigned,context:captured.context,chunks}});return prepared
+    }finally{worker.close()}
+  }
+  static withPreparedCheckpoint<T>(ledger:PqH3Ledger,anchor:H3CheckpointAnchor,prepared:PreparedH3Checkpoint,action:(value:CheckpointSigningValue)=>Promise<T>):Promise<T>{
+    return ledger.#run(async()=>{const p=preparedCheckpoints.get(prepared);check(p?.ledger===ledger&&p.anchor===anchor&&prepared.anchorId===anchor.id&&ledger.#records[Number(prepared.height)]?.id===prepared.blockId,'Independently executed historical checkpoint required');const context=ledger.#contextAt(prepared.height);check(isH3MembershipRoster(context)&&context.rosterDigest===p!.value.context.rosterDigest,'Historical checkpoint roster changed');return action(p!.value)})
+  }
+  static withJournalCompaction<T>(ledger:PqH3Ledger,action:(tip:Readonly<PqH3LedgerTip>,lookup:(height:bigint)=>Promise<{height:bigint;blockId:string;rosterDigest:string|null}>)=>Promise<T>):Promise<T>{
+    return ledger.#run(async()=>{await ledger.#snapshot();return action(Object.freeze(ledger.#tip()),async height=>{const record=await ledger.#readStored(height),context=ledger.#contextAt(height+1n);return {height,blockId:record.tip.id,rosterDigest:isH3MembershipRoster(context)?context.rosterDigest:null}})})
   }
   static async withVerifiedPreview<T>(ledger:PqH3Ledger,input:PqH3LedgerPreview,
     action:(preview:Readonly<PqH3LedgerPreviewResult>,tip:Readonly<PqH3LedgerTip>,context:PqH3Genesis|H3MembershipRoster)=>Promise<T>):Promise<T>{

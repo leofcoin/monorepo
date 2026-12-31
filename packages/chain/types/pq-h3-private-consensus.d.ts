@@ -3,7 +3,7 @@ import { type H3ProofSigner } from '@leofcoin/lib/pq-h3-consensus';
 import { PqH3Ledger, type PqH3LedgerCommit, type PqH3LedgerPreview } from './pq-h3-ledger.js';
 import { PqH3ValidatorJournal } from './pq-h3-validator-journal.js';
 export type PqH3PrivateWire = {
-    kind: 'tx' | 'prevote' | 'precommit';
+    kind: 'tx' | 'prevote' | 'precommit' | 'checkpoint';
     bytes: Uint8Array;
 } | {
     kind: 'proposal' | 'candidate';
@@ -27,6 +27,7 @@ export type PqH3PrivateTransport = {
     send(account: string, bytes: Uint8Array): Promise<void>;
     peerAccounts?: readonly string[];
     authenticatedAccounts?: () => readonly string[];
+    checkpoint?:{finalized():Promise<void>;gossip():Promise<void>;receive(from:string,bytes:Uint8Array):Promise<void>};
 };
 type Phase = 'propose' | 'prevote' | 'precommit';
 /** No externally supplied round transition, checkpoint, quorum or private

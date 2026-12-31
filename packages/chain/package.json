@@ -65,6 +65,10 @@
       "import": "./exports/pq-h3-validator-journal.js",
       "types": "./types/pq-h3-validator-journal.d.ts"
     },
+    "./pq-h3-checkpoint-coordinator": {
+      "import": "./exports/pq-h3-checkpoint-coordinator.js",
+      "types": "./types/pq-h3-checkpoint-coordinator.d.ts"
+    },
     "./pq-h3-private-consensus": {
       "import": "./exports/pq-h3-private-consensus.js",
       "types": "./types/pq-h3-private-consensus.d.ts"
@@ -90,7 +94,7 @@
     "workers": "cp ./../workers/src/** ./workers",
     "demo": "jsproject --serve ./ --port 5478 --open demo",
     "typecheck": "tsc6 --noEmit -p tsconfig.json --pretty false",
-    "test": "node --test test/operational.test.js test/unit/*.test.js",
+    "test": "node --test test/operational.test.js test/unit/*.test.js test/unit/*.test.ts",
     "pack": "webpack",
     "build": "rollup -c --silent error",
     "npm-check-updates": "npx npm-check-updates -u --install always"

@@ -21,6 +21,7 @@ async function component(file) {
     import { getExplorerSource } from ${JSON.stringify(publicExplorer)};
     import { displayIdentifier, compactIdentifier, copyExplorerIdentifier, stringifyDisplayedParameters } from ${JSON.stringify(display)};
     import { resolveExplorerSearch } from ${JSON.stringify(search)};
+    const nativePeerPairingState = () => ({peerId:null,connection:'none'}); const subscribeNativePeerPairing=()=>()=>{};
     const getSelectedNetwork = () => ({ label: 'Peach' });
     const formatBytes = value => String(value);
     const property = () => () => undefined; const state = property; const customElement = () => value => value;
@@ -245,4 +246,13 @@ test('unresolved activity metadata is unavailable, not a zero-activity ranking',
   assert.match(output, /Transaction bodies are unresolved/)
   assert.doesNotMatch(output, /No contract calls in this sample/)
   assert.doesNotMatch(output, /No sent transactions in this sample/)
+})
+
+test('checkpoint-authenticated historical block does not falsely claim absent validator signatures', async t=>{
+  runtime(t)
+  const {ExplorerBlock}=await component('../src/views/explorer/explorer-block.ts')
+  const detail=new ExplorerBlock();detail.block={...data.blocks[64],proofSource:'checkpoint-ancestry',validators:[]};detail.hash=data.blocks[64].hash
+  const output=text(detail.render())
+  assert.match(output,/History authenticated through the certified checkpoint/)
+  assert.doesNotMatch(output,/No validators recorded/)
 })

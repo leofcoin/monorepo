@@ -1,3 +1,5 @@
+import type {H3CheckpointAnchor,H3CheckpointDescriptor,h3CheckpointChunks,verifyH3CheckpointCacheBundle} from '@leofcoin/lib/pq-h3-checkpoint';
+import type {VerifiedH3Certificate} from '@leofcoin/lib/pq-h3-consensus';
 import type { H3Membership,H3MembershipRoster } from '@leofcoin/lib/pq-h3-validator-admission';
 import { type PqH3Genesis } from '@leofcoin/lib/pq-h3-genesis';
 import { PQ_H3_PROFILE } from '@leofcoin/lib/pq-h3-profile';
@@ -16,6 +18,7 @@ export type PqH3LedgerTip = {
     index: bigint;
     id: string;
 };
+export type PreparedH3Checkpoint=Readonly<{height:bigint;blockId:string;anchorId:string}>;
 export type PqH3LedgerResult = PqH3LedgerTip & {
     transactions: number;
 };
@@ -68,6 +71,13 @@ export declare class PqH3Ledger {
      * the ledger queue through the action, so a commit cannot race signing. */
     static withCurrentTip<T>(ledger: PqH3Ledger, action: (tip: Readonly<PqH3LedgerTip>, context: PqH3Genesis|H3MembershipRoster) => Promise<T>): Promise<T>;
     static withVerifiedPreview<T>(ledger: PqH3Ledger, input: PqH3LedgerPreview, action: (preview: Readonly<PqH3LedgerPreviewResult>, tip: Readonly<PqH3LedgerTip>, context: PqH3Genesis|H3MembershipRoster) => Promise<T>): Promise<T>;
+    prepareHistoricalCheckpoint(anchor:H3CheckpointAnchor,height:bigint):Promise<PreparedH3Checkpoint>;
+    checkpointReplayAnchor(height?: bigint): Promise<H3CheckpointAnchor>;
+    checkpointForPeer(): ReturnType<typeof verifyH3CheckpointCacheBundle>|undefined;
+    recoveryCheckpointParent(): Promise<VerifiedH3Certificate|undefined>;
+    saveCheckpoint(artifact: Uint8Array): Promise<boolean>;
+    static withCheckpointSnapshot<T>(ledger:PqH3Ledger,anchor:H3CheckpointAnchor,action:(value:{descriptor:H3CheckpointDescriptor;unsigned:Uint8Array;context:H3MembershipRoster;chunks:ReturnType<typeof h3CheckpointChunks>})=>Promise<T>):Promise<T>;
+    static withJournalCompaction<T>(ledger:PqH3Ledger,action:(tip:Readonly<PqH3LedgerTip>,lookup:(height:bigint)=>Promise<{height:bigint;blockId:string;rosterDigest:string|null}>)=>Promise<T>):Promise<T>;
     commit(input: PqH3LedgerCommit): Promise<PqH3LedgerResult>;
     close(): Promise<void>;
 }

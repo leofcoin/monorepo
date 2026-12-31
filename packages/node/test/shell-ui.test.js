@@ -2322,3 +2322,29 @@ test('H3 explorer displays bare digests, copies searchable hashes and retains ca
   await waitFor(`explore.searchError.includes('not found')`)
   assert.deepEqual(errors,[])
 })
+
+test('normal H3 Settings exposes native pairing instead of the obsolete localhost explorer preference', {
+  skip: !runShellUiTests, timeout: 30000
+}, async t=>{
+ const {publicChainId}=await import('@leofcoin/lib/pq-h3-public-profile')
+ const {evaluate,waitFor,resize,errors}=await createShellFixture(t)
+ const peerId='pq-peer1:'+'aa'.repeat(64),link='http://127.0.0.1:12345/#'+'X'.repeat(43)
+ await evaluate(`localStorage.setItem('leofcoin:selected-network:v2','h3');const fixtureFetch=globalThis.fetch;
+ globalThis.fixturePairCalls=[];globalThis.fetch=(url,options)=>{
+  if(String(url)==='http://127.0.0.1:12345/pair'){fixturePairCalls.push({url:String(url),body:options.body,credentials:options.credentials});return Promise.resolve(new Response(JSON.stringify({protocol:'h3-native-peer-v1',peerId:${JSON.stringify(peerId)},chainId:${JSON.stringify(publicChainId)}}),{headers:{'Content-Type':'application/json'}}))}
+  return fixtureFetch(url,options)
+ };location.hash='#!/settings';true`)
+ await waitFor(`shell.shadowRoot.querySelector('settings-view')?.shadowRoot?.querySelector('local-native-node')?.shadowRoot?.querySelector('form')`)
+ await evaluate(`globalThis.nativeSettings=shell.shadowRoot.querySelector('settings-view');globalThis.nativeControl=nativeSettings.shadowRoot.querySelector('local-native-node');true`)
+ assert.equal(await evaluate(`nativeSettings.shadowRoot.querySelector('[data-action="explorer-source"]')===null`),true)
+ assert.match(await evaluate(`nativeControl.shadowRoot.textContent`),/leofcoin node --node-ui/)
+ await evaluate(`nativeControl.shadowRoot.querySelector('input').value=${JSON.stringify(link)};nativeControl.shadowRoot.querySelector('form').requestSubmit();true`)
+ await waitFor(`nativeControl.paired.peerId===${JSON.stringify(peerId)}`)
+ assert.deepEqual(await evaluate('fixturePairCalls'),[{url:'http://127.0.0.1:12345/pair',body:'{}',credentials:'omit'}])
+ assert.equal(await evaluate(`JSON.stringify(localStorage).includes(${JSON.stringify(link.slice(-43))})`),false)
+ assert.match(await evaluate(`nativeControl.shadowRoot.textContent`),/Waiting for the selected authenticated native peer/)
+ for(const width of [390,1280]){await resize(width);assert.equal(await evaluate(`nativeControl.scrollWidth<=nativeControl.clientWidth`),true)}
+ await evaluate(`nativeControl.shadowRoot.querySelector('button').click();true`)
+ await waitFor('nativeControl.paired.peerId===null')
+ assert.deepEqual(errors,[])
+})

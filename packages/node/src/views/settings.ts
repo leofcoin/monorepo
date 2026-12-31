@@ -1,3 +1,4 @@
+import '../elements/local-native-node.js'
 import { LitElement, html, css } from 'lit'
 import { customElement, state } from 'lit/decorators.js'
 import { getExplorerSourcePreference, getSelectedNetwork, setExplorerSourcePreference } from '../network-selection.js'
@@ -187,7 +188,7 @@ export class SettingsView extends LitElement {
         ${this.passkeyMessage ? html`<p role="status">${this.passkeyMessage}</p>` : ''}
         ${this.passkeyFailure ? html`<p class="error" role="alert">${this.passkeyFailure}</p>` : ''}
       </section>
-      <section class="card" aria-labelledby="explorer-source-title">
+      ${network.key==='h3'?html`<section class="card"><local-native-node></local-native-node></section>`:html`<section class="card" aria-labelledby="explorer-source-title">
         <div class="section-title"><h2 id="explorer-source-title">Explorer node preference</h2></div>
         <p class="muted">Choose which node supplies read-only explorer data. This does not change wallet signing or browser-node startup.</p>
         <label class="preference-field">Explorer data source
@@ -198,7 +199,7 @@ export class SettingsView extends LitElement {
         </label>
         ${this.explorerSourcePreference === 'local-first' ? html`<p class="muted">A matching local node is read-only for this explorer. If it is unavailable, the browser node is used when running, then Peach falls back to the public endpoint.</p>` : ''}
         ${this.explorerPreferenceError ? html`<p class="error" role="alert">${this.explorerPreferenceError}</p>` : ''}
-      </section>
+      </section>`}
       <section class="card"><div class="section-title"><h2>Browser storage</h2><span class="badge">${network.label}</span></div>
         <p class="muted">Usage is a browser estimate for this entire site, including application files. The records below belong only to ${network.label}.</p>
         <div class="storage-numbers"><div><span class="muted">Site storage used</span><strong>${this.#bytes(this.overview?.usage)}</strong></div><div><span class="muted">Browser quota</span><strong>${this.#bytes(this.overview?.quota)}</strong></div></div>

@@ -12,6 +12,7 @@ export type CliOptions = {
   initialize?: boolean
   newTransfer?: boolean
   renewGateway?: boolean
+  nodeUi?: boolean
   gateway?: boolean
   gatewayUi?: boolean
   gatewayAutoOpen?: boolean
@@ -62,6 +63,7 @@ export const parseCliOptions = (args: string[]): CliOptions => {
     else if (argument === '--initialize') options.initialize = true
     else if (argument === '--new-transfer') options.newTransfer = true
     else if (argument === '--renew') options.renewGateway = true
+    else if (argument === '--node-ui') options.nodeUi = true
     else if (argument === '--gateway' || argument === '--gateway-ui') { options.gateway = true; options.gatewayUi = true; if(argument==='--gateway-ui')options.gatewayAutoOpen=true }
     else if (argument === '--gateway-id') options.gateway = true
     else if (argument === '--gateway-exit') options.gatewayExit = true

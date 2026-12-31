@@ -10,6 +10,7 @@ import { decodePqH3Address, encodePqH3AddressDigest, pqH3BoundPublicKey } from '
 import { assertPinnedPqH3Genesis, type PqH3Genesis } from './pq-h3-genesis.js'
 import { createPqH3SignaturePreimage, pqH3ContentId, pqH3SignatureContext, PQ_H3_NETWORK, PQ_H3_SCHEME } from './pq-h3-profile.js'
 import type { H3TransferSigner } from './pq-h3-transactions.js'
+import {h3CheckpointCertifiedContext,h3CheckpointAuthenticatedState,type VerifiedH3Checkpoint} from './pq-h3-checkpoint.js'
 
 const MAX_WIRE = 8192
 const limits = { maxBytes: MAX_WIRE, maxDepth: 6, maxNodes: 32 }
@@ -154,4 +155,30 @@ export function h3MembershipRoster(genesis:PqH3Genesis,current:H3Membership,heig
 }
 export function isH3MembershipRoster(value:unknown):value is H3MembershipRoster {
   return !!value&&typeof value==='object'&&rosters.has(value)
+}
+
+/** Independently authenticated checkpoint roster is usable only for verifying
+ * the old v1 finalized record bound to that exact quorum certificate. */
+export function restoreH3CheckpointPriorRoster(genesis:PqH3Genesis,proof:VerifiedH3Checkpoint):H3MembershipRoster{
+ const p=policy(genesis),v=h3CheckpointCertifiedContext(genesis,proof),r=v.current
+ check(v.height/BigInt(p.epochBlocks)===r.epoch,'Checkpoint prior roster height mismatch')
+ const result=Object.freeze({...genesis,origin:genesis,height:v.height,committee:r.accounts,committeeKeys:Object.freeze(Object.fromEntries(r.accounts.map((account,i)=>[account,r.keys[i]]))),rosterDigest:r.digest});rosters.add(result);return result
+}
+/** State must match a verified signed commitment, not an arbitrary supplied
+ * JSON object; independently check membership, stake and escrow before brand. */
+export function restoreH3CheckpointMembership(genesis:PqH3Genesis,proof:VerifiedH3Checkpoint,input:Uint8Array):H3Membership{
+ const p=policy(genesis),authenticated=h3CheckpointAuthenticatedState(genesis,proof,input),whole=authenticated.state as any,raw=whole?.membership as H3Membership
+ const exact=(value:unknown,keys:string[])=>!!value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).length===keys.length&&keys.every(k=>Object.hasOwn(value,k))
+ const height=proof.height,epoch=(height+1n)/BigInt(p.epochBlocks)
+ check(exact(raw,['chainId','epoch','committee','candidates'])&&raw.chainId===genesis.chainId&&raw.epoch===epoch&&Array.isArray(raw.committee)&&raw.committee.length===4&&Array.isArray(raw.candidates)&&raw.candidates.length<=p.maxCandidates,'Invalid authenticated checkpoint membership')
+ let prior='',stake=0n;const candidates=new Map<string,Candidate>()
+ for(const c of raw.candidates){
+  check(exact(c,['account','publicKey','stake','bondedAt','exitRequested','removedAt'])&&typeof c.account==='string'&&c.account>prior&&typeof c.publicKey==='string'&&/^[0-9a-f]{5184}$/.test(c.publicKey)&&typeof c.stake==='bigint'&&c.stake>=BigInt(p.minimumStake)&&c.stake<=MAX_AMOUNT&&typeof c.bondedAt==='bigint'&&c.bondedAt>=0n&&c.bondedAt<=epoch&&typeof c.exitRequested==='boolean'&&(c.removedAt===null||typeof c.removedAt==='bigint'&&c.removedAt>=c.bondedAt&&c.removedAt<=epoch)&&(!c.exitRequested?c.removedAt===null:true),'Invalid checkpoint candidate')
+  pqH3BoundPublicKey(c.account,hexToBytes(c.publicKey));candidates.set(c.account,c);prior=c.account;stake+=c.stake
+ }
+ prior='';for(const account of raw.committee){const candidate=candidates.get(account);check(account>prior&&candidate&&candidate.removedAt===null,'Invalid checkpoint committee');prior=account}
+ for(const c of candidates.values())if(c.exitRequested&&!raw.committee.includes(c.account))check(c.removedAt!==null,'Invalid exiting checkpoint candidate')
+ check((whole?.snapshot?.states?.[genesis.addresses.nativeToken]?.balances?.[h3StakeEscrow(genesis)]??0n)===stake,'Checkpoint stake escrow mismatch')
+ const restored=state(genesis,epoch,raw.committee,[...candidates.values()])
+ check(h3MembershipRoster(genesis,restored,height+1n).rosterDigest===authenticated.context.next.digest,'Checkpoint restored roster mismatch');return restored
 }
