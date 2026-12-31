@@ -155,6 +155,11 @@ function parseProof(genesis:H3ProofContext,kind:'prevote'|'precommit',scope:H3Vo
  }
  return {wire,signers:Object.freeze(signers)}
 }
+/** Verify the exact canonical precommit quorum for an already independently
+ * executed block scope. This alone does NOT verify block bytes or state. */
+export function verifyH3PrecommitProofForBlockScope(genesis:H3ProofContext,scope:H3VoteScope,input:Uint8Array){
+ parseProof(genesis,'precommit',scope,input);return true
+}
 export function verifyH3Certificate(genesis:H3ProofContext,block:VerifiedH3Block,round:bigint,input:Uint8Array):VerifiedH3Certificate{
  h3BlockBytes(block);requireRoster(genesis,block);check(block.chainId===genesis.chainId,'Foreign H3 block')
  const p=parseProof(genesis,'precommit',{index:block.index,round,blockId:block.id},input),val=Object.freeze({block,round,signers:p.signers});certWire.set(val,p.wire);rememberRoster(genesis,val);return val

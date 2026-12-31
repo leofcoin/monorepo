@@ -114,7 +114,7 @@ jobs:
           test -d "${LEOFCOIN_PQ_H3_WALLET_PACKAGE_DIR:?Missing verified installed H3 wallet provider}"
           export CHROME_BIN="$(command -v google-chrome)"
           test -x "$CHROME_BIN"
-          node --test --test-concurrency=1 test/discovered-h3-gateway-access.test.js test/h3-gateway-contract-cli.test.js
+          node --test --test-concurrency=1 test/discovered-h3-gateway-access.test.js test/h3-gateway-contract-cli.test.js test/h3-concurrent-certified-cache.test.js
 
       # Keep browser failures visible without preventing the chain's distributed
       # recovery/consensus checks from being executed first.

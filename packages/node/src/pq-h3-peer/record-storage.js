@@ -10,7 +10,7 @@ export class MemoryH3RecordStorage {
  #records=new Map()
  async count(){return this.#records.size}
  async read(index){checkIndex(index);return this.#records.get(index)?.slice()}
- async append(index,bytes){checkIndex(index);const existing=this.#records.get(index);if(existing){if(!same(existing,bytes))throw Error('Conflicting H3 cache record');return}if(index!==this.#records.size)throw Error('Noncontiguous H3 record cache append');this.#records.set(index,bytes.slice())}
+ async append(index,bytes,verifyExisting){checkIndex(index);const existing=this.#records.get(index);if(existing){if(!same(existing,bytes)&&verifyExisting?.(existing.slice())!==true)throw Error('Conflicting H3 cache record');return existing.slice()}if(index!==this.#records.size)throw Error('Noncontiguous H3 record cache append');this.#records.set(index,bytes.slice());return bytes.slice()}
  close(){}
 }
 export async function openH3BrowserRecordStorage(chainId,storage=globalThis.indexedDB){
@@ -22,15 +22,16 @@ export async function openH3BrowserRecordStorage(chainId,storage=globalThis.inde
  return {
   async count(){const tx=db.transaction(['records','meta'],'readonly'),done=complete(tx);const rows=await requestValue(tx.objectStore('records').count()),count=await requestValue(tx.objectStore('meta').get('count'))??0;await done;if(!Number.isSafeInteger(count)||count!==rows)throw Error('Missing or inconsistent H3 record cache metadata');return count},
   async read(index){checkIndex(index);const tx=db.transaction('records','readonly'),done=complete(tx);const value=await requestValue(tx.objectStore('records').get(index));await done;return value===undefined?undefined:Uint8Array.from(value)},
-  async append(index,bytes){
+  async append(index,bytes,verifyExisting){
    checkIndex(index)
    const tx=db.transaction(['records','meta'],'readwrite'),done=complete(tx),store=tx.objectStore('records'),meta=tx.objectStore('meta')
    try{
     const existing=await requestValue(store.get(index)),count=await requestValue(meta.get('count'))??0
     if(!Number.isSafeInteger(count)||count<0)throw Error('Invalid H3 record cache count')
-    if(existing!==undefined){if(index>=count||!same(Uint8Array.from(existing),bytes))throw Error('Conflicting H3 cache record')}
+    let stored=bytes
+    if(existing!==undefined){stored=Uint8Array.from(existing);if(index>=count||!same(stored,bytes)&&verifyExisting?.(stored)!==true)throw Error('Conflicting H3 cache record')}
     else {if(count!==index)throw Error('Noncontiguous H3 record cache append');await requestValue(store.add(bytes.slice(),index));await requestValue(meta.put(count+1,'count'))}
-    await done
+    await done;return stored
    }catch(error){try{tx.abort()}catch{}await done.catch(()=>{});throw error}
   },
   close(){db.close()}
