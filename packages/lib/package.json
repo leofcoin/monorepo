@@ -79,6 +79,22 @@
       "import": "./exports/pq-h3-gateway-access.js",
       "types": "./exports/pq-h3-gateway-access.d.ts"
     },
+    "./pq-h3-payment-policy": {
+      "import": "./exports/pq-h3-payment-policy.js",
+      "types": "./exports/pq-h3-payment-policy.d.ts"
+    },
+    "./pq-h3-payment-mandates": {
+      "import": "./exports/pq-h3-payment-mandates.js",
+      "types": "./exports/pq-h3-payment-mandates.d.ts"
+    },
+    "./pq-h3-payment-channels": {
+      "import": "./exports/pq-h3-payment-channels.js",
+      "types": "./exports/pq-h3-payment-channels.d.ts"
+    },
+    "./pq-h3-payment-registry": {
+      "import": "./exports/pq-h3-payment-registry.js",
+      "types": "./exports/pq-h3-payment-registry.d.ts"
+    },
     "./pq-h3-checkpoint": {
       "import": "./exports/pq-h3-checkpoint.js",
       "types": "./exports/pq-h3-checkpoint.d.ts"

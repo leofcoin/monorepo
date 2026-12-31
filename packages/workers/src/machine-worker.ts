@@ -14,6 +14,9 @@ import { PQ_H3_PROFILE,PQ_H3_VERSION,pqH3ContentId } from '@leofcoin/lib/pq-h3-p
 import { assertPqH3Address } from '@leofcoin/lib/pq-h3-address'
 import { verifyH3Transaction,assertH3DeploymentAdmissible,inspectH3RecordContract,h3RecordContractAddress,H3_MAX_PUBLISHED_CONTRACTS,H3_MAX_CONTRACTS_PER_CREATOR,type H3PublishedContract } from '@leofcoin/lib/pq-h3-transactions'
 import {h3GatewayEnabledAt,initializeH3GatewayRegistry,applyH3GatewayAccess,advanceH3GatewayRegistry,h3GatewayRegistryDigest,type H3GatewayRegistry} from '@leofcoin/lib/pq-h3-gateway-access'
+import {h3PaymentsEnabledAt} from '@leofcoin/lib/pq-h3-payment-policy'
+import {h3PaymentEscrow,validateH3PaymentChannelsAt} from '@leofcoin/lib/pq-h3-payment-channels'
+import {initializeH3CertifiedPayments,normalizeH3CertifiedPayments,h3CertifiedPaymentsDigest,h3CertifiedPaymentEscrowBalance,h3PaymentDebitAccount,applyH3CertifiedPayment,advanceH3CertifiedPayments,assertH3PaymentTransferAllowed,isH3PaymentOperation,type H3CertifiedPayments} from '@leofcoin/lib/pq-h3-payment-registry'
 import { advanceH3Membership,applyH3Admission,h3MembershipRoster,h3MembershipStake,h3StakeEscrow,initializeH3Membership,restoreH3CheckpointMembership,type H3Membership } from '@leofcoin/lib/pq-h3-validator-admission'
 import { verifyH3Block,verifyH3Certificate,verifyH3RoundProposal,verifyH3CheckpointParent,H3_MAX_BLOCK_TRANSACTIONS,type VerifiedH3Certificate } from '@leofcoin/lib/pq-h3-consensus'
 import {openH3CheckpointRoot,verifyH3CheckpointCertificate,advanceH3CheckpointAnchor,verifyH3CheckpointChunk,h3CheckpointAuthenticatedState,H3_PUBLIC_CHECKPOINT_ROOT_ID,isConfiguredH3CheckpointAnchor,type H3CheckpointAnchor,type VerifiedH3Checkpoint,type H3CheckpointChunk} from '@leofcoin/lib/pq-h3-checkpoint'
@@ -52,6 +55,7 @@ let h3Committed=new Set<string>()
 let h3Membership:H3Membership|undefined
 // Separate canonical registry, never instantiate or evaluate deployment source.
 let h3GatewayRegistry:H3GatewayRegistry|undefined
+let h3Payments:H3CertifiedPayments|undefined
 let h3Contracts:Readonly<Record<string,H3PublishedContract>>=Object.freeze({})
 type H3Body={block:Uint8Array;round:bigint;transactions:Uint8Array[]}
 type H3Apply=H3Body&{certificate:Uint8Array}
@@ -759,7 +763,7 @@ const _ = {
   snapshotH3:async()=>{
     const genesis=requireH3(),snapshot=await _.snapshot()
     return {profile:PQ_H3_PROFILE,chainId:genesis.chainId,tip:h3Parent?.block.id??'0x0',
-      nonces:[...h3Nonces.entries()].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0),committed:[...h3Committed].sort(),...(h3Membership?{membership:h3Membership}:{}),...(genesis.contractPolicy?{contracts:structuredClone(h3Contracts)}:{}),...(h3GatewayRegistry?{gatewayAccessDigest:h3GatewayRegistryDigest(genesis,h3GatewayRegistry)}:{}),snapshot}
+      nonces:[...h3Nonces.entries()].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0),committed:[...h3Committed].sort(),...(h3Membership?{membership:h3Membership}:{}),...(genesis.contractPolicy?{contracts:structuredClone(h3Contracts)}:{}),...(h3GatewayRegistry?{gatewayAccessDigest:h3GatewayRegistryDigest(genesis,h3GatewayRegistry)}:{}),...(h3Payments?{paymentsDigest:h3CertifiedPaymentsDigest(genesis,h3Payments),paymentEscrowBaseline:h3Payments.escrowBaseline}:{}),snapshot}
   },
   beginH3CheckpointImport:async(input:{root:Uint8Array})=>{
     const genesis=requireH3()
@@ -797,8 +801,8 @@ const _ = {
       const assembled=new Uint8Array(pending.bytes);let offset=0;for(const chunk of pending.chunks){assembled.set(chunk,offset);offset+=chunk.length}pending.chunks=[]
       const authenticated=h3CheckpointAuthenticatedState(genesis,proof,assembled),state=authenticated.state as any,stateBytes=authenticated.raw
       const membership=restoreH3CheckpointMembership(genesis,proof,assembled),cert=verifyH3CheckpointParent(genesis,proof,input.record)
-      const block=cert.block,snap=state?.snapshot,previous=await _.snapshotH3(),gatewayEnabled=h3GatewayEnabledAt(genesis,block.index)
-      const optional=['membership',...(genesis.contractPolicy?['contracts']:[]),...(gatewayEnabled?['gatewayAccess']:[])]
+      const block=cert.block,snap=state?.snapshot,previous=await _.snapshotH3(),gatewayEnabled=h3GatewayEnabledAt(genesis,block.index),paymentsEnabled=h3PaymentsEnabledAt(genesis,block.index)
+      const optional=['membership',...(genesis.contractPolicy?['contracts']:[]),...(gatewayEnabled?['gatewayAccess']:[]),...(paymentsEnabled?['payments']:[])]
       if(!h3Exact(state,['profile','chainId','tip','nonces','committed','snapshot',...optional])||state.profile!==PQ_H3_PROFILE||state.chainId!==genesis.chainId||state.tip!==block.id||
         !h3Exact(snap,['lastBlock','states','info'])||!h3Exact(snap.states,Object.values(genesis.addresses))||!h3Exact(snap.info,[...Object.keys(snapshotCounters()),'totalBlocks'])||
         !h3Exact(snap.lastBlock,['index','previousHash','timestamp','producer','transactions','protocolVersion','reward','fees','hash']))throw Error('Invalid canonical checkpoint state schema')
@@ -841,16 +845,26 @@ const _ = {
         restoredGateway=advanceH3GatewayRegistry(genesis,state.gatewayAccess,block.index)
         if(!h3Equal(encodeValue(restoredGateway),encodeValue(state.gatewayAccess)))throw Error('Invalid checkpoint expired or noncanonical gateway registry')
       }
+      let restoredPayments:H3CertifiedPayments|undefined
+      if(paymentsEnabled){
+        restoredPayments=normalizeH3CertifiedPayments(genesis,state.payments)
+        const advanced=advanceH3CertifiedPayments(genesis,restoredPayments,block.index,block.timestamp)
+        validateH3PaymentChannelsAt(genesis,restoredPayments.channels,block.index,block.timestamp)
+        if(!h3Equal(h3CertifiedPaymentsDigest(genesis,advanced),h3CertifiedPaymentsDigest(genesis,restoredPayments))||
+          !h3Equal(encodeValue(restoredPayments,{maxBytes:64*1024*1024,maxDepth:32,maxNodes:2000000}),encodeValue(state.payments,{maxBytes:64*1024*1024,maxDepth:32,maxNodes:2000000}))||
+          (token.balances[h3PaymentEscrow(genesis)]??0n)!==h3CertifiedPaymentEscrowBalance(restoredPayments)||
+          restoredPayments.mandates.mandates.some(m=>!committed.has(m.id))||restoredPayments.channels.channels.some(c=>!committed.has(c.channelId)))throw Error('Checkpoint native payment state or escrow mismatch')
+      }
       // Use the actual pinned genesis contract definition and isolated SES
       // constructor restore path; never instantiate checkpoint-provided code.
       beginExecution('h3:checkpoint-restore:'+block.id,block.timestamp)
       await instantiateContract(nativeToken,token)
       ;({nativeBurns,nativeCalls,nativeMints,nativeTransfers,totalBurnAmount,totalMintAmount,totalTransactions,totalTransferAmount,totalBlocks}=snap.info)
       lastBlock=cloneState(last);blocks.length=0;blocks.push(lastBlock)
-      h3Nonces=nonces;h3Committed=committed;h3Parent=cert;h3Membership=membership;h3Contracts=restoredContracts;h3GatewayRegistry=restoredGateway
+      h3Nonces=nonces;h3Committed=committed;h3Parent=cert;h3Membership=membership;h3Contracts=restoredContracts;h3GatewayRegistry=restoredGateway;h3Payments=restoredPayments
       checkpointImport=undefined
-      const reconstructed=await _.snapshotH3(),{gatewayAccessDigest,...rest}=reconstructed
-      const roundTrip=encodeValue(restoredGateway?{...rest,gatewayAccess:restoredGateway}:rest,{maxBytes:64*1024*1024,maxDepth:32,maxNodes:2000000})
+      const reconstructed=await _.snapshotH3(),{gatewayAccessDigest,paymentsDigest,paymentEscrowBaseline,...rest}=reconstructed
+      const roundTrip=encodeValue({...rest,...(restoredGateway?{gatewayAccess:restoredGateway}:{}),...(restoredPayments?{payments:restoredPayments}:{})},{maxBytes:64*1024*1024,maxDepth:32,maxNodes:2000000})
       if(!h3Equal(roundTrip,stateBytes))throw Error('Checkpoint reconstructed state mismatch')
       return {id:block.id,index:block.index,restored:true}
     }catch(error){h3Failed=true;throw error}
@@ -878,6 +892,9 @@ const _ = {
       if(tx.method==='transfer'){
         if(tx.to!==genesis.addresses.nativeToken||tx.amount<=0n||tx.amount>H3_MAX_AMOUNT)throw new Error('Invalid H3 native transfer')
         assertPqH3Address(tx.recipient)
+        assertH3PaymentTransferAllowed(genesis,block.index,tx.from,tx.recipient)
+      }else if(isH3PaymentOperation(tx)){
+        if(!h3PaymentsEnabledAt(genesis,block.index))throw new Error('Native payments not yet active')
       }else if(tx.method==='validator-admission'){
         if(!h3Membership)throw new Error('H3 admission not enabled')
       }else if(tx.method==='gateway-access'){
@@ -890,6 +907,12 @@ const _ = {
     let nextMembership=h3Membership
     let nextContracts=h3Contracts
     let nextGateway=h3GatewayEnabledAt(genesis,block.index)?h3GatewayRegistry??initializeH3GatewayRegistry(genesis):undefined
+    let nextPayments:H3CertifiedPayments|undefined
+    if(h3PaymentsEnabledAt(genesis,block.index)){
+      const escrowBalance=BigInt(await get({contract:nativeToken,method:'balanceOf',params:[h3PaymentEscrow(genesis)]})??0n)
+      nextPayments=advanceH3CertifiedPayments(genesis,h3Payments??initializeH3CertifiedPayments(genesis,escrowBalance),block.index,block.timestamp,h3Parent?.block.timestamp??block.timestamp)
+      if(escrowBalance!==h3CertifiedPaymentEscrowBalance(nextPayments))throw Error('Native payment escrow mismatch before execution')
+    }
     const before=encodeValue(await _.snapshot()),previewDone=new Error('H3 preview rollback marker')
     const previewResult={id:block.id,index:block.index,round:input.round,parent:block.previousHash,transactions:transactions.length,preview:true}
     try{
@@ -899,6 +922,21 @@ const _ = {
           if(tx.method==='transfer'){
             await _.execute({contract:genesis.addresses.nativeToken,method:'transfer',params:[tx.recipient,tx.amount],sender:tx.from,
               executionSeed:tx.id,executionTimestamp:tx.timestamp,executionRandomness:undefined})
+          }else if(isH3PaymentOperation(tx)){
+            if(!nextPayments)throw Error('Missing certified native payment registry')
+            const debit=h3PaymentDebitAccount(genesis,nextPayments,tx)
+            const spendable=debit?BigInt(await get({contract:nativeToken,method:'balanceOf',params:[debit]})??0n):0n
+            const result=applyH3CertifiedPayment(genesis,nextPayments,tx,block.index,block.timestamp,spendable)
+            const count=totalTransactions
+            for(const movement of result.movements){
+              await _.execute({contract:nativeToken,method:'transfer',params:[movement.recipient,movement.amount],sender:movement.from,
+                executionSeed:tx.id,executionTimestamp:block.timestamp,executionRandomness:undefined})
+            }
+            // One signed operation, potentially two internal native transfers.
+            // Native movement counters still measure the actual movements.
+            totalTransactions=count+1n
+            nextPayments=result.state
+            if(BigInt(await get({contract:nativeToken,method:'balanceOf',params:[h3PaymentEscrow(genesis)]})??0n)!==h3CertifiedPaymentEscrowBalance(nextPayments))throw Error('Native payment escrow invariant failed')
           }else if(tx.method==='gateway-access'){
             if(!nextGateway)throw Error('Missing active H3 gateway registry')
             nextGateway=applyH3GatewayAccess(genesis,nextGateway,tx,block.index)
@@ -943,6 +981,7 @@ const _ = {
       h3Membership=nextMembership
       h3Contracts=nextContracts
       h3GatewayRegistry=nextGateway?advanceH3GatewayRegistry(genesis,nextGateway,block.index):undefined
+      h3Payments=nextPayments
       h3Nonces=nonces;h3Committed=committed;h3Parent=certificate
       return {id:block.id,index:block.index,transactions:transactions.length}
     }catch(error){h3Failed=true;throw error}

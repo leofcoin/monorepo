@@ -22,6 +22,8 @@ export const H3_IMMUTABLE_CONTRACT_POLICY = 'immutable-record:v1' as const
 export type H3ContractPolicy = typeof H3_IMMUTABLE_CONTRACT_POLICY
 export const H3_GATEWAY_ACCESS_POLICY = 'wallet-gateway-access:v1' as const
 export type H3GatewayPolicy = typeof H3_GATEWAY_ACCESS_POLICY
+export const H3_PAYMENT_POLICY = 'native-payments:v1' as const
+export type H3PaymentPolicy = typeof H3_PAYMENT_POLICY
 export type H3ValidatorPolicy = Readonly<{ minimumStake: string; epochBlocks: number; unbondingEpochs: number; maxCandidates: number }>
 export type PqH3Genesis = Readonly<{
   profile: typeof PQ_H3_PROFILE
@@ -32,6 +34,7 @@ export type PqH3Genesis = Readonly<{
   validatorPolicy?: H3ValidatorPolicy
   contractPolicy?: H3ContractPolicy
   gatewayPolicy?: H3GatewayPolicy
+  paymentPolicy?: H3PaymentPolicy
   /** Internal immutable hex witness map; canonical artifact stores keys once. */
   committeeKeys: Readonly<Record<string,string>>
   addresses: ContractRecords
@@ -46,6 +49,7 @@ export type PqH3GenesisInput = {
   validatorPolicy?: H3ValidatorPolicy
   contractPolicy?: H3ContractPolicy
   gatewayPolicy?: H3GatewayPolicy
+  paymentPolicy?: H3PaymentPolicy
 }
 
 const built = new WeakSet<object>()
@@ -108,7 +112,7 @@ function validatorPolicy(input: unknown): H3ValidatorPolicy {
     unbondingEpochs:bounded(p.unbondingEpochs,2,16),maxCandidates:bounded(p.maxCandidates,4,32)})
 }
 function normalize(input: unknown) {
-  const value = record(input, ['creator','target','initial','allocations','committee'], ['dexFactory','validatorPolicy','contractPolicy','gatewayPolicy'])
+  const value = record(input, ['creator','target','initial','allocations','committee'], ['dexFactory','validatorPolicy','contractPolicy','gatewayPolicy','paymentPolicy'])
   const creator = address(value.creator), target = amount(value.target), initial = amount(value.initial)
   if (initial.integer !== target.integer) throw new RangeError('H3 research requires fixed zero-issuance supply')
   if (Object.hasOwn(value,'dexFactory') && typeof value.dexFactory !== 'boolean')
@@ -117,6 +121,8 @@ function normalize(input: unknown) {
   if(Object.hasOwn(value,'contractPolicy') && contractPolicy!==H3_IMMUTABLE_CONTRACT_POLICY)throw new TypeError('Invalid H3 contract policy')
   const gatewayPolicy=Object.hasOwn(value,'gatewayPolicy')?value.gatewayPolicy:undefined
   if(Object.hasOwn(value,'gatewayPolicy')&&gatewayPolicy!==H3_GATEWAY_ACCESS_POLICY)throw new TypeError('Invalid H3 gateway access policy')
+  const paymentPolicy=Object.hasOwn(value,'paymentPolicy')?value.paymentPolicy:undefined
+  if(Object.hasOwn(value,'paymentPolicy')&&paymentPolicy!==H3_PAYMENT_POLICY)throw new TypeError('Invalid H3 native payment policy')
   let total = 0n
   const seen = new Set<string>()
   const allocations = array(value.allocations,1,100).map(item => {
@@ -137,15 +143,16 @@ function normalize(input: unknown) {
   const policy = Object.hasOwn(value,'validatorPolicy') ? validatorPolicy(value.validatorPolicy) : undefined
   if(policy && committee.some(account => BigInt(allocations.find(a=>a.address===account)!.amount)<BigInt(policy.minimumStake)))
     throw new Error('H3 genesis validator allocation cannot cover admission stake')
-  return {creator,target:target.text,initial:initial.text,allocations,committee,keys,dexFactory:value.dexFactory!==false,policy,contractPolicy:contractPolicy as H3ContractPolicy|undefined,gatewayPolicy:gatewayPolicy as H3GatewayPolicy|undefined}
+  return {creator,target:target.text,initial:initial.text,allocations,committee,keys,dexFactory:value.dexFactory!==false,policy,contractPolicy:contractPolicy as H3ContractPolicy|undefined,gatewayPolicy:gatewayPolicy as H3GatewayPolicy|undefined,paymentPolicy:paymentPolicy as H3PaymentPolicy|undefined}
 }
 
-function manifest(keys: readonly Uint8Array[], addresses: ContractRecords, policy?: H3ValidatorPolicy,contractPolicy?: H3ContractPolicy,gatewayPolicy?: H3GatewayPolicy): Uint8Array {
+function manifest(keys: readonly Uint8Array[], addresses: ContractRecords, policy?: H3ValidatorPolicy,contractPolicy?: H3ContractPolicy,gatewayPolicy?: H3GatewayPolicy,paymentPolicy?: H3PaymentPolicy): Uint8Array {
   const fields:unknown[]=[PQ_H3_PROFILE,PQ_H3_NETWORK,PQ_H3_VERSION,keys,
     allNames.filter(name=>Object.hasOwn(addresses,name)).map(name=>[name,addresses[name]])]
   if(policy)fields.push(['h3-validator-admission:v1',policy.minimumStake,policy.epochBlocks,policy.unbondingEpochs,policy.maxCandidates])
   if(contractPolicy)fields.push(['h3-contract-policy:v1',contractPolicy])
   if(gatewayPolicy)fields.push(['h3-gateway-policy:v1',gatewayPolicy])
+  if(paymentPolicy)fields.push(['h3-payment-policy:v1',paymentPolicy])
   return encodeValue(fields,frameLimits)
 }
 function assertBuilt(value: unknown): asserts value is PqH3Genesis {
@@ -157,7 +164,7 @@ export function assertPinnedPqH3Genesis(value: unknown): asserts value is PqH3Ge
 }
 export function pqH3GenesisManifest(value: PqH3Genesis): Uint8Array {
   assertBuilt(value)
-  return manifest(value.committee.map(a=>hexToBytes(value.committeeKeys[a])),value.addresses,value.validatorPolicy,value.contractPolicy,value.gatewayPolicy)
+  return manifest(value.committee.map(a=>hexToBytes(value.committeeKeys[a])),value.addresses,value.validatorPolicy,value.contractPolicy,value.gatewayPolicy,value.paymentPolicy)
 }
 export function pqH3GenesisContractBytes(value: PqH3Genesis,name: PqH3GenesisName): Uint8Array {
   assertBuilt(value)
@@ -188,10 +195,11 @@ export function createPqH3Genesis(input: PqH3GenesisInput): PqH3Genesis {
   const committee=Object.freeze([...plan.committee])
   const result: PqH3Genesis=Object.freeze({
     profile:PQ_H3_PROFILE,network:PQ_H3_NETWORK,version:PQ_H3_VERSION,
-    chainId:pqH3ContentId('chain',manifest(plan.keys,addresses,plan.policy,plan.contractPolicy,plan.gatewayPolicy)),
+    chainId:pqH3ContentId('chain',manifest(plan.keys,addresses,plan.policy,plan.contractPolicy,plan.gatewayPolicy,plan.paymentPolicy)),
     ...(plan.policy ? {validatorPolicy:plan.policy} : {}),
     ...(plan.contractPolicy?{contractPolicy:plan.contractPolicy}:{}),
     ...(plan.gatewayPolicy?{gatewayPolicy:plan.gatewayPolicy}:{}),
+    ...(plan.paymentPolicy?{paymentPolicy:plan.paymentPolicy}:{}),
     committee,committeeKeys:Object.freeze(Object.fromEntries(committee.map((account,i)=>[account,bytesToHex(plan.keys[i])]))),addresses:Object.freeze(addresses),bytecodes:Object.freeze(encoded)
   })
   built.add(result)
@@ -206,7 +214,7 @@ export function encodePqH3Genesis(value: PqH3Genesis): Uint8Array {
   for (const name of allNames) if (Object.hasOwn(value.bytecodes,name)) bytecodes[name]=pqH3GenesisContractBytes(value,name)
   return encodeValue({profile:value.profile,network:value.network,version:value.version,
     chainId:value.chainId,committee:value.committee.map(a=>hexToBytes(value.committeeKeys[a])),addresses:value.addresses,bytecodes,
-    ...(value.validatorPolicy?{validatorPolicy:value.validatorPolicy}:{}),...(value.contractPolicy?{contractPolicy:value.contractPolicy}:{}),...(value.gatewayPolicy?{gatewayPolicy:value.gatewayPolicy}:{})},frameLimits)
+    ...(value.validatorPolicy?{validatorPolicy:value.validatorPolicy}:{}),...(value.contractPolicy?{contractPolicy:value.contractPolicy}:{}),...(value.gatewayPolicy?{gatewayPolicy:value.gatewayPolicy}:{}),...(value.paymentPolicy?{paymentPolicy:value.paymentPolicy}:{})},frameLimits)
 }
 
 /** Rebuild executable bytes and every link from bundled source and require a
@@ -216,7 +224,7 @@ export function validatePqH3Genesis(encoded: Uint8Array, expectedChainId: string
   if (!(encoded instanceof Uint8Array) || !encoded.length || encoded.length>PQ_H3_MAX_BUNDLE_BYTES)
     throw new TypeError('Invalid bounded H3 genesis bundle')
   const snapshot=Uint8Array.from(encoded)
-  const decoded=record(decodeValue(snapshot,frameLimits),['profile','network','version','chainId','committee','addresses','bytecodes'],['validatorPolicy','contractPolicy','gatewayPolicy'])
+  const decoded=record(decodeValue(snapshot,frameLimits),['profile','network','version','chainId','committee','addresses','bytecodes'],['validatorPolicy','contractPolicy','gatewayPolicy','paymentPolicy'])
   if (decoded.profile!==PQ_H3_PROFILE || decoded.network!==PQ_H3_NETWORK ||
       decoded.version!==PQ_H3_VERSION || decoded.chainId!==expectedChainId)
     throw new Error('Untrusted or mixed H3 genesis identity')
@@ -238,7 +246,8 @@ export function validatePqH3Genesis(encoded: Uint8Array, expectedChainId: string
     committee:decoded.committee,dexFactory:Object.hasOwn(codes,'dexFactory'),
     ...(Object.hasOwn(decoded,'validatorPolicy')?{validatorPolicy:decoded.validatorPolicy}:{}),
     ...(Object.hasOwn(decoded,'contractPolicy')?{contractPolicy:decoded.contractPolicy}:{}),
-    ...(Object.hasOwn(decoded,'gatewayPolicy')?{gatewayPolicy:decoded.gatewayPolicy}:{})} as PqH3GenesisInput)
+    ...(Object.hasOwn(decoded,'gatewayPolicy')?{gatewayPolicy:decoded.gatewayPolicy}:{}),
+    ...(Object.hasOwn(decoded,'paymentPolicy')?{paymentPolicy:decoded.paymentPolicy}:{})} as PqH3GenesisInput)
   if(rebuilt.chainId!==expectedChainId||!sameBytes(encodePqH3Genesis(rebuilt),snapshot))
     throw new Error('H3 genesis source bytes or full-width links differ')
   pinned.add(rebuilt)

@@ -23,12 +23,14 @@ export class WalletPay extends LitElement {
   @property() accessor paymentState: 'entry' | 'review' | 'submitted' | 'confirmed' | 'failed' = 'entry'
   @property() accessor txHash = ''
   @property() accessor requestedNetwork = ''
+  @property() accessor requestedChainId = ''
   @state() accessor preview: any = { state: 'idle' }
   #scanner?: QrScanner
   #timer?: ReturnType<typeof setInterval>
   #preview = createTransferPreview(value => { this.preview = value })
 
-  get #networkMismatch() { return Boolean(this.requestedNetwork && this.requestedNetwork !== WalletPay.expectedNetwork) }
+  get #chainMismatch() { return Boolean(this.requestedChainId && this.requestedChainId!==getSelectedNetwork().chainId) }
+  get #networkMismatch() { return this.#chainMismatch||Boolean(this.requestedNetwork && this.requestedNetwork !== WalletPay.expectedNetwork) }
   get #busy() { return this.submitting || this.paymentState === 'submitted' }
   get #canPay() {
     const quote = this.preview.quote
@@ -53,7 +55,7 @@ export class WalletPay extends LitElement {
     this.#stopScanner()
   }
   updated(changed) {
-    if (['amount', 'to', 'wallet', 'requestedNetwork'].some(key => changed.has(key))) void this.#updatePreview()
+    if (['amount', 'to', 'wallet', 'requestedNetwork','requestedChainId'].some(key => changed.has(key))) void this.#updatePreview()
   }
   async #updatePreview() {
     this.#preview.cancel()
@@ -67,35 +69,39 @@ export class WalletPay extends LitElement {
     if (this.#busy) return
     this.#preview.cancel()
     this.requestInput = ''; this.to = ''; this.amount = ''; this.description = ''; this.protocol = ''
-    this.requestedNetwork = ''; this.validationError = ''; this.paymentState = 'entry'; this.txHash = ''
+    this.requestedNetwork = ''; this.requestedChainId=''; this.validationError = ''; this.paymentState = 'entry'; this.txHash = ''
     this.preview = { state: 'idle' }; this.#stopScanner()
   }
   #cancel = () => {
     if (this.#busy) return
     this.#reset()
-    location.hash = '#!/wallet/send'
+    location.hash = getSelectedNetwork().key==='h3'?'#!/wallet/payments':'#!/wallet/send'
   }
-  #applyRequest(payload: { to: string; amount?: string; description?: string; protocol?: string; network?: string }) {
+  #applyRequest(payload: { to: string; amount?: string; description?: string; protocol?: string; network?: string; chainId?:string }) {
     if (this.#busy) return
+    if(payload.protocol&&!['manual','url','json'].includes(payload.protocol)){
+      this.#reset();this.validationError='Unsupported payment protocol. Store payment requests belong in Payments → Shop.';return
+    }
     this.#preview.cancel(); this.preview = { state: 'idle' }
     this.to = payload.to; this.amount = payload.amount || ''; this.description = payload.description || ''
-    this.protocol = payload.protocol || 'manual'; this.requestedNetwork = payload.network || ''
+    this.protocol = payload.protocol || 'manual'; this.requestedNetwork = payload.network || '';this.requestedChainId=payload.chainId||''
     this.validationError = ''; this.txHash = ''; this.paymentState = 'review'
     void this.#updatePreview()
   }
   applyRouteParameters(params: Record<string, string>) {
     if (!params.to) { this.#reset(); return }
     this.#applyRequest({ to: params.to, amount: params.amount, description: params.description,
-      protocol: params.protocol || 'url', network: params.network || params.networkName })
+      protocol: params.protocol || 'url', network: params.network || params.networkName, chainId:params.chainId })
   }
   #parseInput(input: string) {
     if (input.startsWith('{')) {
       const parsed = JSON.parse(input)
+      if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)||parsed.type!==undefined||(parsed.action!==undefined&&parsed.action!=='pay'))throw new Error('Unsupported request type. Store payment requests belong in Payments → Shop.')
       const to = parsed.to || parsed.from
       if (typeof to !== 'string' || !to) throw new Error('Missing recipient address.')
-      for (const key of ['amount', 'description', 'network', 'networkName', 'protocol'])
+      for (const key of ['amount', 'description', 'network', 'networkName', 'protocol','chainId'])
         if (parsed[key] !== undefined && typeof parsed[key] !== 'string') throw new Error(`Invalid ${key} in request.`)
-      return { to, amount: parsed.amount, description: parsed.description, protocol: parsed.protocol || 'json', network: parsed.network || parsed.networkName }
+      return { to, amount: parsed.amount, description: parsed.description, protocol: parsed.protocol || 'json', network: parsed.network || parsed.networkName,chainId:parsed.chainId }
     }
     const marker = '#!/wallet/pay?'
     const index = input.indexOf(marker)
@@ -104,7 +110,7 @@ export class WalletPay extends LitElement {
       const to = params.get('to')
       if (!to) throw new Error('Missing recipient address.')
       return { to, amount: params.get('amount') || '', description: params.get('description') || '',
-        protocol: params.get('protocol') || 'url', network: params.get('network') || params.get('networkName') || '' }
+        protocol: params.get('protocol') || 'url', network: params.get('network') || params.get('networkName') || '',chainId:params.get('chainId')||'' }
     }
     return { to: input, amount: this.amount, protocol: 'manual' }
   }
@@ -128,11 +134,11 @@ export class WalletPay extends LitElement {
   }
   #accept = async () => {
     if (!this.#canPay) return
-    const options = this.#options(), reviewed = this.preview.quote, network = WalletPay.expectedNetwork
+    const options = this.#options(), reviewed = this.preview.quote, network = WalletPay.expectedNetwork, chainId=getSelectedNetwork().chainId, requestedChainId=this.requestedChainId
     this.submitting = true; this.validationError = ''; this.#preview.cancel()
     try {
       const prepared = await prepareTransfer(options)
-      if (!this.isConnected || globalThis.chain !== options.chain || this.wallet?.selectedAccount !== options.from || this.to !== options.to || this.amount !== options.amount || WalletPay.expectedNetwork !== network)
+      if (!this.isConnected || globalThis.chain !== options.chain || this.wallet?.selectedAccount !== options.from || this.to !== options.to || this.amount !== options.amount || WalletPay.expectedNetwork !== network || getSelectedNetwork().chainId!==chainId || this.requestedChainId!==requestedChainId)
         throw new Error('Payment details changed. Review them again before sending.')
       if (!networkStatus(globalThis.chain, globalThis.peernet).ready) throw new Error('Connection lost. Wait for sync before sending.')
       if (parseUnits(prepared.total) > parseUnits(reviewed.total)) throw new Error('The fee increased. Review the payment again before sending.')
@@ -186,21 +192,21 @@ export class WalletPay extends LitElement {
       ${this.paymentState === 'entry' ? html`<section class="card">
         <label>Recipient or payment link<textarea aria-label="Payment request or recipient address" rows="3" .value=${this.requestInput}
           placeholder="Paste an address or payment link" @input=${event => this.requestInput = event.target.value}></textarea></label>
-        <label>Amount (optional)<input aria-label="Payment amount in LFC" inputmode="decimal" .value=${this.amount} placeholder="0.00" @input=${event => this.amount = event.target.value}></label>
+        <label>Amount (optional)<input aria-label="Payment amount in LFC" inputmode=${getSelectedNetwork().key==='h3'?'numeric':'decimal'} .value=${this.amount} placeholder=${getSelectedNetwork().key==='h3'?'0':'0.00'} @input=${event => this.amount = event.target.value}></label>
         ${this.scannerOpen ? html`<video></video><button @click=${this.#stopScanner}>Stop scanner</button>` : html`<button @click=${this.#startScanner}>Scan QR code</button>`}
         ${this.validationError ? html`<p class="error" role="alert">${this.validationError}</p>` : ''}
         <footer><button @click=${this.#cancel}>Cancel</button><button class="primary" @click=${this.#parseRequest}>Review payment</button></footer>
       </section>` : html`<section class="card">
         <payment-recipient .address=${this.to} .network=${WalletPay.expectedNetwork} .disabled=${this.#busy || this.#networkMismatch}></payment-recipient>
         ${this.description ? html`<p class="note">${this.description}</p>` : ''}
-        <label>Amount<div class="amount"><input aria-label="Payment amount in LFC" inputmode="decimal" placeholder="0.00" .value=${this.amount}
+        <label>Amount<div class="amount"><input aria-label="Payment amount in LFC" inputmode=${getSelectedNetwork().key==='h3'?'numeric':'decimal'} placeholder=${getSelectedNetwork().key==='h3'?'0':'0.00'} .value=${this.amount}
           ?disabled=${this.#busy || terminal} @input=${event => { this.#preview.cancel(); this.preview = { state: 'idle' }; this.amount = event.target.value }}><span>LFC</span></div></label>
         <dl><div><dt>From account</dt><dd title=${this.wallet?.selectedAccount || ''}>${this.#short(this.wallet?.selectedAccount)}</dd></div>
           <div><dt>Network</dt><dd>${getSelectedNetwork().label}</dd></div>
           ${!terminal ? html`<div><dt>Available balance</dt><dd>${quote ? `${quote.balance} LFC` : '—'}</dd></div>
             <div><dt>Estimated fee</dt><dd>${quote ? `${quote.fee} LFC` : '—'}</dd></div>
             ` : ''}</dl>
-        ${this.#networkMismatch ? html`<div class="network-warning" role="alert">This request targets ${this.requestedNetwork}, but your wallet is on ${WalletPay.expectedNetwork}.</div>` : ''}
+        ${this.#networkMismatch ? html`<div class="network-warning" role="alert">${this.#chainMismatch?'This payment request is pinned to a different chain. No payment can be made.':`This request targets ${this.requestedNetwork}, but your wallet is on ${WalletPay.expectedNetwork}.`}</div>` : ''}
         ${!terminal && !this.#networkMismatch ? html`<div aria-live="polite">
           ${this.preview.state === 'loading' ? html`<p class="notice">Checking balance and estimating fee…</p>` : this.preview.state === 'error' ? html`<p class="error">${this.preview.error}</p>` : quote && !quote.affordable ? html`<p class="error">Insufficient balance for the amount and estimated fee.</p>` : !this.amount ? html`<p class="notice">Enter an amount to see the estimated fee.</p>` : quote ? html`<p class="muted">Your wallet signs only after you confirm. A higher exact fee requires another review.</p>` : ''}
         </div>` : ''}

@@ -10,8 +10,11 @@ import {validatePqH3Genesis} from '@leofcoin/lib/pq-h3-genesis'
 import {assertPqH3Address} from '@leofcoin/lib/pq-h3-address'
 import {verifyH3Transaction,assertH3DeploymentAdmissible} from '@leofcoin/lib/pq-h3-transactions'
 import {h3GatewayEnabledAt,initializeH3GatewayRegistry,applyH3GatewayAccess,advanceH3GatewayRegistry,h3GatewayRegistryDigest} from '@leofcoin/lib/pq-h3-gateway-access'
+import {h3PaymentsEnabledAt} from '@leofcoin/lib/pq-h3-payment-policy'
+import {h3PaymentEscrow} from '@leofcoin/lib/pq-h3-payment-channels'
+import {replayH3CertifiedPayments,normalizeH3CertifiedPayments,h3CertifiedPaymentsDigest,h3CertifiedPaymentEscrowBalance} from '@leofcoin/lib/pq-h3-payment-registry'
 import {advanceH3Membership,applyH3Admission,h3MembershipRoster,initializeH3Membership,restoreH3CheckpointMembership} from '@leofcoin/lib/pq-h3-validator-admission'
-import {verifyH3PrecommitProofForBlockScope,verifyH3CheckpointParent,inspectH3BlockIdentity,inspectH3Block,H3_MAX_BLOCK_BYTES,H3_MAX_CERTIFICATE_BYTES,H3_MAX_BLOCK_TRANSACTIONS} from '@leofcoin/lib/pq-h3-consensus'
+import {verifyH3PrecommitProofForBlockScope,verifyH3CheckpointParent,inspectH3BlockIdentity,inspectH3BlockTimestamp,inspectH3Block,H3_MAX_BLOCK_BYTES,H3_MAX_CERTIFICATE_BYTES,H3_MAX_BLOCK_TRANSACTIONS} from '@leofcoin/lib/pq-h3-consensus'
 import {PQ_H3_MAX_TRANSACTION_BYTES,PQ_H3_HEIGHT_LIMIT,assertPqH3Id,pqH3ContentId} from '@leofcoin/lib/pq-h3-profile'
 import BinaryWorker from '@leofcoin/workers/binary-worker'
 export const H3_PEER_RECORD_MAX=256*1024,H3_PEER_MAX_BLOCKS=Number(PQ_H3_HEIGHT_LIMIT)
@@ -62,7 +65,7 @@ class DedicatedWorker {
  }
 }
 export class H3PeerReplica {
- #genesis;#worker;#membership;#contracts;#gatewayAccess;#gatewayView;#epochs=new Map();#recordHashes=new Map();#count=0;#storage;#committed=new Set();#nonces=new Map();#tip=null;#closed=false;#busy=false;#checkpointHeight=-1;#checkpointParent;#checkpointMembership;#archivalIds=[];#checkpointBundle
+ #genesis;#worker;#membership;#contracts;#gatewayAccess;#gatewayView;#payments;#certifiedTime=0;#epochs=new Map();#recordHashes=new Map();#count=0;#storage;#committed=new Set();#nonces=new Map();#tip=null;#closed=false;#busy=false;#checkpointHeight=-1;#checkpointParent;#checkpointMembership;#archivalIds=[];#checkpointBundle
  constructor(token){if(token!==INTERNAL)throw Error('Create replica through the dedicated initializer')}
  static async open({genesisBytes,expectedChainId,workerURL,recordStorage,onReplayProgress}){
   return H3PeerReplica.#open({genesisBytes,expectedChainId,workerURL,recordStorage,onReplayProgress})
@@ -124,11 +127,13 @@ export class H3PeerReplica {
   for(const chunk of bundle.chunks)await this.#worker.request('appendH3CheckpointChunk',{chunk})
   const ack=await this.#worker.request('restoreH3Checkpoint',{record:parsed.input})
   if(ack?.id!==proof.blockId||ack?.index!==proof.height||ack?.restored!==true)throw Error('Independent checkpoint worker acknowledgement mismatch')
-  const workerSnapshot=await this.#worker.request('snapshotH3'),{gatewayAccessDigest,...rest}=workerSnapshot
-  if(state.gatewayAccess&&(!(gatewayAccessDigest instanceof Uint8Array)||!same(gatewayAccessDigest,h3GatewayRegistryDigest(this.#genesis,state.gatewayAccess)))||!state.gatewayAccess&&gatewayAccessDigest!==undefined||!same(encodeValue(state.gatewayAccess?{...rest,gatewayAccess:state.gatewayAccess}:rest,{maxBytes:64*1024*1024,maxDepth:32,maxNodes:2000000}),authenticated.raw))throw Error('Independent checkpoint state round trip mismatch')
+  const workerSnapshot=await this.#worker.request('snapshotH3'),{gatewayAccessDigest,paymentsDigest,paymentEscrowBaseline,...rest}=workerSnapshot
+  const restoredPayments=state.payments?normalizeH3CertifiedPayments(this.#genesis,state.payments):undefined
+  this.#checkPaymentSnapshot(workerSnapshot,restoredPayments)
+  if(state.gatewayAccess&&(!(gatewayAccessDigest instanceof Uint8Array)||!same(gatewayAccessDigest,h3GatewayRegistryDigest(this.#genesis,state.gatewayAccess)))||!state.gatewayAccess&&gatewayAccessDigest!==undefined||!same(encodeValue({...rest,...(state.gatewayAccess?{gatewayAccess:state.gatewayAccess}:{}),...(restoredPayments?{payments:restoredPayments}:{})},{maxBytes:64*1024*1024,maxDepth:32,maxNodes:2000000}),authenticated.raw))throw Error('Independent checkpoint state round trip mismatch')
   // Publish only after both host and worker independently authenticated the
   // exact state. Historic certificate bytes are not silently considered fresh.
-  this.#membership=membership;this.#contracts=state.contracts;this.#gatewayAccess=state.gatewayAccess
+  this.#membership=membership;this.#contracts=state.contracts;this.#gatewayAccess=state.gatewayAccess;this.#payments=restoredPayments;this.#certifiedTime=parent.block.timestamp
   this.#committed=new Set(state.committed);this.#nonces=new Map(state.nonces);this.#count=index+1;this.#tip={index:proof.height,id:proof.blockId}
   this.#checkpointHeight=index;this.#checkpointBundle=bundle;this.#checkpointParent=parent;this.#checkpointMembership=membership;this.#archivalIds=archivalIds;this.#recordHashes.set(index,sha3_512(record));this.#gatewayView=this.#gatewayAccess?Object.freeze({chainId:this.#genesis.chainId,index:proof.height,id:proof.blockId,registry:this.#gatewayAccess}):undefined
  }
@@ -144,7 +149,7 @@ export class H3PeerReplica {
    const index=Number(proof.height);if(proof.height>this.#tip.index)throw Error('Checkpoint ahead of independently verified local history')
    const raw=await this.archivalRecord(index),record=parseH3PeerRecord(this.#genesis,raw);if(record.id!==proof.blockId)throw Error('Checkpoint cache differs from retained verified history')
    verifyH3CheckpointParent(this.#genesis,proof,record.input)
-   if(proof.height===this.#tip.index){const snapshot=await this.#worker.request('snapshotH3'),{gatewayAccessDigest,...rest}=snapshot,actual=this.#gatewayAccess?{...rest,gatewayAccess:this.#gatewayAccess}:rest
+   if(proof.height===this.#tip.index){const snapshot=await this.#worker.request('snapshotH3'),{gatewayAccessDigest,paymentsDigest,paymentEscrowBaseline,...rest}=snapshot,actual={...rest,...(this.#gatewayAccess?{gatewayAccess:this.#gatewayAccess}:{}),...(this.#payments?{payments:this.#payments}:{})};this.#checkPaymentSnapshot(snapshot,this.#payments)
     if(this.#gatewayAccess&&(!(gatewayAccessDigest instanceof Uint8Array)||!same(gatewayAccessDigest,h3GatewayRegistryDigest(this.#genesis,this.#gatewayAccess)))||!same(encodeValue(actual,{maxBytes:64*1024*1024,maxDepth:32,maxNodes:2000000}),authenticated.raw))throw Error('Checkpoint cache differs from independently executed local state')}
    if(this.#checkpointBundle){const old=this.#checkpointBundle.proof;if(proof.height<old.height||proof.height===old.height&&proof.id!==old.id)throw Error('Checkpoint cache rollback or conflict')}
    await this.#storage.writeCheckpoint(artifact,{height:index,id:proof.id});this.#checkpointBundle=bundle;return true
@@ -206,6 +211,14 @@ export class H3PeerReplica {
   const transfers=parsed.input.transactions.map(raw=>verifyH3Transaction(this.#genesis,raw)),proofContext=this.proofContextAt(parsed.index)
   this.#busy=true
   try{
+   const time=inspectH3BlockTimestamp(this.#genesis,parsed.input.block)
+   let baseline=0n
+   if(h3PaymentsEnabledAt(this.#genesis,parsed.index)&&!this.#payments){
+     // Use actual verified pre-block native balance, even if somebody sent
+     // funds to the derived escrow before the coordinated activation.
+     const previous=await this.#worker.request('snapshotH3')
+     baseline=previous.snapshot.states[this.#genesis.addresses.nativeToken].balances[h3PaymentEscrow(this.#genesis)]??0n
+   }
    const result=await this.#worker.request('applyH3',parsed.input)
    if(this.#closed||result?.index!==parsed.index||result?.id!==parsed.id||result?.transactions!==parsed.input.transactions.length)throw Error('Invalid independent worker acknowledgement')
    let snapshot
@@ -232,6 +245,12 @@ export class H3PeerReplica {
     if(Object.hasOwn(snapshot,'gatewayAccess')||!(snapshot.gatewayAccessDigest instanceof Uint8Array)||!same(snapshot.gatewayAccessDigest,h3GatewayRegistryDigest(this.#genesis,next)))throw Error('H3 gateway registry replay differs from execution')
     this.#gatewayAccess=next
    }
+   if(h3PaymentsEnabledAt(this.#genesis,parsed.index)){
+    const payments=replayH3CertifiedPayments(this.#genesis,this.#payments,transfers,parsed.index,time,this.#certifiedTime,baseline)
+    snapshot??=await this.#worker.request('snapshotH3')
+    this.#checkPaymentSnapshot(snapshot,payments)
+    this.#payments=payments
+   }
    let stored=parsed.bytes
    if(persist){
     // Concurrent independent observers can certify the same exact block
@@ -243,10 +262,17 @@ export class H3PeerReplica {
     stored=await this.#storage.append(this.#count,parsed.bytes,verifyExisting)??parsed.bytes
     if(!same(stored,parsed.bytes))verifyExisting(stored)
    }
-   this.#recordHashes.set(this.#count++,sha3_512(stored));for(const tx of transfers){this.#committed.add(tx.id);this.#nonces.set(tx.from,tx.nonce)}this.#tip={index:parsed.index,id:parsed.id};this.#gatewayView=this.#gatewayAccess?Object.freeze({chainId:this.#genesis.chainId,index:parsed.index,id:parsed.id,registry:this.#gatewayAccess}):undefined;return this.tip
+   this.#recordHashes.set(this.#count++,sha3_512(stored));for(const tx of transfers){this.#committed.add(tx.id);this.#nonces.set(tx.from,tx.nonce)}this.#tip={index:parsed.index,id:parsed.id};this.#certifiedTime=time;this.#gatewayView=this.#gatewayAccess?Object.freeze({chainId:this.#genesis.chainId,index:parsed.index,id:parsed.id,registry:this.#gatewayAccess}):undefined;return this.tip
   }catch(e){this.close();throw e}finally{this.#busy=false}
  }
- async snapshot(){if(this.#closed||this.#busy)throw Error('Replica closed or busy');try{const result=await this.#worker.request('snapshotH3');if(result?.chainId!==this.#genesis.chainId||result?.tip!==(this.#tip?.id??'0x0')||(this.#contracts?!same(encodeValue(result.contracts),encodeValue(this.#contracts)):result.contracts!==undefined)||Object.hasOwn(result,'gatewayAccess')||(this.#gatewayAccess?!(result.gatewayAccessDigest instanceof Uint8Array)||!same(result.gatewayAccessDigest,h3GatewayRegistryDigest(this.#genesis,this.#gatewayAccess)):Object.hasOwn(result,'gatewayAccessDigest')))throw Error('Unexpected H3 snapshot');if(this.#gatewayAccess){const {gatewayAccessDigest,...rest}=result;return {...rest,gatewayAccess:this.#gatewayAccess}}return result}catch(error){this.close();throw error}}
+ #checkPaymentSnapshot(result,payments){
+  if(Object.hasOwn(result,'payments'))throw Error('Unexpected raw payment registry in worker response')
+  if(!payments){if(Object.hasOwn(result,'paymentsDigest')||Object.hasOwn(result,'paymentEscrowBaseline'))throw Error('Unexpected preactivation payment state');return}
+  const balances=result.snapshot?.states?.[this.#genesis.addresses.nativeToken]?.balances
+  if(!balances||!(result.paymentsDigest instanceof Uint8Array)||!same(result.paymentsDigest,h3CertifiedPaymentsDigest(this.#genesis,payments))||
+    result.paymentEscrowBaseline!==payments.escrowBaseline||(balances[h3PaymentEscrow(this.#genesis)]??0n)!==h3CertifiedPaymentEscrowBalance(payments))throw Error('H3 independently replayed payment registry or escrow mismatch')
+ }
+ async snapshot(){if(this.#closed||this.#busy)throw Error('Replica closed or busy');try{const result=await this.#worker.request('snapshotH3');if(result?.chainId!==this.#genesis.chainId||result?.tip!==(this.#tip?.id??'0x0')||(this.#contracts?!same(encodeValue(result.contracts),encodeValue(this.#contracts)):result.contracts!==undefined)||Object.hasOwn(result,'gatewayAccess')||(this.#gatewayAccess?!(result.gatewayAccessDigest instanceof Uint8Array)||!same(result.gatewayAccessDigest,h3GatewayRegistryDigest(this.#genesis,this.#gatewayAccess)):Object.hasOwn(result,'gatewayAccessDigest')))throw Error('Unexpected H3 snapshot');this.#checkPaymentSnapshot(result,this.#payments);const {gatewayAccessDigest,paymentsDigest,paymentEscrowBaseline,...rest}=result;return {...rest,...(this.#gatewayAccess?{gatewayAccess:this.#gatewayAccess}:{}),...(this.#payments?{payments:this.#payments}:{})}}catch(error){this.close();throw error}}
  async balance(address){assertPqH3Address(address);const s=await this.snapshot(),balances=s.snapshot?.states?.[this.#genesis.addresses.nativeToken]?.balances;if(!balances||typeof balances!=='object')throw Error('Missing independently replayed balance state');const balance=Object.hasOwn(balances,address)?balances[address]:0n;if(typeof balance!=='bigint'||balance<0n)throw Error('Invalid independently replayed balance');return balance}
  close(){if(this.#closed)return;this.#closed=true;this.#worker?.close();this.#storage?.close()}
 }

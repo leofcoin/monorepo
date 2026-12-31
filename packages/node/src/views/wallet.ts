@@ -3,6 +3,7 @@ import '../elements/account.js'
 import { LiteElement, customElement, property, html } from '@vandeurenglenn/lite'
 import { CustomPages } from '@vandeurenglenn/lite-elements/pages.js'
 import Router from '../router.js'
+import { getSelectedNetwork } from '../network-selection.js'
 
 @customElement('wallet-view')
 export class WalletView extends LiteElement {
@@ -20,7 +21,7 @@ export class WalletView extends LiteElement {
   accessor wallet
 
   viewWithOrWithoutHistory(view: string): HTMLElement {
-    const routes = ['send', 'receive', 'pay', 'transactions']
+    const routes = ['send', 'receive', 'pay', 'transactions','payments']
     if (!routes.includes(view)) throw new Error(`Unknown wallet view: ${view}`)
     let page = this.#viewHistory.get(view)
     if (!page) {
@@ -58,7 +59,7 @@ export class WalletView extends LiteElement {
 
   connectedCallback(): void {
     super.connectedCallback()
-    if (Router.debang(location.hash).split('/').length === 1) location.hash = Router.bang(`wallet/send`)
+    if (Router.debang(location.hash).split('/').length === 1) location.hash = Router.bang(getSelectedNetwork().key==='h3'?'wallet/payments':'wallet/send')
   }
 
   render() {
@@ -131,12 +132,15 @@ export class WalletView extends LiteElement {
           ${this.viewWithOrWithoutHistory(this.selectedRoute)}
         </custom-pages>
         ${this.selectedRoute === 'pay' ? '' : html`<nav class="wallet-nav" aria-label="Wallet">
-          ${[
+          ${(getSelectedNetwork().key==='h3'?[
+            { route: 'payments', label: 'Payments', icon: 'call_made' },
+            { route: 'transactions', label: 'Activity', icon: 'list' }
+          ]:[
             { route: 'send', label: 'Pay', icon: 'call_made' },
             { route: 'receive', label: 'Receive', icon: 'call_received' },
             { route: 'transactions', label: 'Activity', icon: 'list' }
-          ].map(({ route, label, icon }) => html`
-            <a href=${Router.bang(`wallet/${route}`)} aria-current=${this.selectedRoute === route ? 'page' : 'false'}>
+          ]).map(({ route, label, icon }) => html`
+            <a href=${Router.bang(`wallet/${route}`)} aria-current=${this.selectedRoute === route || route==='payments'&&['send','receive'].includes(this.selectedRoute) ? 'page' : 'false'}>
               <custom-icon icon=${icon} aria-hidden="true"></custom-icon><span>${label}</span>
             </a>
           `)}

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {h3IdleProductionDelay,h3SelectReadyBatch,h3ProposalTimestamp,H3_EPOCH_PROGRESS_MS,H3_LEASE_PROGRESS_MS} from '../../src/pq-h3-production-policy.ts'
+import {h3IdleProductionDelay,h3SelectReadyBatch,h3ProposalTimestamp,H3_EPOCH_PROGRESS_MS,H3_LEASE_PROGRESS_MS,H3_DISPUTE_PROGRESS_MS} from '../../src/pq-h3-production-policy.ts'
 
 const candidate=(account:string,stake=100n,bondedAt=0n,exitRequested=false,removedAt:bigint|null=null)=>({account,stake,bondedAt,exitRequested,removedAt})
 const committee=['a','b','c','d'],active=committee.map(a=>candidate(a))
@@ -48,4 +48,10 @@ test('block time covers every selected transaction, uses no local clock',()=>{
  assert.equal(h3ProposalTimestamp(100,[transfer('a','a',1,[],'transfer',120),transfer('b','b',1,[],'transfer',200)]),200)
  assert.equal(h3ProposalTimestamp(200,[transfer('a')]),201)
  assert.throws(()=>h3ProposalTimestamp(Number.MAX_SAFE_INTEGER,[]))
+})
+
+test('only a certified live payment dispute requires hourly idle progress',()=>{
+ assert.equal(h3IdleProductionDelay({...state,activePaymentDisputes:true}),H3_DISPUTE_PROGRESS_MS)
+ assert.equal(h3IdleProductionDelay({...state,activePaymentDisputes:false}),undefined)
+ assert.equal(h3IdleProductionDelay({...state,activePaymentDisputes:true,activeGatewayLeases:true}),H3_LEASE_PROGRESS_MS)
 })

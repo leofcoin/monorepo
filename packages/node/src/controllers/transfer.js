@@ -107,7 +107,7 @@ export async function prepareTransfer(options) {
   if(options.chain?.h3){
     const quote=await h3Quote(options)
     if(!quote.affordable)throw new Error('Insufficient verified H3 test balance.')
-    const existing=options.chain.pendingH3Transfer(quote.from,quote.to,BigInt(quote.amount))
+    const existing=await options.chain.pendingH3Transfer(quote.from,quote.to,BigInt(quote.amount))
     if(existing)return {...quote,signed:existing}
     const nonce=await options.chain.getNonce(quote.from)+1
     const signed=await signH3Transfer(h3Genesis(),encodeH3UnsignedTransfer({from:quote.from,recipient:quote.to,amount:BigInt(quote.amount),nonce,timestamp:Date.now()}),await options.identity.signer(quote.from))

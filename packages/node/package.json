@@ -57,7 +57,7 @@
     "@leofcoin/launch-chain": "0.7.0-h3.5",
     "@leofcoin/lib": "1.5.0-h3.5",
     "@leofcoin/messages": "^2.0.0",
-    "@leofcoin/multi-wallet": "10.1.0",
+    "@leofcoin/multi-wallet": "10.2.0",
     "@leofcoin/multi-wallet-legacy": "npm:@leofcoin/multi-wallet@4.0.1",
     "@leofcoin/networks": "^1.1.30",
     "@leofcoin/peernet": "4.3.0-h3.4",

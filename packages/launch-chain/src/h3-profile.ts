@@ -21,9 +21,9 @@ export async function ownerRoot(root: string) {
 export async function resolveH3WalletPackageDir(override = process.env.LEOFCOIN_PQ_H3_WALLET_PACKAGE_DIR) {
   const dir = await realpath(override || dirname(dirname(fileURLToPath(import.meta.resolve('@leofcoin/multi-wallet/pq-h3')))))
   const manifest = JSON.parse(await readBoundedFile(join(dir,'package.json'),65536))
-  if (manifest.name !== '@leofcoin/multi-wallet' || manifest.version !== '10.1.0' ||
+  if (manifest.name !== '@leofcoin/multi-wallet' || manifest.version !== '10.2.0' ||
       manifest.exports?.['./pq-h3']?.import !== './exports/pq-h3-wallet.js')
-    throw Error('Exact @leofcoin/multi-wallet@10.1.0 H3 provider required')
+    throw Error('Exact @leofcoin/multi-wallet@10.2.0 H3 provider required')
   return dir
 }
 async function freshWalletRoot(root: string) {

@@ -1,4 +1,4 @@
-export type CliCommand = 'node' | 'validator' | 'account' | 'balance' | 'status' | 'transfer' | 'gateway' | 'batch' | 'pq-wallet-init' | 'wallet-qr' | 'h3-genesis' | 'help' | 'version'
+export type CliCommand = 'node' | 'validator' | 'account' | 'balance' | 'status' | 'transfer' | 'gateway' | 'mandate' | 'batch' | 'pq-wallet-init' | 'wallet-qr' | 'h3-genesis' | 'help' | 'version'
 
 export type CliOptions = {
   command: CliCommand
@@ -13,6 +13,7 @@ export type CliOptions = {
   newTransfer?: boolean
   renewGateway?: boolean
   nodeUi?: boolean
+  autoBilling?: boolean
   gateway?: boolean
   gatewayUi?: boolean
   gatewayAutoOpen?: boolean
@@ -32,7 +33,7 @@ export type CliOptions = {
   stars?: string[]
 }
 
-const commands = new Set<CliCommand>(['node', 'validator', 'account', 'balance', 'status', 'transfer', 'gateway', 'batch', 'pq-wallet-init', 'wallet-qr', 'h3-genesis', 'help', 'version'])
+const commands = new Set<CliCommand>(['node', 'validator', 'account', 'balance', 'status', 'transfer', 'gateway', 'mandate', 'batch', 'pq-wallet-init', 'wallet-qr', 'h3-genesis', 'help', 'version'])
 
 const port = (name: string, value: string): number => {
   const parsed = Number(value)
@@ -64,6 +65,7 @@ export const parseCliOptions = (args: string[]): CliOptions => {
     else if (argument === '--new-transfer') options.newTransfer = true
     else if (argument === '--renew') options.renewGateway = true
     else if (argument === '--node-ui') options.nodeUi = true
+    else if (argument === '--auto-billing') options.autoBilling = true
     else if (argument === '--gateway' || argument === '--gateway-ui') { options.gateway = true; options.gatewayUi = true; if(argument==='--gateway-ui')options.gatewayAutoOpen=true }
     else if (argument === '--gateway-id') options.gateway = true
     else if (argument === '--gateway-exit') options.gatewayExit = true

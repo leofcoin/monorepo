@@ -16,7 +16,9 @@ import {verifiedFreshH3Tip} from '../../../packages/node/src/pq-h3-peer/link.js'
 import {runH3WalletCli,ownerRoot} from './h3-profile.js'
 import {createH3GatewayContractContext} from './h3-gateway-contract.js'
 import {h3GatewayEnabledAt} from '@leofcoin/lib/pq-h3-gateway-access'
-import {runH3Transfer} from './h3-transfer.js'
+import {runH3Transfer,h3MerchantAccount,runH3MerchantBillingTick} from './h3-transfer.js'
+import {h3PaymentsEnabledAt} from '@leofcoin/lib/pq-h3-payment-policy'
+import {assertPqH3Id} from '@leofcoin/lib/pq-h3-profile'
 import {openNativePeerPairing} from './h3-native-peer-pairing.js'
 import {openH3NodeGateway} from './h3-gateway.js'
 import type {CliOptions} from './cli-options.js'
@@ -26,6 +28,9 @@ export async function runH3ObserverCli(options:CliOptions){
   assertPqH3Address(options.positionals[0])
  }else if(options.command==='gateway'){
   if(!['register','grant','revoke','status'].includes(options.positionals[0])||options.positionals.length!==(['grant','revoke'].includes(options.positionals[0])?2:1))throw Error('Usage: leofcoin gateway register | grant <wallet> | revoke <wallet> | status')
+ }else if(options.command==='mandate'){
+  const [action,id,period,amount]=options.positionals
+  if(action==='status'&&options.positionals.length===1){}else if(action==='charge'&&options.positionals.length===4&&/^\d+$/.test(period)&&/^[1-9]\d{0,77}$/.test(amount))assertPqH3Id(id,'transaction');else throw Error('Usage: leofcoin mandate status | charge <id> <period> <whole base units>')
  }else if(options.command==='balance'){
   if(options.positionals.length!==1)throw Error('Usage: leofcoin balance <lfc:address>')
   assertPqH3Address(options.positionals[0])
@@ -39,7 +44,7 @@ export async function runH3ObserverCli(options:CliOptions){
   bytes=await readFile(options.genesisFile)
  }else if(chainId!==publicChainId)throw Error('Use the explicit genesis for a custom chain')
  const g=validatePqH3Genesis(bytes,chainId)
- if(options.command==='transfer'||options.command==='gateway'&&options.positionals[0]!=='status'){if(!stars.length)throw Error('H3 transfer requires authenticated peers');await ownerRoot(resolve(homedir(),options.root??'.leofcoin/h3-lfc'))}
+ if(options.command==='transfer'||(options.command==='gateway'||options.command==='mandate')&&options.positionals[0]!=='status'){if(!stars.length)throw Error('H3 transfer requires authenticated peers');await ownerRoot(resolve(homedir(),options.root??'.leofcoin/h3-lfc'))}
  if(options.command==='node')await runH3WalletCli({command:'account',positionals:[],root:options.root,passwordFile:options.passwordFile,chainId,httpPort:false,wsPort:false,shell:false})
  globalThis.pubsub=new PubSub()
  const recordStorage=await openNativeCertifiedRecordStorage(join(resolve(homedir(),options.root??'.leofcoin/h3-lfc'),'certified',g.chainId.slice(-128)))
@@ -62,7 +67,7 @@ export async function runH3ObserverCli(options:CliOptions){
  const stop=()=>{stopped=true}
  process.once('SIGINT',stop);process.once('SIGTERM',stop)
  try{
-  if(options.command==='transfer'||options.command==='gateway'&&options.positionals[0]!=='status'){await runH3Transfer({options,genesis:g,replica,link,stopped:()=>stopped});return}
+  if(options.command==='transfer'||(options.command==='gateway'||options.command==='mandate')&&options.positionals[0]!=='status'){await runH3Transfer({options,genesis:g,replica,link,stopped:()=>stopped});return}
   if(options.command==='node'){
    process.stdout.write(`H3 node (read-only, required PQ peer sessions): ${g.chainId}\n`)
    if(options.nodeUi){
@@ -76,6 +81,8 @@ export async function runH3ObserverCli(options:CliOptions){
     if(!gatewayDeferred)gateway=await openH3NodeGateway(options,root,stars,Boolean(options.genesisFile&&options.experimentalPqNetwork),contract)
    }
   }
+  let billingAccount:string|undefined,nextBilling=0
+  if(options.autoBilling){billingAccount=await h3MerchantAccount(options,g);process.stdout.write('Automatic authorized monthly merchant charges enabled (testnet only; certified policy required).\n')}
   let previous='',deadline=Date.now()+60000,lastProgressAt=0
   while(!stopped){
    const before=replica.count;let syncedCount=-1
@@ -85,10 +92,23 @@ export async function runH3ObserverCli(options:CliOptions){
    if(synced&&replica.tip&&usesContract&&h3GatewayEnabledAt(g,replica.tip.index)){if(contract.needsFreshness()){const evidence=await link?.attestFreshTip();contract.update(evidence);if(evidence&&contract.fresh())process.stdout.write(`Gateway certified quorum: height ${evidence.index}\n`)}if(gatewayDeferred&&contract.fresh()){gatewayDeferred=false;gateway=await openH3NodeGateway(options,root,stars,Boolean(options.genesisFile&&options.experimentalPqNetwork),contract)}}
    if(gatewayDeferred&&Date.now()>deadline)throw Error('No active fresh certified gateway contract')
    if(!synced&&process.stderr.isTTY&&Date.now()-lastProgressAt>=2000){lastProgressAt=Date.now();process.stderr.write(link?.peers.length?`Verifying certified history: ${replica.count} records; ${link.peers.length} peers\n`:'Waiting for compatible authenticated peers…\n')}
+   if(synced&&replica.tip&&billingAccount&&h3PaymentsEnabledAt(g,replica.tip.index)&&Date.now()>=nextBilling){
+    nextBilling=Date.now()+60000
+    try{if(await runH3MerchantBillingTick({options,genesis:g,replica,link,stopped:()=>stopped,account:billingAccount}))nextBilling=Date.now()+1000}
+    catch(error){process.stderr.write('Automatic billing paused for this interval: '+String(error instanceof Error?error.message:error).replace(/[\r\n\x00-\x1f]/g,' ').slice(0,200)+'\n')}
+   }
    if(replica.tip){
     const height=String(replica.tip.index)
     if(options.command==='balance'&&synced){process.stdout.write(`balance: ${await replica.balance(options.positionals[0])} base units (certified height ${height})\n`);return}
     if(options.command==='gateway'&&synced){if(!h3GatewayEnabledAt(g,replica.tip.index))throw Error('Gateway contract not active on this chain');const evidence=await link?.attestFreshTip();if(verifiedFreshH3Tip(evidence,replica)){const snapshot=await replica.snapshot();if(!snapshot.gatewayAccess||!verifiedFreshH3Tip(evidence,replica))throw Error('Fresh certified H3 gateway state unavailable');process.stdout.write(JSON.stringify({...snapshot.gatewayAccess,certifiedHeight:replica.tip.index},(_,v)=>typeof v==='bigint'?String(v):v,2)+'\n');return}}
+    if(options.command==='mandate'&&synced){
+      if(!h3PaymentsEnabledAt(g,replica.tip.index))throw Error('Payment mandates not active on this chain')
+      const evidence=await link?.attestFreshTip();if(verifiedFreshH3Tip(evidence,replica)){
+        const snapshot=await replica.snapshot(),account=await h3MerchantAccount(options,g)
+        if(!snapshot.payments||!verifiedFreshH3Tip(evidence,replica))throw Error('Missing fresh certified mandate state')
+        process.stdout.write(JSON.stringify({chainId:g.chainId,certifiedHeight:replica.tip.index,mandates:snapshot.payments.mandates.mandates.filter(m=>m.owner===account||m.merchant===account)},(_,v)=>typeof v==='bigint'?String(v):v,2)+'\n');return
+      }
+    }
     if(options.command==='status'&&synced){process.stdout.write(`network: leofcoin:pq-research-h3\nchain ID: ${g.chainId}\nverified height: ${height}\npeers: ${link?.peers.length??0}\n`);return}
     if(options.command==='node'&&height!==previous){process.stdout.write(`verified height: ${height}; peers: ${link?.peers.length??0}; ${synced?'synced':'syncing'}\n`);previous=height}
    }
