@@ -32,6 +32,7 @@ export async function startH3BrowserNode(){
   const state={chain:'loading',sync:'syncing'}
   const selected=()=>document.querySelector('app-shell')?.wallet?.selectedAccount
   const native=()=>{if(!verifiedState)throw Error('Waiting for certified state');return verifiedState.snapshot.states[genesis.addresses.nativeToken]}
+  const certifiedCurrent=()=>verifiedState&&state.sync==='synced'&&verifiedState.tip===(replica.tip?.id??'0x0')
   const sync=async()=>{
    if(closed||syncing)return
    if(!link.peers.length){state.sync='syncing';pubsub.publish('connection-status',{});return}
@@ -40,14 +41,26 @@ export async function startH3BrowserNode(){
     let syncedCount=-1
     for(const peer of link.peers.slice(0,5))try{if(await link.syncFrom(peer))syncedCount=replica.count}catch{}
     const served=syncedCount===replica.count
-    while(blocks.length<replica.count){
-     const record=await replica.record(blocks.length),p=parseH3PeerRecord(genesis,record),txs=p.input.transactions.map(b=>verifyH3Transaction(genesis,b))
-     const context=replica.proofContextAt(p.index),verified=verifyH3Block(context,p.input.block,parent,txs),certificate=verifyH3Certificate(context,verified,p.input.round,p.input.certificate)
+    // Build only the missing projection. Do not publish a new height,
+    // transaction or event while membership/balance still describe the old
+    // certified tip. The independently executed snapshot is authoritative.
+    const stagedBlocks=[],stagedTransactions=[];let stagedParent=parent
+    for(let index=blocks.length;index<replica.count;index++){
+     const record=await replica.record(index),p=parseH3PeerRecord(genesis,record),txs=p.input.transactions.map(b=>verifyH3Transaction(genesis,b))
+     const context=replica.proofContextAt(p.index),verified=verifyH3Block(context,p.input.block,stagedParent,txs),certificate=verifyH3Certificate(context,verified,p.input.round,p.input.certificate)
      const block={index:verified.index,hash:verified.id,previousHash:verified.previousHash,timestamp:verified.timestamp,producer:verified.producer,transactions:[...verified.transactionIds],validators:certificate.signers.map(address=>({address,reward:0n})),fees:0n,reward:0n,size:record.length,loaded:true,protocolVersion:H3_PROTOCOL}
-     for(const [i,t] of txs.entries())transactions.set(t.id,{hash:t.id,transaction:{from:t.from,to:t.method==='validator-admission'?genesis.addresses.validators:t.to,method:t.method==='validator-admission'?t.kind:t.method,params:t.method==='transfer'?[t.recipient,t.amount.toString()]:t.method==='deploy-contract'?[t.contract.address]:[t.amount.toString()],nonce:t.nonce,timestamp:t.timestamp},size:p.input.transactions[i].length})
-     parent=certificate;blocks.push(block);pubsub.publish('block-loaded',block)
+     for(const [i,t] of txs.entries())stagedTransactions.push([t.id,{hash:t.id,transaction:{from:t.from,to:t.method==='validator-admission'?genesis.addresses.validators:t.to,method:t.method==='validator-admission'?t.kind:t.method,params:t.method==='transfer'?[t.recipient,t.amount.toString()]:t.method==='deploy-contract'?[t.contract.address]:[t.amount.toString()],nonce:t.nonce,timestamp:t.timestamp},size:p.input.transactions[i].length}])
+     stagedParent=certificate;stagedBlocks.push(block)
     }
-    verifiedState=await replica.snapshot();state.chain=blocks.length?'loaded':'loading';state.sync=served?'synced':'syncing'
+    const snapshot=await replica.snapshot(),expectedTip=stagedParent?.block.id??'0x0'
+    if(snapshot.tip!==expectedTip||expectedTip!==(replica.tip?.id??'0x0')||blocks.length+stagedBlocks.length!==replica.count||(stagedParent&&(snapshot.snapshot?.lastBlock?.hash!==expectedTip||BigInt(snapshot.snapshot.lastBlock.index)!==stagedParent.block.index)))throw Error('Certified browser projection does not match executed tip')
+    if(closed)return
+    // One synchronous commit: every observer of a newly published block sees
+    // the same verified snapshot, membership, transactions and height.
+    for(const entry of stagedTransactions)transactions.set(...entry)
+    for(const block of stagedBlocks)blocks.push(block)
+    parent=stagedParent;verifiedState=snapshot;state.chain=blocks.length?'loaded':'loading';state.sync=served?'synced':'syncing'
+    for(const block of stagedBlocks)pubsub.publish('block-loaded',block)
     for(const [id,p] of pending)if(replica.hasCommitted(id)){pending.delete(id);p.resolve(true);try{const key='leofcoin:h3:pending:'+H3_CHAIN_ID+':'+p.from;const saved=JSON.parse(localStorage.getItem(key)||'null');if(saved?.id===id)localStorage.removeItem(key)}catch{}}
     if(blocks.length)pubsub.publish('lastBlock',blocks.at(-1));if(served)pubsub.publish('node:ready',true)
    }catch(error){state.sync='errored';pubsub.publish('node:start-error',error.message)}
@@ -62,7 +75,7 @@ export async function startH3BrowserNode(){
    get totalMintAmountWithRewards(){return Promise.resolve(native().totalSupply)},
    async getChainIdentity(){return {network:H3_NETWORK,chainId:H3_CHAIN_ID,genesisContracts:genesis.addresses}},
    async balanceOf(address){assertPqH3Address(address);return native().balances[address]??0n},
-   async getNonce(address){assertPqH3Address(address);return replica.nonce(address)},
+   async getNonce(address){assertPqH3Address(address);if(!certifiedCurrent())throw Error('Wait for independently certified state');return replica.nonce(address)},
    async getBlocks(from,to){if(!Number.isSafeInteger(from)||!Number.isSafeInteger(to)||from<0||to<from||to-from>256)throw Error('Invalid bounded block range');return blocks.slice(from,to)},
    async getBlock(index){return typeof index==='number'?blocks[index]:blocks.find(x=>x.hash===index)},
    readH3Block(hash){return blocks.find(x=>x.hash===hash)},
@@ -78,14 +91,14 @@ export async function startH3BrowserNode(){
     throw Error('This contract action is not available on the restricted H3 testnet')
    },
    async contractInfo(address){
-    if(!verifiedState||state.sync!=='synced'||!genesis.contractPolicy||!verifiedState.contracts)throw Error('Waiting for certified contract state')
+    if(!certifiedCurrent()||!genesis.contractPolicy||!verifiedState.contracts)throw Error('Waiting for certified contract state')
     return Object.hasOwn(verifiedState.contracts,address)?structuredClone(verifiedState.contracts[address]):undefined
    },
    async createContractAddress(from,source,constructorParameters=[]){
     return h3RecordContractAddress(genesis,{from,source,constructorParameters})
    },
    async deployContract(signer,source,constructorParameters=[]){
-    if(!genesis.contractPolicy||!selected()||!navigator.locks||state.sync!=='synced'||!verifiedState?.contracts)throw Error('H3 contract publication is unavailable on this chain')
+    if(!genesis.contractPolicy||!selected()||!navigator.locks||!certifiedCurrent()||!verifiedState?.contracts)throw Error('H3 contract publication is unavailable on this chain')
     const from=selected()
     if(signer?.selectedAccount!==from)throw Error('Contract creator must match the unlocked H3 wallet')
     const address=await chain.createContractAddress(from,source,constructorParameters)
@@ -118,7 +131,7 @@ export async function startH3BrowserNode(){
    },
    async validatorStatus(address){
     assertPqH3Address(address)
-    if(!verifiedState||state.sync!=='synced')throw Error('Wait for independently certified state')
+    if(!certifiedCurrent())throw Error('Wait for independently certified state')
     const m=verifiedState.membership,p=genesis.validatorPolicy
     if(p&&!m)throw Error('Missing certified validator admission state')
     if(!p)return {enabled:false,active:genesis.committee.includes(address),committee:[...genesis.committee]}
@@ -126,7 +139,7 @@ export async function startH3BrowserNode(){
     return {enabled:true,active:m.committee.includes(address),committee:[...m.committee],epoch:m.epoch,minimumStake:p.minimumStake,unbondingEpochs:p.unbondingEpochs,stake:c?.stake??0n,exitRequested:c?.exitRequested??false,removedAt:c?.removedAt??null,claimable:!!c&&c.exitRequested&&c.removedAt!==null&&!m.committee.includes(address)&&m.epoch>=c.removedAt+BigInt(p.unbondingEpochs)}
    },
    async submitH3Validator(kind,amountText){
-    if(!genesis.validatorPolicy||!selected()||!navigator.locks||state.sync!=='synced')throw Error('Validator registration is unavailable on this chain')
+    if(!genesis.validatorPolicy||!selected()||!navigator.locks||!certifiedCurrent())throw Error('Validator registration is unavailable on this chain')
     const account=selected(),status=await chain.validatorStatus(account)
     const amount=kind==='bond'&&/^[1-9][0-9]{0,77}$/.test(String(amountText))?BigInt(amountText):0n
     if(!['bond','exit','claim'].includes(kind)||(kind==='bond'&&(status.stake>0n||amount<BigInt(status.minimumStake)||amount>await chain.balanceOf(account)))||(kind==='exit'&&(status.stake===0n||status.exitRequested))||(kind==='claim'&&!status.claimable))throw Error('This validator action is not currently available')
@@ -143,15 +156,16 @@ export async function startH3BrowserNode(){
     return chain.sendTransaction({bytes:verifiedH3AdmissionBytes(tx)})
    },
    async sendTransaction(signed){
-    if(!selected()||!link.peers.length||state.sync!=='synced'||!navigator.locks)throw Error('Wait for a synced node and unlock your wallet')
+    if(!selected()||!link.peers.length||!certifiedCurrent()||!navigator.locks)throw Error('Wait for a synced node and unlock your wallet')
     const tx=verifyH3Transaction(genesis,signed?.bytes)
     if(tx.from!==selected())throw Error('Transaction signer does not match the unlocked account')
     const key='leofcoin:h3:pending:'+H3_CHAIN_ID+':'+tx.from
     return navigator.locks.request(key,async()=>{
+     if(!certifiedCurrent())throw Error('Wait for independently certified state')
      const prior=JSON.parse(localStorage.getItem(key)||'null')
      if(prior&&prior.id!==tx.id&&!replica.hasCommitted(prior.id)&&replica.nonce(tx.from)<prior.nonce)throw Error('A signed transaction is still pending. Check certified history before retrying.')
      const spendable=await chain.balanceOf(tx.from)
-     if(tx.nonce!==replica.nonce(tx.from)+1||tx.amount>spendable)throw Error('Verified nonce or balance changed; review again.')
+     if(!certifiedCurrent()||tx.nonce!==replica.nonce(tx.from)+1||tx.amount>spendable)throw Error('Verified nonce or balance changed; review again.')
      if(tx.method==='deploy-contract'){if(!verifiedState?.contracts)throw Error('Missing certified contract registry');assertH3DeploymentAdmissible(genesis,tx,verifiedState.contracts,spendable)}
      localStorage.setItem(key,JSON.stringify({id:tx.id,nonce:tx.nonce,bytes:btoa(String.fromCharCode(...signed.bytes))}))
      let accepted=false;for(const peer of link.peers.slice(0,8))try{await link.submitTo(peer,signed.bytes);accepted=true;break}catch{}

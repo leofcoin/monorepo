@@ -23,16 +23,29 @@ export class ValidatorView extends LitElement {
   get #h3Chain(){const chain=globalThis.chain as any;return chain?.h3===true?chain:null}
 
   #request = 0
+  #blockBus: typeof globalThis.pubsub | undefined
+  #lastH3Tip = ''
+  #onCertifiedBlock = (block: {hash?:string}) => {
+    if (this.#h3Chain?.state?.sync !== 'synced' || typeof block?.hash !== 'string' || block.hash === this.#lastH3Tip) return
+    this.#lastH3Tip = block.hash
+    // A completed action already refreshes after its certified receipt.
+    if (!this.participating) void this.refresh()
+  }
 
   static styles = viewPolish
 
   connectedCallback() {
     super.connectedCallback()
+    this.#lastH3Tip = ''
+    this.#blockBus = globalThis.pubsub
+    this.#blockBus?.subscribe?.('lastBlock', this.#onCertifiedBlock)
     void this.refresh()
   }
 
   disconnectedCallback() {
     this.#request++
+    this.#blockBus?.unsubscribe?.('lastBlock', this.#onCertifiedBlock)
+    this.#blockBus = undefined
     super.disconnectedCallback()
   }
 
