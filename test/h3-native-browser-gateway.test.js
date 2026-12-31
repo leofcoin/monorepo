@@ -52,7 +52,8 @@ test('normal native H3 nodes keep certified P2P sync while owning independent ga
  const seedA=await readFile(join(rootA,'browser-gateway','routing.seed')),seedB=await readFile(join(rootB,'browser-gateway','routing.seed'))
  assert.notDeepEqual(seedA,seedB)
  assert.equal((await terminate(firstA.child)).code,0);assert.equal((await terminate(firstB.child)).code,0)
- const exit=launch(rootA,['--gateway-exit','--gateway-allow',idB]),clientArgs=['--gateway-client',idA]
+ const alias=id=>id.replace(/^pq-peer1:/,'peer:')
+ const exit=launch(rootA,['--gateway-exit','--gateway-allow',alias(idB)]),clientArgs=['--gateway-client',idA]
  // Actual Chromium action uses a test-only executable wrapper to add
  // headless DOM output; all production proxy/profile flags come from the node.
  let domFile
@@ -67,7 +68,7 @@ const out=createWriteStream(${JSON.stringify(domFile)},{mode:0o600});child.stdou
   clientArgs.push('--gateway-browser','--gateway-chrome',wrapper,'--gateway-url','https://example.com')
  }
  const client=launch(rootB,clientArgs)
- assert.equal((await exit.wait(idPattern))[1],idA);assert.equal((await client.wait(idPattern))[1],idB)
+ assert.equal((await exit.wait(idPattern))[1],idA);assert.equal((await client.wait(idPattern))[1],idB);assert.equal((await client.wait(/Gateway peer ID: (peer:[0-9a-f]{128})/))[1],alias(idB))
  await exit.wait(/Gateway volunteer exit active/)
  const port=Number((await client.wait(/local HTTPS proxy: 127\.0\.0\.1:(\d+)/))[1])
  // Cached certified height is logged before peer recovery. The existing

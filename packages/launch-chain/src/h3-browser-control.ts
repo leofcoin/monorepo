@@ -1,3 +1,4 @@
+import {normalizeGatewayPeerId,displayGatewayPeerId} from './cli-options.js'
 import {assertPqH3Address} from '@leofcoin/lib/pq-h3-address'
 /** Paired local-only browser control. The public UI and same-origin local
  * companion are the only allowed origins. No cookies, wildcard CORS, URL
@@ -14,7 +15,7 @@ import {companionHtml,companionCss,companionJs} from './h3-browser-companion.js'
 const PUBLIC_ORIGIN='https://node.leofcoin.org'
 const maxBody=4096
 const peerPattern=/^pq-peer1:[0-9a-f]{128}$/
-const validTarget=(id:unknown)=>{if(typeof id==='string'&&peerPattern.test(id))return true;try{assertPqH3Address(id);return true}catch{return false}}
+const validTarget=(id:unknown)=>{if(normalizeGatewayPeerId(id))return true;try{assertPqH3Address(id);return true}catch{return false}}
 function object(value:unknown,keys:string[]){if(!value||typeof value!=='object'||Object.getPrototypeOf(value)!==Object.prototype||Object.keys(value).length!==keys.length||keys.some(k=>!Object.hasOwn(value,k)))throw Error('Invalid browser control request')}
 type ControlOptions={root:string;peerId:string;chrome?:string;role:()=>{mode:'inactive'|'exit'|'client';gateway?:string};startClient:(id:string)=>Promise<{port:number;owned:boolean}>;stopClient:()=>Promise<void>;runExclusive:<T>(fn:()=>Promise<T>)=>Promise<T>}
 const validAuth=(header:unknown,expected:Buffer)=>typeof header==='string'&&/^Bearer [A-Za-z0-9_-]{43}$/.test(header)&&timingSafeEqual(Buffer.from(header.slice(7)),expected)
@@ -74,9 +75,10 @@ export async function openBrowserControl(options:ControlOptions){
     if(op==='pair'||op==='state'){object(value,[]);if(renderer?.active)lastActivity=performance.now();return state()}
     if(op==='start'){
      object(value,['gateway','url','width','height'])
-     if(!validTarget(value.gateway)||value.gateway===options.peerId||renderer||options.role().mode==='exit')throw Error('Browser unavailable')
+     const gateway=normalizeGatewayPeerId(value.gateway)??value.gateway
+     if(!validTarget(gateway)||gateway===options.peerId||renderer||options.role().mode==='exit')throw Error('Browser unavailable')
      const address=browserAddress(value.url),size=browserSize(value.width,value.height)
-     try{const proxy=await options.startClient(value.gateway);ownsClient=proxy.owned;renderer=await openLocalBrowserRenderer({proxyPort:proxy.port,url:address,...size,chrome:options.chrome});startedAt=lastActivity=performance.now();return state()}
+     try{const proxy=await options.startClient(gateway);ownsClient=proxy.owned;renderer=await openLocalBrowserRenderer({proxyPort:proxy.port,url:address,...size,chrome:options.chrome});startedAt=lastActivity=performance.now();return state()}
      catch(error){await stopOwnedClient();throw error}
     }
     if(op==='stop'){object(value,[]);await stopOwnedClient();return state()}
@@ -105,7 +107,7 @@ export async function openBrowserControl(options:ControlOptions){
   const location=server.address();if(!location||typeof location==='string')throw Error('Loopback browser control unavailable');port=location.port
   const pairingUrl='http://127.0.0.1:'+port+'/#'+token
   pairingFile=join(options.root,'browser-gateway','pairing-'+process.pid+'-'+randomBytes(8).toString('hex')+'.json')
-  await writePrivateExclusive(pairingFile,JSON.stringify({pairingUrl,peerId:options.peerId})+'\n')
+  await writePrivateExclusive(pairingFile,JSON.stringify({pairingUrl,peerId:options.peerId,peer:displayGatewayPeerId(options.peerId)})+'\n')
   const directory=await open(dirname(pairingFile),'r');try{await directory.sync()}finally{await directory.close()}
   // The token is never printed, even to a TTY. The owner explicitly opens
   // the private pairing file and copies its URL into the Browser tab.

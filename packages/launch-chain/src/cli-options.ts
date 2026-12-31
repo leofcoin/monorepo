@@ -98,11 +98,24 @@ export const parseCliOptions = (args: string[]): CliOptions => {
 }
 
 import {assertPqH3Address} from '@leofcoin/lib/pq-h3-address'
-const gatewayPeer=(id:unknown)=>typeof id==='string'&&/^pq-peer1:[0-9a-f]{128}$/.test(id)
+/** Presentation alias only: the digest and canonical PQ routing identifier
+ * remain unchanged on the transport, in signatures and machine records. */
+export function normalizeGatewayPeerId(value:unknown):string|undefined{
+ if(typeof value!=='string')return
+ const match=/^(?:peer|pq-peer1):([0-9a-f]{128})$/.exec(value)
+ if(match&&match[0]===value)return 'pq-peer1:'+match[1]
+}
+export function displayGatewayPeerId(value:unknown):string|undefined{
+ const canonical=normalizeGatewayPeerId(value)
+ return canonical&&'peer:'+canonical.slice('pq-peer1:'.length)
+}
+const gatewayPeer=(id:unknown)=>normalizeGatewayPeerId(id)!==undefined
 const gatewayAccount=(id:unknown)=>{try{assertPqH3Address(id);return true}catch{return false}}
 const gatewayTarget=(id:unknown)=>gatewayPeer(id)||gatewayAccount(id)
 const gatewayHttpsAddress=(value:string)=>{if(value.length>2048)throw Error('Enter an HTTPS URL');const url=new URL(value);if(url.protocol!=='https:'||url.username||url.password||url.port&&url.port!=='443')throw Error('Enter an HTTPS URL')}
 export function validateGatewayOptions(o:CliOptions){
+ if(o.gatewayClient)o.gatewayClient=normalizeGatewayPeerId(o.gatewayClient)??o.gatewayClient
+ if(o.gatewayAllow)o.gatewayAllow=o.gatewayAllow.map(id=>normalizeGatewayPeerId(id)??id)
  if(!(o.gateway||o.gatewayExit||o.gatewayClient))throw Error('Use --gateway, --gateway-exit or --gateway-client')
  if(o.gatewayExit&&o.gatewayClient||o.gatewayClient&&!gatewayTarget(o.gatewayClient))throw Error('Choose one gateway role and a wallet address or explicit static peer ID')
  if(o.gatewayExit&&o.gatewayAllow&&(!o.gatewayAllow.length||o.gatewayAllow.length>32||new Set(o.gatewayAllow).size!==o.gatewayAllow.length||o.gatewayAllow.some(id=>!gatewayPeer(id)))||o.gatewayAllow&&!o.gatewayExit)throw Error('Gateway exit requires explicit unique --gateway-allow peer IDs')

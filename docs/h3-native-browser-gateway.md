@@ -181,3 +181,17 @@ LEOFCOIN_TEST_NATIVE_GATEWAY=1 LEOFCOIN_TEST_GATEWAY_PUBLIC=1 \
   CHROME_BIN='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' \
   node --test test/h3-browser-control.test.js
 ```
+
+### Peer display prefix
+A static routing invitation can be entered as `peer:` plus the original
+128 lowercase hexadecimal characters, or in the legacy `pq-peer1:` form.
+They are exactly the same identity; the CLI and browser normalize display
+aliases before authenticated transport. Duplicate invitations in different
+display forms are rejected. Contract-owned gateway browsing uses a wallet
+address instead, so no peer ID needs to be exchanged.
+
+The human CLI label is `Gateway peer ID: peer:…`; non-interactive scripts
+retain the historical `Gateway invitation ID: pq-peer1:…` output. Private
+pairing JSON retains canonical `peerId` for machines and includes `peer`
+as the display alias. The transport namespace, proof/signature bytes and
+persisted routing seed are unchanged.
