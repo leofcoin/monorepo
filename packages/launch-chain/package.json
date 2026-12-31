@@ -1,6 +1,6 @@
 {
   "name": "@leofcoin/launch-chain",
-  "version": "0.7.0-h3.5",
+  "version": "0.7.0-h3.6",
   "description": "",
   "exports": {
     "./pq-defaults": "./pq-defaults.js",
@@ -52,15 +52,15 @@
   "dependencies": {
     "@leofcoin/addresses": "^1.1.3",
     "@leofcoin/binary": "1.1.0",
-    "@leofcoin/chain": "1.12.0-h3.5",
+    "@leofcoin/chain": "1.12.0-h3.6",
     "@leofcoin/endpoint-clients": "^0.4.2",
-    "@leofcoin/endpoints": "0.6.0-h3.5",
-    "@leofcoin/lib": "1.5.0-h3.5",
+    "@leofcoin/endpoints": "0.6.0-h3.6",
+    "@leofcoin/lib": "1.5.0-h3.6",
     "@leofcoin/messages": "2.0.1",
     "@leofcoin/multi-wallet": "10.2.0",
     "@leofcoin/networks": "^1.1.30",
-    "@leofcoin/peernet": "4.3.0-h3.4",
-    "@leofcoin/workers": "1.7.0-h3.5",
+    "@leofcoin/peernet": "4.3.0-h3.5",
+    "@leofcoin/workers": "1.7.0-h3.6",
     "@netpeer/swarm": "0.12.2",
     "@noble/hashes": "2.4.0",
     "@noble/post-quantum": "0.7.1",

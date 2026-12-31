@@ -8,7 +8,7 @@ import {mkdtemp,writeFile,readFile,readdir,mkdir,rm,realpath} from 'node:fs/prom
 import {tmpdir} from 'node:os'
 import {join,resolve} from 'node:path'
 import {pathToFileURL} from 'node:url'
-import {createConnection} from 'node:net'
+import {createConnection,createServer} from 'node:net'
 import {connect as tlsConnect} from 'node:tls'
 import {setTimeout as delay} from 'node:timers/promises'
 import Server from '@netpeer/swarm/server'
@@ -55,7 +55,7 @@ test('ordinary H3 CLI registers wallet grants, discovers exit without routing ID
  await mkdir(outbox,{mode:0o700,recursive:true});const expiredBytes=Buffer.from(verifiedH3GatewayAccessBytes(expiredRequest)).toString('base64');await writeFile(join(outbox,'1.signed'),expiredBytes,{mode:0o600})
  const concurrent=await Promise.allSettled([invoke(args(owner,'gateway','register')),invoke(args(owner,'gateway','register'))]),successes=concurrent.filter(r=>r.status==='fulfilled').map(r=>r.value.stdout)
  assert(successes.length>0,JSON.stringify(concurrent.map(r=>r.status==='rejected'?r.reason.message:r.value.stdout)))
- const finalized=successes[0].match(/finalized: (lfc-pq-research-h3:transaction:[0-9a-f]{128})/)?.[1];assert(finalized);assert(successes.every(s=>s.includes(finalized)));assert(successes.some(s=>s.includes('expired at a certified height')))
+ const finalized=successes[0].match(/finalized: (lfc-pq-research-h3:transaction:[0-9a-f]{128})/)?.[1];assert(finalized);assert(successes.every(s=>s.includes(finalized)));assert(successes.some(s=>s.includes('permanently expired in certified state')))
  assert.equal(await readFile(join(outbox,'1.signed'),'utf8'),expiredBytes);assert.notEqual(await readFile(join(outbox,'1.1.signed'),'utf8'),expiredBytes);assert.deepEqual((await readdir(outbox)).sort(),['1.1.signed','1.signed'])
  const restartedRegistration=await invoke(args(owner,'gateway','register'));assert(restartedRegistration.stdout.includes(finalized));assert.deepEqual((await readdir(outbox)).sort(),['1.1.signed','1.signed'])
  const renewedRegistration=await invoke(args(owner,'gateway','register','--renew'));assert.match(renewedRegistration.stdout,/gateway register:/);assert(!renewedRegistration.stdout.includes(finalized));const renewedExpiry=renewedRegistration.stdout.match(/expiry height: (\d+)/)?.[1];assert(renewedExpiry)
@@ -63,9 +63,18 @@ test('ordinary H3 CLI registers wallet grants, discovers exit without routing ID
  const status=JSON.parse((await invoke(args(owner,'gateway','status'))).stdout);assert(status.registrations.some(r=>r.owner===owner.selectedAccount&&r.grants.some(g=>g.client===client.selectedAccount)));assert(!JSON.stringify(status).includes('pq-peer1:'))
  const invalid=launch(args(stranger,'node','--gateway-client',owner.selectedAccount));await once(invalid.child,'exit');assert.notEqual(invalid.child.exitCode,0);assert.match(invalid.errors(),/No fresh certified gateway registration\/grant/)
  const exit=launch(args(owner,'node','--gateway-exit'));await exit.wait(/Gateway volunteer exit active/,35000)
- let reader=launch(args(client,'node','--gateway-client',owner.selectedAccount));let port=Number((await reader.wait(/local HTTPS proxy: 127\.0\.0\.1:(\d+)/,45000))[1]);assert(port>0)
+ const listener=createServer().listen(0,'127.0.0.1');await once(listener,'listening');const fixedPort=listener.address().port;await new Promise(r=>listener.close(r))
+ let reader=launch(args(client,'node','--gateway-client',owner.selectedAccount,'--gateway-port',String(fixedPort)));let port=Number((await reader.wait(/local HTTPS proxy: 127\.0\.0\.1:(\d+)/,45000))[1]);assert.equal(port,fixedPort)
  const connection=await connectProxy(port);sockets.push(connection.socket);assert.match(connection.status,/200/)
  let tls=tlsConnect({socket:connection.socket,servername:'example.com',rejectUnauthorized:true});sockets.push(tls);await once(tls,'secureConnect');assert(tls.authorized);tls.on('error',()=>{})
+ if(process.env.EXTERNAL_CHROME_BIN){
+  const curl=()=>run('curl',['--silent','--show-error','--fail','--noproxy','','--proxy','http://127.0.0.1:'+port,'--connect-timeout','20','--max-time','35','https://example.com'],{timeout:40000,maxBuffer:256*1024})
+  assert.match((await curl()).stdout,/Example Domain/)
+  const external=await run(process.env.EXTERNAL_CHROME_BIN,['--headless','--disable-quic','--no-first-run','--disable-background-networking','--proxy-server=http://127.0.0.1:'+port,'--proxy-bypass-list=<-loopback>','--user-data-dir='+join(temp,'external-chrome'),'--dump-dom','https://example.com'],{timeout:50000,maxBuffer:1024*1024})
+  assert.match(external.stdout,/Example Domain/);assert.doesNotMatch(external.stdout,/ERR_TUNNEL_CONNECTION_FAILED/)
+  assert.match((await curl()).stdout,/Example Domain/)
+  console.log('External Chromium and curl ordinary loopback proxy preserve HTTPS with no built-in browser')
+ }
  // Healthy idle heartbeat changes certified tip. Same local gateway role and
  // proxy port must continue while exact fresh quorum evidence is refreshed.
  await reader.wait(/verified height: .*synced/,15000)
