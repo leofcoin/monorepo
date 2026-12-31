@@ -6,7 +6,7 @@ export const EXPLORER_SOURCE_STORAGE_KEY = 'leofcoin:explorer-source:v1'
 export const EXPLORER_SOURCE_PREFERENCES = Object.freeze(['local-first', 'browser'])
 
 export const SUPPORTED_NETWORKS = Object.freeze({
-  h3: Object.freeze({ key: 'h3', network: 'leofcoin:pq-research-h3', networkVersion: 'h3', label: 'H3 PQ testnet', chainId: publicChainId, storageRoot: '.leofcoin/pq-h3' }),
+  h3: Object.freeze({ key: 'h3', network: 'leofcoin:pq-research-h3', networkVersion: 'h3', label: 'Leofcoin testnet', chainId: publicChainId, storageRoot: '.leofcoin/pq-h3' }),
   pq: Object.freeze({
     key: 'pq',
     network: 'leofcoin:pq',
