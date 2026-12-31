@@ -145,11 +145,16 @@ class H3PeerLink {
    return
   }
   const now=performance.now();for(const [key,value] of this.#rates)if(now-value.at>60000)this.#rates.delete(key)
-  const previous=this.#rates.get(from)
-  // Bounded per-peer and global tracking; unsolicited traffic cannot grow state.
-  if(!previous||now-previous.at>=1000){if(!previous&&this.#rates.size>=128)return;this.#rates.set(from,{at:now,n:0})}
-  else if(previous.n>=8)return
-  this.#rates.get(from).n++
+  // Exact freshness frame uses its independent bounded signer budget, never
+  // fills the historical sync rate table or blocks wallet/validator auth.
+  const freshness=!!this.#validator?.attestCurrentTip&&data instanceof Uint8Array&&data.length===141&&data[4]===9&&MAGIC.every((v,i)=>v===data[i])
+  if(!freshness){
+   const previous=this.#rates.get(from)
+   // Bounded per-peer and global tracking; unsolicited traffic cannot grow state.
+   if(!previous||now-previous.at>=1000){if(!previous&&this.#rates.size>=128)return;this.#rates.set(from,{at:now,n:0})}
+   else if(previous.n>=8)return
+   this.#rates.get(from).n++
+  }
   let r
   try{
    const p=parse(data,MAX_TX)
@@ -246,7 +251,7 @@ class H3PeerLink {
   const tip=this.#replica.tip,startedAt=performance.now();if(!tip||typeof this.#replica.proofContextAt!=='function')return undefined
   const roster=this.#replica.proofContextAt(tip.index+1n),committee=new Set(roster.committee)
   if(committee.size<H3_QUORUM)return undefined
-  const peers=this.peers.slice(0,128);if(peers.length<H3_QUORUM)return undefined
+  const peers=this.peers;if(peers.length<H3_QUORUM)return undefined
   const selected=Array.from({length:Math.min(16,peers.length)},(_,i)=>peers[(this.#freshCursor+i)%peers.length]);this.#freshCursor=(this.#freshCursor+selected.length)%peers.length
   this.#freshPending=true
   try{
