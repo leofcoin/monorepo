@@ -9,7 +9,7 @@ import {openBrowserControl} from './h3-browser-control.js'
 import {assertPqH3Address} from '@leofcoin/lib/pq-h3-address'
 import type {H3GatewayContractContext,GatewayContractAccess} from './h3-gateway-contract.js'
 import {validateGatewayOptions,type CliOptions} from './cli-options.js'
-const version='4.3.0-h3.3',contractVersion='4.3.0-h3.4'
+const version='4.3.0-h3.4'
 const isAccount=(value:unknown)=>{try{assertPqH3Address(value);return true}catch{return false}}
 const isTarget=(value:unknown)=>isPeer(value)||isAccount(value)
 const isPeer=(id:unknown)=>typeof id==='string'&&/^pq-peer1:[0-9a-f]{128}$/.test(id)
@@ -18,7 +18,7 @@ const need=(o:CliOptions)=>Boolean(o.gateway||o.gatewayExit||o.gatewayClient)
 type BrowserHandle={closed:Promise<void>;close():Promise<void>}
 type Handle={mode:'exit'|'client';peerId:string;port?:number;stats():{streams:number};close():Promise<void>;openBrowser?(o:{chrome?:string;url?:string}):Promise<BrowserHandle>}
 type Provider={nodeGatewayPeerId(root:string):Promise<string>;startNodeBrowserGateway(root:string,o:{mode:'exit';allowPeers:string[];stars:string[];allowLoopback:boolean}|{mode:'client';gateway:string;stars:string[];allowLoopback:boolean;port?:number}|{mode:'exit'|'client';contractAccess:GatewayContractAccess;stars:string[];allowLoopback:boolean;port?:number}):Promise<Handle>}
-async function provider(requireContract=false):Promise<Provider>{
+async function provider():Promise<Provider>{
  let entry:string,dir:string
  try{
   // Resolve only the installed registry package; no env paths, source
@@ -27,8 +27,8 @@ async function provider(requireContract=false):Promise<Provider>{
   entry=await realpath(fileURLToPath(import.meta.resolve('@leofcoin/peernet/gateway-node')))
   dir=dirname(dirname(entry))
   const manifest=JSON.parse(await readFile(join(dir,'package.json'),'utf8'))
-  if(manifest.name!=='@leofcoin/peernet'||!(manifest.version===contractVersion||!requireContract&&manifest.version===version)||manifest.exports?.['./gateway-node']?.import!=='./exports/gateway-node.js'||entry!==join(dir,'exports/gateway-node.js'))throw Error('Wrong gateway provider')
- }catch{throw Error('Gateway unavailable: install the qualified Peernet gateway release '+(requireContract?contractVersion:version)+' before enabling this optional role')}
+  if(manifest.name!=='@leofcoin/peernet'||manifest.version!==version||manifest.exports?.['./gateway-node']?.import!=='./exports/gateway-node.js'||entry!==join(dir,'exports/gateway-node.js'))throw Error('Wrong gateway provider')
+ }catch{throw Error('Gateway unavailable: install the qualified Peernet gateway release '+version+' before enabling this optional role')}
  const module=await import(pathToFileURL(entry).href)
  if(typeof module.nodeGatewayPeerId!=='function'||typeof module.startNodeBrowserGateway!=='function')throw Error('Invalid gateway provider')
  return module as Provider
@@ -46,7 +46,7 @@ export async function openH3NodeGateway(options:CliOptions,root:string,stars:str
   if(closed||handle)throw Error('Stop the previous gateway role before changing it')
   const dynamic=mode==='exit'?!ids.length:isAccount(ids[0])
   if(!stars.length||mode==='client'&&ids.length!==1)throw Error('Authenticated Stars and gateway target required')
-  if(dynamic){if(!contract)throw Error('Certified gateway contract unavailable');const qualified=await provider(true),contractAccess=await contract.access(mode,ids[0]);handle=await qualified.startNodeBrowserGateway(root,{mode,contractAccess,stars,allowLoopback,port});if(mode==='client')clientAccess=contractAccess;process.stdout.write('Gateway owner wallet: '+contractAccess.owner+'\n')}
+  if(dynamic){if(!contract)throw Error('Certified gateway contract unavailable');const qualified=await provider(),contractAccess=await contract.access(mode,ids[0]);handle=await qualified.startNodeBrowserGateway(root,{mode,contractAccess,stars,allowLoopback,port});if(mode==='client')clientAccess=contractAccess;process.stdout.write('Gateway owner wallet: '+contractAccess.owner+'\n')}
   else{if(!ids.length||ids.some(id=>!isPeer(id)||id===peerId)||mode==='exit'&&(ids.length>32||new Set(ids).size!==ids.length))throw Error('Invalid authenticated static invitation list');handle=mode==='exit'?await sdk.startNodeBrowserGateway(root,{mode,allowPeers:ids,stars,allowLoopback}):await sdk.startNodeBrowserGateway(root,{mode,gateway:ids[0],stars,allowLoopback,port})}
   if(closed){await handle.close();handle=undefined;throw Error('Node is closing')}
   clientPeer=mode==='client'?ids[0]:undefined

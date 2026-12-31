@@ -10,7 +10,7 @@ import {verifyH3Transaction,verifiedH3TransactionBytes} from '../exports/pq-h3-t
 import * as G from '../exports/pq-h3-gateway-access.js'
 import {PQ_H3_HEIGHT_LIMIT} from '../exports/pq-h3-profile.js'
 import {encodePqH3AddressDigest} from '../exports/pq-h3-address.js'
-const wallet=process.env.LEOFCOIN_H3_WALLET_CANDIDATE
+const wallet=process.env.LEOFCOIN_H3_WALLET_CANDIDATE??process.env.LEOFCOIN_PQ_H3_WALLET_PACKAGE_DIR
 const a='pq-peer1:'+'ab'.repeat(64),b='pq-peer1:'+'cd'.repeat(64),challenge=Buffer.alloc(64,27)
 test('public genesis remains byte-for-byte unchanged and development activation is disabled',()=>{
  const raw=Buffer.from(publicGenesisBase64,'base64'),g=validatePqH3Genesis(raw,publicChainId)

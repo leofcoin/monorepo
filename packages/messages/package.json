@@ -282,7 +282,7 @@
   "dependencies": {
     "@leofcoin/binary": "^1.1.0",
     "@leofcoin/codec-format-interface": "^2.1.1",
-    "@leofcoin/utils": "^1.1.45"
+    "@leofcoin/utils": "1.1.46"
   },
   "repository": {
     "type": "git",
