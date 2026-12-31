@@ -53,7 +53,7 @@ test(publicRenderer?'real local native Browser control denies unauthorized reque
  const pairingFile=(await reader.expect(/Browser tab pairing file \(private\): ([^\r\n]+)/))[1]
  assert.equal((await stat(pairingFile)).mode&0o077,0)
  const pairing=JSON.parse(await readFile(pairingFile,'utf8')),pairUrl=new URL(pairing.pairingUrl),token=pairUrl.hash.slice(1),local=pairUrl.origin
- assert.equal(pairing.peerId,idB);assert.equal(pairUrl.hostname,'127.0.0.1');assert.match(token,/^[A-Za-z0-9_-]{43}$/);assert(!reader.output().includes(token))
+ assert.equal(pairing.peerId,idB);assert.equal(pairing.peer,idB.replace(/^pq-peer1:/,'peer:'));assert.equal(pairUrl.hostname,'127.0.0.1');assert.match(token,/^[A-Za-z0-9_-]{43}$/);assert(!reader.output().includes(token))
  const post=(op,body={},origin=publicOrigin,auth=token)=>fetch(local+'/api/'+op,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',...(auth?{Authorization:'Bearer '+auth}:{})},body:JSON.stringify(body),redirect:'error'})
  assert.equal((await post('pair',{},publicOrigin,null)).status,401)
  assert.equal((await post('pair',{},publicOrigin,'x'.repeat(43))).status,401)
@@ -64,6 +64,7 @@ test(publicRenderer?'real local native Browser control denies unauthorized reque
  assert.equal(preflight.status,204);assert.equal(preflight.headers.get('access-control-allow-origin'),publicOrigin);assert.equal(preflight.headers.get('access-control-allow-private-network'),'true');assert.equal(preflight.headers.get('access-control-allow-credentials'),null)
  const rejected=await fetch(local+'/api/pair',{method:'OPTIONS',headers:{Origin:'https://attacker.example','Access-Control-Request-Method':'POST'}});assert.equal(rejected.status,403)
  const paired=await post('pair');assert.equal(paired.status,200);assert.equal((await paired.json()).active,false)
+ assert.equal((await post('start',{gateway:idB.replace(/^pq-peer1:/,'peer:'),url:'https://example.com',width:640,height:480})).status,400)
  assert.equal((await post('start',{gateway:idA,url:'http://example.com',width:640,height:480})).status,400)
  assert.equal((await post('start',{gateway:idA,url:'https://example.com',width:9999,height:480})).status,400)
  const staticResponse=await fetch(local+'/');assert.equal(staticResponse.status,200);assert.match(await staticResponse.text(),/Leofcoin/);assert(staticResponse.headers.get('content-security-policy').includes("frame-ancestors 'none'"))
@@ -82,7 +83,7 @@ test(publicRenderer?'real local native Browser control denies unauthorized reque
   return
  }
  // Native renderer with real public TLS and no debugging listener or sandbox bypass.
- const started=await post('start',{gateway:idA,url:'https://example.com',width:800,height:500})
+ const started=await post('start',{gateway:idA.replace(/^pq-peer1:/,'peer:'),url:'https://example.com',width:800,height:500})
  assert.equal(started.status,200)
  const startedState=await started.json();assert.equal(startedState.active,true);assert.equal(startedState.mode,'client')
  let captured

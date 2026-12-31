@@ -6,6 +6,9 @@ type BrowserState = { peerId: string; active: boolean; url: string; width: numbe
 type BrowserInput = { kind: 'click'; x: number; y: number } | { kind: 'scroll'; x: number; y: number; deltaX: number; deltaY: number } | { kind: 'text'; text: string } | { kind: 'key'; key: string }
 type Pairing = { origin: string; token: string; link: string }
 const peerId = /^pq-peer1:[0-9a-f]{128}$/
+const peerAlias = /^(?:peer|pq-peer1):[0-9a-f]{128}$/
+const canonicalPeer = (value:string) => peerAlias.test(value) ? value.replace(/^peer:/,'pq-peer1:') : undefined
+const displayPeer = (value:string) => peerId.test(value) ? value.replace(/^pq-peer1:/,'peer:') : ''
 const gatewayWallet = /^lfc:[1-9A-HJ-NP-Za-km-z]{1,72}$/
 const specialKeys = new Set(['Enter', 'Backspace', 'Delete', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'])
 const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n))
@@ -183,7 +186,7 @@ export class BrowserView extends LitElement {
   }
   #start(event: Event) {
     event.preventDefault()
-    const gateway = this.gateway.trim(), url = httpsAddress(this.address)
+    const entered = this.gateway.trim(), gateway = canonicalPeer(entered)??entered, url = httpsAddress(this.address)
     if (!peerId.test(gateway) && !gatewayWallet.test(gateway)) { this.error = 'Enter the registered gateway wallet address or invited static peer ID.'; return }
     if (!url) { this.error = 'Enter an HTTPS website address.'; return }
     const width = Math.round(clamp(this.clientWidth - 48, 360, 1280)), height = clamp(Math.round(width * .67), 480, 850)
@@ -291,8 +294,8 @@ export class BrowserView extends LitElement {
         ${!this.paired?html`<p class="muted">Start your native node with <code>leofcoin node --gateway-ui</code> then open the private pairing file path shown in your terminal and paste its pairingUrl here. Never share that link.</p>
           <form class="control-row" @submit=${this.#connect}><label>Pairing link<input id="pairing" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="http://127.0.0.1:…/#…" ?disabled=${this.connecting}></label><button ?disabled=${this.connecting}>${this.connecting?'Connecting…':'Connect node'}</button></form>
           ${this.localFallback?html`<button class="secondary" @click=${this.#openCompanion}>Open local browser companion ↗</button>`:''}`:html`
-          <span class="peer">Your invitation ID: ${this.remote?.peerId??''}</span>
-          <form class="control-row" @submit=${this.#start}><label>Registered gateway wallet<input id="gateway-id" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="137" placeholder="lfc:…" .value=${this.gateway} @input=${(e:Event)=>this.gateway=(e.target as HTMLInputElement).value} ?disabled=${active||this.busy}></label><button ?disabled=${active||this.busy}>Start browser</button><button type="button" class="secondary" ?disabled=${!active||this.busy} @click=${()=>this.#control('stop',{},'Browser stopped.')}>Stop</button><button type="button" class="secondary" ?disabled=${this.busy} @click=${this.#disconnect}>Disconnect</button></form>`}
+          <span class="peer">Your static peer ID (optional): ${displayPeer(this.remote?.peerId??'')}</span>
+          <form class="control-row" @submit=${this.#start}><label>Gateway wallet or static peer ID<input id="gateway-id" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="137" placeholder="lfc:… or peer:…" .value=${this.gateway} @input=${(e:Event)=>this.gateway=(e.target as HTMLInputElement).value} ?disabled=${active||this.busy}></label><button ?disabled=${active||this.busy}>Start browser</button><button type="button" class="secondary" ?disabled=${!active||this.busy} @click=${()=>this.#control('stop',{},'Browser stopped.')}>Stop</button><button type="button" class="secondary" ?disabled=${this.busy} @click=${this.#disconnect}>Disconnect</button></form>`}
         <p class="warning">HTTPS only · authenticated gateway · no direct fallback. The page renders in your local Chromium process, not at the exit gateway. Pairing is kept in memory only. Use Stop before leaving this view.</p>
         ${this.message?html`<p class="status-line" role="status">${this.message}</p>`:''}${this.error?html`<p class="error" role="alert">${this.error}</p>`:''}
       </section>

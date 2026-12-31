@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {parseCliOptions,validateGatewayOptions} from '../exports/cli-options.js'
+import {parseCliOptions,validateGatewayOptions,normalizeGatewayPeerId,displayGatewayPeerId} from '../exports/cli-options.js'
 const a='pq-peer1:'+'a'.repeat(128),b='pq-peer1:'+'b'.repeat(128),wallet='lfc:8AVDNDrXqxbJLpGUnDvxCvtRiWbpNC7MggTJ3b874tb94gpQEtAgHW9LsYH6xrGdQ3XdLvG'
 test('ordinary H3 gateway roles are opt-in and invitations/browser options are explicit',()=>{
  assert(!Object.keys(parseCliOptions(['node'])).some(key=>key.startsWith('gateway')))
@@ -16,4 +16,16 @@ test('ordinary H3 gateway roles are opt-in and invitations/browser options are e
   ['--gateway','--gateway-browser'],['--gateway','--gateway-port','19191'],['--gateway-client',a,'--no-stars'],
   ['--gateway-client',a,'--gateway-browser','--gateway-url','http://example.com']])
   assert.throws(()=>validateGatewayOptions(parseCliOptions(['node',...args])))
+})
+
+test('peer: presentation alias preserves exact canonical digest and duplicate checks',()=>{
+ const alias='peer:'+a.slice('pq-peer1:'.length)
+ assert.equal(normalizeGatewayPeerId(alias),a)
+ assert.equal(normalizeGatewayPeerId(a),a)
+ assert.equal(displayGatewayPeerId(a),alias)
+ for(const bad of ['peer:','peer:'+ 'A'.repeat(128),alias+'\n',alias+'0','peer1:'+a.slice(9),'peer: '+a.slice(9)])assert.equal(normalizeGatewayPeerId(bad),undefined)
+ const client=parseCliOptions(['node','--gateway-client',alias]);validateGatewayOptions(client);assert.equal(client.gatewayClient,a)
+ const exit=parseCliOptions(['node','--gateway-exit','--gateway-allow',alias,'--gateway-allow',b]);validateGatewayOptions(exit);assert.deepEqual(exit.gatewayAllow,[a,b])
+ assert.throws(()=>validateGatewayOptions(parseCliOptions(['node','--gateway-exit','--gateway-allow',alias,'--gateway-allow',a])))
+ const account=parseCliOptions(['node','--gateway-client',wallet]);validateGatewayOptions(account);assert.equal(account.gatewayClient,wallet)
 })
