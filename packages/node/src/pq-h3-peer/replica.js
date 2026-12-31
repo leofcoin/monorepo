@@ -10,7 +10,7 @@ import {assertPqH3Address} from '@leofcoin/lib/pq-h3-address'
 import {verifyH3Transaction,assertH3DeploymentAdmissible} from '@leofcoin/lib/pq-h3-transactions'
 import {h3GatewayEnabledAt,initializeH3GatewayRegistry,applyH3GatewayAccess,advanceH3GatewayRegistry,h3GatewayRegistryDigest} from '@leofcoin/lib/pq-h3-gateway-access'
 import {advanceH3Membership,applyH3Admission,h3MembershipRoster,initializeH3Membership} from '@leofcoin/lib/pq-h3-validator-admission'
-import {inspectH3BlockIdentity,H3_MAX_BLOCK_BYTES,H3_MAX_CERTIFICATE_BYTES,H3_MAX_BLOCK_TRANSACTIONS} from '@leofcoin/lib/pq-h3-consensus'
+import {verifyH3PrecommitProofForBlockScope,inspectH3BlockIdentity,H3_MAX_BLOCK_BYTES,H3_MAX_CERTIFICATE_BYTES,H3_MAX_BLOCK_TRANSACTIONS} from '@leofcoin/lib/pq-h3-consensus'
 import {PQ_H3_MAX_TRANSACTION_BYTES,PQ_H3_HEIGHT_LIMIT,assertPqH3Id} from '@leofcoin/lib/pq-h3-profile'
 import BinaryWorker from '@leofcoin/workers/binary-worker'
 export const H3_PEER_RECORD_MAX=256*1024,H3_PEER_MAX_BLOCKS=Number(PQ_H3_HEIGHT_LIMIT)
@@ -112,7 +112,7 @@ export class H3PeerReplica {
   if(this.#closed||this.#busy)throw Error('Replica closed or busy')
   const parsed=parseH3PeerRecord(this.#genesis,raw)
   if(parsed.index!==BigInt(this.#count)||(this.#tip?parsed.previousHash!==this.#tip.id:parsed.previousHash!=='0x0'))throw Error('H3 replica ancestry mismatch')
-  const transfers=parsed.input.transactions.map(raw=>verifyH3Transaction(this.#genesis,raw))
+  const transfers=parsed.input.transactions.map(raw=>verifyH3Transaction(this.#genesis,raw)),proofContext=this.proofContextAt(parsed.index)
   this.#busy=true
   try{
    const result=await this.#worker.request('applyH3',parsed.input)
@@ -141,8 +141,18 @@ export class H3PeerReplica {
     if(Object.hasOwn(snapshot,'gatewayAccess')||!(snapshot.gatewayAccessDigest instanceof Uint8Array)||!same(snapshot.gatewayAccessDigest,h3GatewayRegistryDigest(this.#genesis,next)))throw Error('H3 gateway registry replay differs from execution')
     this.#gatewayAccess=next
    }
-   if(persist)await this.#storage.append(this.#count,parsed.bytes)
-   this.#recordHashes.set(this.#count++,sha3_512(parsed.bytes));for(const tx of transfers){this.#committed.add(tx.id);this.#nonces.set(tx.from,tx.nonce)}this.#tip={index:parsed.index,id:parsed.id};this.#gatewayView=this.#gatewayAccess?Object.freeze({chainId:this.#genesis.chainId,index:parsed.index,id:parsed.id,registry:this.#gatewayAccess}):undefined;return this.tip
+   let stored=parsed.bytes
+   if(persist){
+    // Concurrent independent observers can certify the same exact block
+    // with different authentic quorum signatures/rounds. The worker has
+    // already executed this body. Retain the immutable first durable record
+    // only after independently checking its exact body and full certificate
+    // against the pre-transition roster, never mere equality of block ID.
+    const verifyExisting=raw=>{const alt=parseH3PeerRecord(this.#genesis,raw);if(alt.index!==parsed.index||alt.id!==parsed.id||!same(alt.input.block,parsed.input.block)||alt.input.transactions.length!==parsed.input.transactions.length||alt.input.transactions.some((tx,i)=>!same(tx,parsed.input.transactions[i])))throw Error('Conflicting certified cache block or transactions');return verifyH3PrecommitProofForBlockScope(proofContext,{index:alt.index,round:alt.input.round,blockId:alt.id},alt.input.certificate)}
+    stored=await this.#storage.append(this.#count,parsed.bytes,verifyExisting)??parsed.bytes
+    if(!same(stored,parsed.bytes))verifyExisting(stored)
+   }
+   this.#recordHashes.set(this.#count++,sha3_512(stored));for(const tx of transfers){this.#committed.add(tx.id);this.#nonces.set(tx.from,tx.nonce)}this.#tip={index:parsed.index,id:parsed.id};this.#gatewayView=this.#gatewayAccess?Object.freeze({chainId:this.#genesis.chainId,index:parsed.index,id:parsed.id,registry:this.#gatewayAccess}):undefined;return this.tip
   }catch(e){this.close();throw e}finally{this.#busy=false}
  }
  async snapshot(){if(this.#closed||this.#busy)throw Error('Replica closed or busy');try{const result=await this.#worker.request('snapshotH3');if(result?.chainId!==this.#genesis.chainId||result?.tip!==(this.#tip?.id??'0x0')||(this.#contracts?!same(encodeValue(result.contracts),encodeValue(this.#contracts)):result.contracts!==undefined)||Object.hasOwn(result,'gatewayAccess')||(this.#gatewayAccess?!(result.gatewayAccessDigest instanceof Uint8Array)||!same(result.gatewayAccessDigest,h3GatewayRegistryDigest(this.#genesis,this.#gatewayAccess)):Object.hasOwn(result,'gatewayAccessDigest')))throw Error('Unexpected H3 snapshot');if(this.#gatewayAccess){const {gatewayAccessDigest,...rest}=result;return {...rest,gatewayAccess:this.#gatewayAccess}}return result}catch(error){this.close();throw error}}

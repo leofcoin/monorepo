@@ -137,6 +137,15 @@ loopback companion.
   silently execute a divergent gateway transition. An old node may still
   process native-only blocks at/after the boundary until the first new
   transaction, which is why all active validators must upgrade first.
+- Concurrent ordinary CLI and long-running gateway readers can receive
+  different genuine quorum certificates for the exact same block. The
+  first durable cache record remains immutable; another signature set is
+  accepted only after the independent worker executes the identical block
+  and transaction bytes and the alternate canonical precommit quorum is
+  verified against the exact pre-transition roster/round. The replica
+  hashes the actual retained record; any forged certificate or conflicting
+  body/transactions closes it without changing disk contents. Restart
+  independently replays the retained record.
 - Signed transactions are never deleted or overwritten. A future-valid
   unresolved signature is retried exactly, never replaced. If a certified
   height proves an earlier register/grant expiry can no longer be admitted
