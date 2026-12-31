@@ -64,6 +64,7 @@ test('five independent H3 consensus drivers, durable journals and workers join a
   identities.forEach(v=>v.key.fill(0))
  }
  t.after(async()=>{for(const {client} of tls)await client.close();globalThis.pubsub=previousBus;for(const r of resources)await r.driver?.close().catch(()=>{});for(const r of resources){await r.journal?.close().catch(()=>{});await r.ledger?.close().catch(()=>{})}if(realWallets)realWallets.forEach(w=>w.destroy());else keys.forEach(k=>k.secretKey.fill(0));await rm(temp,{recursive:true,force:true})})
+ let freshnessHold
  const launch=async(i,reopen=false)=>{
   const r={};resources.push(r)
   r.ledger=await PqH3Ledger[reopen?'open':'create'](join(temp,'ledger-'+i),artifact,g.chainId)
@@ -72,7 +73,7 @@ test('five independent H3 consensus drivers, durable journals and workers join a
     const from=accounts[i],wire=decodePqH3PrivateWire(g,bytes)
     messages.push({from,to,wire})
     // Deterministic isolated authenticated in-process transport fixture.
-    if(!blocked.has(from)&&!blocked.has(to)){
+    if(!blocked.has(from)&&!blocked.has(to)&&!(to===freshnessHold&&['precommit','commit','tip'].includes(wire.kind))){
       if(provider){const {client,ids}=tls[i],peer=client.getPeer(ids[accounts.indexOf(to)]);assert(peer?.connected&&peer.transportSecurity.postQuantum);await peer.send(bytes)}
       else {const peer=peers.get(to);if(peer)setImmediate(()=>void peer.receive(from,Uint8Array.from(bytes)))}
     }
@@ -104,11 +105,29 @@ test('five independent H3 consensus drivers, durable journals and workers join a
  assert(removed);const removedIndex=accounts.indexOf(removed)
  await assert.rejects(nodes[removedIndex].journal.prevoteNil(),/Inactive/)
  const idleHeight=status[0].tip.index
+ // The next-height roster changes at the certified epoch boundary. Old
+ // seat cannot attest; freshly admitted seat can attest the actual tip.
+ const afterSeat=status[0].snapshot.membership.committee
+ for(let i=0;i<nodes.length;i++){
+  const tip=status[i].tip
+  if(afterSeat.includes(accounts[i]))assert.equal(await nodes[i].driver.attestCurrentTip(tip.index,tip.id,async()=>accounts[i]),accounts[i])
+  else await assert.rejects(nodes[i].driver.attestCurrentTip(tip.index,tip.id,async()=>{throw Error('must not sign')}),/Inactive H3 freshness signer/)
+ }
  // Well past the stale five-second proposal deadline, but well before the
  // 30-second heartbeat: no unnecessary empty block, then instant tx activation.
  await delay(6500)
  assert((await Promise.all(nodes.map(n=>n.driver.status()))).every(x=>x.tip.index===idleHeight),'idle validators produced early blocks')
+ // Hold the entrant's incoming next-height precommits and commit record.
+ // It still receives prevote quorum and durably locks; another quorum can
+ // certify the newer block. Freshness must refuse the old local tip.
+ freshnessHold=accounts[4]
  await nodes[0].driver.submit(await move(1))
+ const holdEnd=Date.now()+12000;let locked
+ while(Date.now()<holdEnd){const j=await nodes[4].journal.state(),others=await Promise.all(nodes.slice(0,4).map(n=>n.driver.status()));if(j.locked&&others.some(x=>x.tip.index>idleHeight)){locked=j;break}await delay(100)}
+ assert(locked,'fixture must achieve newer certificate while held validator retains durable lock')
+ const held=await nodes[4].ledger.tip();assert.equal(held.index,idleHeight)
+ let signed=false;await assert.rejects(nodes[4].driver.attestCurrentTip(held.index,held.id,async()=>{signed=true}),/not currently attestable/);assert.equal(signed,false)
+ freshnessHold=undefined
  await poll(s=>s.every(x=>x.tip.index>idleHeight&&x.snapshot.nonces.some(([a,n])=>a===accounts[0]&&n===1)),12000)
  assert(messages.some(m=>m.from===accounts[4]&&m.wire.kind==='precommit'),'new validator never emitted a precommit')
  // Restart a joined validator using its actual durable proof prefix and journal.

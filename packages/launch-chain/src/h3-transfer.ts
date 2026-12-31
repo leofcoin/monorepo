@@ -14,18 +14,24 @@ import {readBoundedFile,privateDirectory,writePrivateExclusive} from './pq-profi
 import {ownerRoot,resolveH3WalletPackageDir} from './h3-profile.js'
 import type {CliOptions} from './cli-options.js'
 import {awaitCertifiedPrefix,syncCertifiedPrefix,assertFreshGatewayTip} from './h3-transfer-sync.js'
+import {verifiedFreshH3Tip} from '../../../packages/node/src/pq-h3-peer/link.js'
 
-type Replica={count:number,tip:{index:bigint,id:string}|null,nonce(account:string):number,balance(account:string):Promise<bigint>,hasCommitted(id:string):boolean,snapshot():Promise<{gatewayAccess?:H3GatewayRegistry;snapshot?:{lastBlock?:{index:number|bigint;timestamp?:number}}}>}
-type Link={peers:string[],syncFrom(id:string):Promise<unknown>,submitTo(id:string,bytes:Uint8Array):Promise<{id:string,queued:boolean}>}
+type Replica={chainId:string,closed:boolean,count:number,tip:{index:bigint,id:string}|null,nonce(account:string):number,balance(account:string):Promise<bigint>,hasCommitted(id:string):boolean,snapshot():Promise<{gatewayAccess?:H3GatewayRegistry;snapshot?:{lastBlock?:{index:number|bigint;hash?:string}}}>}
+type Link={peers:string[],syncFrom(id:string):Promise<unknown>,submitTo(id:string,bytes:Uint8Array):Promise<{id:string,queued:boolean}>,attestFreshTip():Promise<unknown>}
 type OutboxTx=VerifiedH3Transfer|VerifiedH3GatewayAccess
 type Pending={tx:OutboxTx,bytes:Uint8Array,generation:number}
 const outboxFile=(nonce:number,generation:number)=>nonce+(generation?'.'+generation:'')+'.signed'
 const expired=(tx:OutboxTx,height:bigint)=>tx.method==='gateway-access'&&tx.expiresAt!==null&&tx.expiresAt<=height+1n
 const MAX_WIRE=16384
 const amountFor=(s:string)=>{if(!/^[1-9][0-9]{0,77}$/.test(s)||BigInt(s)>=(1n<<256n))throw Error('Enter positive whole H3 test base units');return BigInt(s)}
-async function freshGatewaySnapshot(replica:Replica){
- const result=await replica.snapshot();assertFreshGatewayTip(replica.tip,result.snapshot?.lastBlock)
- return result
+async function freshGatewaySnapshot(replica:Replica,link:Link,stopped:()=>boolean){
+ const deadline=performance.now()+45000
+ while(!stopped()&&!replica.closed&&performance.now()<deadline){
+  const evidence=await link.attestFreshTip()
+  if(verifiedFreshH3Tip(evidence,replica)){const result=await replica.snapshot();assertFreshGatewayTip(replica.tip,result.snapshot?.lastBlock,verifiedFreshH3Tip(evidence,replica));return result}
+  await syncCertifiedPrefix(replica,link,stopped);await delay(400)
+ }
+ throw Error('Fresh certified H3 quorum required for gateway access or expired-signature recovery')
 }
 async function flushDirectory(path:string){const h=await open(path,'r');try{await h.sync()}finally{await h.close()}}
 async function latestPending(root:string,genesis:PqH3Genesis,account:string,replica:Replica):Promise<Pending|undefined>{
@@ -75,13 +81,16 @@ export async function runH3Transfer({options,genesis,replica,link,stopped}:{opti
   await awaitCertifiedPrefix(replica,link,stopped,undefined,undefined,60000,(count,peers)=>{
    if(process.stderr.isTTY&&Date.now()-lastProgressAt>=2000){lastProgressAt=Date.now();process.stderr.write(peers?`Verifying certified history: ${count} records; ${peers} peers\n`:'Waiting for compatible authenticated peers…\n')}
   })
-  const previous=await latestPending(outbox,genesis,account,replica)
+  let gatewaySnapshot:Awaited<ReturnType<Replica['snapshot']>>|undefined
+  if(gateway){if(!replica.tip||!h3GatewayEnabledAt(genesis,replica.tip.index+1n))throw Error('Gateway contract not active on the certified chain');gatewaySnapshot=await freshGatewaySnapshot(replica,link,stopped)}
+  let previous=await latestPending(outbox,genesis,account,replica)
+  if(!gateway&&previous&&!replica.hasCommitted(previous.tx.id)&&replica.tip&&expired(previous.tx,replica.tip.index)){await freshGatewaySnapshot(replica,link,stopped);previous=await latestPending(outbox,genesis,account,replica)}
   let pending:Pending|undefined,generation=0
   const report=(tx:OutboxTx)=>process.stdout.write(tx.method==='transfer'?`finalized: ${tx.id}\ncertified height: ${replica.tip?.index}\namount: ${tx.amount} base units\nrecipient: ${tx.recipient}\n`:`finalized: ${tx.id}\ncertified height: ${replica.tip?.index}\ngateway ${tx.kind}: ${tx.client??tx.from}\nexpiry height: ${tx.expiresAt??'revoked'}\n`)
   let requestedExpiry:bigint|null=null,currentExpiry:bigint|null=null
   if(gateway){
    const height=replica.tip?.index;if(height===undefined||!h3GatewayEnabledAt(genesis,height+1n))throw Error('Gateway contract not active on the certified chain')
-   const registry=(await freshGatewaySnapshot(replica)).gatewayAccess,registration=registry?h3GatewayRegistration(genesis,registry,account,height):undefined
+   const registry=gatewaySnapshot?.gatewayAccess,registration=registry?h3GatewayRegistration(genesis,registry,account,height):undefined
    if(kind==='register'){requestedExpiry=height+H3_GATEWAY_MAX_DURATION;currentExpiry=registration?.expiresAt??null}
    else{const grant=registration?.grants.find(g=>g.client===recipient&&g.expiresAt>height)
     if(kind==='grant'){if(!registration||registration.expiresAt<=height+1n)throw Error('Register or renew your gateway wallet first; registration must remain valid at the next certified height');requestedExpiry=registration.expiresAt;currentExpiry=grant?.expiresAt??null}
@@ -99,7 +108,6 @@ export async function runH3Transfer({options,genesis,replica,link,stopped}:{opti
    }else{
     if(replica.nonce(account)!==previous.tx.nonce-1)throw Error('Previous outbox transfer conflicts with certified nonce; review the signed outbox before spending again')
     if(replica.tip&&expired(previous.tx,replica.tip.index)){
-     await freshGatewaySnapshot(replica)
      generation=previous.generation+1;if(!Number.isSafeInteger(generation))throw Error('H3 outbox generation exhausted')
      process.stdout.write('Previous gateway signature expired at a certified height; retaining it and creating an exclusive new generation.\n')
     }else{

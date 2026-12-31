@@ -7,7 +7,12 @@ import {once} from 'node:events'
 import {mkdtemp,writeFile,rm,realpath} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join,resolve} from 'node:path'
-import {pathToFileURL} from 'node:url'
+import {pathToFileURL,fileURLToPath} from 'node:url'
+import PubSub from '@vandeurenglenn/little-pubsub'
+import {H3PeerReplica} from '../packages/node/src/pq-h3-peer/replica.js'
+import {openH3PeerLink} from '../packages/node/src/pq-h3-peer/link-native.js'
+import {verifiedFreshH3Tip} from '../packages/node/src/pq-h3-peer/link.js'
+import {H3_QUORUM} from '@leofcoin/lib/pq-h3-consensus'
 import {setTimeout as delay} from 'node:timers/promises'
 import Server from '@netpeer/swarm/server'
 import {createPqH3Genesis,encodePqH3Genesis,validatePqH3Genesis} from '@leofcoin/lib/pq-h3-genesis'
@@ -51,23 +56,35 @@ test('real H3 validators activate gateway contract at the certified boundary, gr
  nodes.push(await launch(configs[4]))
  await poll(s=>s.every(x=>x.connected.length===4&&Number(x.tip.index)>=0),'new wallet discovered')
  const candidate=wallets[4],client=wallets[0]
- const register=await signH3GatewayAccess(g,encodeH3UnsignedGatewayAccess({from:candidate.selectedAccount,kind:'register',client:null,expiresAt:100n,nonce:1,timestamp:Date.now()}),candidate),tx=join(temp,'register.bin')
+ const register=await signH3GatewayAccess(g,encodeH3UnsignedGatewayAccess({from:candidate.selectedAccount,kind:'register',client:null,expiresAt:100n,nonce:1,timestamp:1}),candidate),tx=join(temp,'register.bin')
  await writeFile(tx,verifiedH3GatewayAccessBytes(register),{mode:0o600})
  const before=await poll(s=>s.every(x=>Number(x.tip.index)===0),'pre-activation certified state')
  assert(before.every(x=>x.gatewayAccess===undefined),'historic state must not contain gateway field')
  await assert.rejects(nodes[4].call('submit '+tx,'admitted'),/not active/)
- const transfer=await signH3Transfer(g,encodeH3UnsignedTransfer({from:client.selectedAccount,recipient:wallets[1].selectedAccount,amount:1n,nonce:1,timestamp:Date.now()}),client),transferFile=join(temp,'transfer.bin')
+ const transfer=await signH3Transfer(g,encodeH3UnsignedTransfer({from:client.selectedAccount,recipient:wallets[1].selectedAccount,amount:1n,nonce:1,timestamp:1}),client),transferFile=join(temp,'transfer.bin')
  await writeFile(transferFile,verifiedH3TransferBytes(transfer),{mode:0o600});await nodes[0].call('submit '+transferFile,'admitted')
  await poll(s=>s.every(x=>Number(x.tip.index)>=1),'activation boundary predecessor')
  assert.equal((await nodes[4].call('submit '+tx,'admitted')).id,register.id)
  await poll(s=>s.every(x=>x.gatewayAccess?.registrations.some(r=>r.owner===candidate.selectedAccount)),'gateway independently registered')
- const grant=await signH3GatewayAccess(g,encodeH3UnsignedGatewayAccess({from:candidate.selectedAccount,kind:'grant',client:client.selectedAccount,expiresAt:80n,nonce:2,timestamp:Date.now()}),candidate),grantFile=join(temp,'grant.bin')
+ const grant=await signH3GatewayAccess(g,encodeH3UnsignedGatewayAccess({from:candidate.selectedAccount,kind:'grant',client:client.selectedAccount,expiresAt:80n,nonce:2,timestamp:1}),candidate),grantFile=join(temp,'grant.bin')
  await writeFile(grantFile,verifiedH3GatewayAccessBytes(grant),{mode:0o600});await nodes[4].call('submit '+grantFile,'admitted')
  const granted=await poll(s=>s.every(x=>x.gatewayAccess?.registrations.some(r=>r.owner===candidate.selectedAccount&&r.grants.some(g=>g.client===client.selectedAccount))),'certified grant')
  assert(granted.every(x=>x.balances[candidate.selectedAccount]==='1000'),'gateway actions must remain fee-free')
- const unauthorized=await signH3GatewayAccess(g,encodeH3UnsignedGatewayAccess({from:wallets[1].selectedAccount,kind:'grant',client:client.selectedAccount,expiresAt:80n,nonce:1,timestamp:Date.now()}),wallets[1]),unauthorizedFile=join(temp,'unauthorized.bin')
+ // The entire synthetic history deliberately has an old signed block clock.
+ // Live quorum evidence is independent of historical wall timestamps.
+ const previousBus=globalThis.pubsub;globalThis.pubsub=new PubSub();let replica,link
+ try{
+  replica=await H3PeerReplica.open({genesisBytes:artifact,expectedChainId:g.chainId,workerURL:fileURLToPath(import.meta.resolve('@leofcoin/workers/machine-worker'))})
+  link=await openH3PeerLink({replica,genesisBytes:artifact,expectedChainId:g.chainId,stars,allowLoopback:true})
+  const end=Date.now()+25000;let evidence
+  while(Date.now()<end){for(const id of link.peers.slice(0,5))try{await link.syncFrom(id)}catch{};evidence=await link.attestFreshTip();if(evidence)break;await delay(200)}
+  assert(evidence&&verifiedFreshH3Tip(evidence,replica));assert.equal(evidence.expiresAt-evidence.startedAt,45000);assert(!verifiedFreshH3Tip(evidence,{chainId:replica.chainId,tip:replica.tip}));assert.equal(evidence.accounts.length,H3_QUORUM);assert(evidence.accounts.every(a=>initial.some(w=>w.selectedAccount===a)))
+  const snapshot=await replica.snapshot();assert(Date.now()-snapshot.snapshot.lastBlock.timestamp>120000);assert(snapshot.gatewayAccess.registrations.some(r=>r.owner===candidate.selectedAccount&&r.grants.some(v=>v.client===client.selectedAccount)))
+ }finally{await link?.close();replica?.close();globalThis.pubsub=previousBus}
+
+ const unauthorized=await signH3GatewayAccess(g,encodeH3UnsignedGatewayAccess({from:wallets[1].selectedAccount,kind:'grant',client:client.selectedAccount,expiresAt:80n,nonce:1,timestamp:1}),wallets[1]),unauthorizedFile=join(temp,'unauthorized.bin')
  await writeFile(unauthorizedFile,verifiedH3GatewayAccessBytes(unauthorized),{mode:0o600});await assert.rejects(nodes[4].call('submit '+unauthorizedFile,'admitted'),/registration/)
- const revoke=await signH3GatewayAccess(g,encodeH3UnsignedGatewayAccess({from:candidate.selectedAccount,kind:'revoke',client:client.selectedAccount,expiresAt:null,nonce:3,timestamp:Date.now()}),candidate),revokeFile=join(temp,'revoke.bin')
+ const revoke=await signH3GatewayAccess(g,encodeH3UnsignedGatewayAccess({from:candidate.selectedAccount,kind:'revoke',client:client.selectedAccount,expiresAt:null,nonce:3,timestamp:1}),candidate),revokeFile=join(temp,'revoke.bin')
  await writeFile(revokeFile,verifiedH3GatewayAccessBytes(revoke),{mode:0o600});await nodes[4].call('submit '+revokeFile,'admitted')
  const revoked=await poll(s=>s.every(x=>x.gatewayAccess?.registrations.some(r=>r.owner===candidate.selectedAccount&&r.grants.length===0)),'certified revoke')
  const oldPeer=nodes[4].ready.peerId,stopped=once(nodes[4].child,'exit');nodes[4].child.kill('SIGKILL');await stopped

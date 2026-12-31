@@ -16,6 +16,7 @@ import {createPqH3Genesis,encodePqH3Genesis,H3_GATEWAY_ACCESS_POLICY} from '@leo
 import {resolveH3WalletPackageDir} from '@leofcoin/launch-chain/h3-profile'
 import {encodeH3UnsignedGatewayAccess,signH3GatewayAccess,verifiedH3GatewayAccessBytes} from '@leofcoin/lib/pq-h3-gateway-access'
 import {validatePqH3Genesis} from '@leofcoin/lib/pq-h3-genesis'
+import {encodeH3UnsignedTransfer,signH3Transfer,verifiedH3TransferBytes} from '@leofcoin/lib/pq-h3-transactions'
 const run=promisify(execFile),optIn=process.env.LEOFCOIN_TEST_CONTRACT_GATEWAY==='1'
 const wait=async(fn,label,ms=30000)=>{const end=Date.now()+ms;while(Date.now()<end){const result=await fn();if(result)return result;await delay(100)}throw Error('Timeout '+label)}
 function connectProxy(port){return new Promise((resolve,reject)=>{
@@ -23,7 +24,7 @@ function connectProxy(port){return new Promise((resolve,reject)=>{
  const onData=d=>{data=Buffer.concat([data,d]);const i=data.indexOf('\r\n\r\n');if(i<0){if(data.length>8192)socket.destroy();return}clearTimeout(timer);socket.off('data',onData);socket.pause();const rest=data.subarray(i+4);if(rest.length)socket.unshift(rest);resolve({socket,status:data.toString('ascii',0,i).split('\r\n')[0]})}
  socket.on('error',e=>{clearTimeout(timer);reject(e)});socket.once('close',()=>{clearTimeout(timer);reject(Error('Gateway proxy closed before CONNECT'))});socket.on('data',onData);socket.once('connect',()=>socket.write('CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n'))
 })}
-test('ordinary H3 CLI registers wallet grants, discovers exit without routing ID, revokes live HTTPS and replays after restart',{skip:!optIn,timeout:240000},async t=>{
+test('ordinary H3 CLI registers wallet grants, discovers exit without routing ID, revokes live HTTPS and replays after restart',{skip:!optIn,timeout:360000},async t=>{
  const temp=await realpath(await mkdtemp(join(tmpdir(),'lfc-contract-gateway-cli-'))),wallets=[],children=[],sockets=[],validators=[];let star
  const stop=async child=>{if(child.exitCode!==null||child.signalCode!==null)return;const done=once(child,'exit');child.kill('SIGTERM');const timer=setTimeout(()=>child.kill('SIGKILL'),3000);try{await done}finally{clearTimeout(timer)}}
  t.after(async()=>{if(process.env.LEOFCOIN_TEST_GATEWAY_DIAGNOSTICS==='1'){for(const v of validators)if(v.child.exitCode===null&&v.child.signalCode===null)v.child.stdin.write('status\n');await delay(600);for(const v of validators){const rows=v.output().split('\n').flatMap(line=>{try{const data=JSON.parse(line);return data.type==='status'?[{account:data.account,tip:data.tip,connected:data.connected,fatal:data.fatal,registry:data.gatewayAccess}]:[]}catch{return []}});console.log('validator diagnostic',JSON.stringify(rows),v.errors())}}for(const socket of sockets)socket.destroy();for(const child of children)await stop(child);await star?.close();wallets.forEach(w=>w.destroy());await rm(temp,{recursive:true,force:true})})
@@ -39,7 +40,10 @@ test('ordinary H3 CLI registers wallet grants, discovers exit without routing ID
  for(const w of [committee[0],owner,client,stranger]){const root=join(temp,'normal-'+w.selectedAccount);await mkdir(root,{mode:0o700});await writeFile(join(root,'.h3-wallet-password'),password,{mode:0o600});await writeFile(join(root,'h3-wallet.json'),JSON.stringify(await w.exportProfile(password)),{mode:0o600});roots.set(w,root)}
  const args=(w,...cmd)=>[...cmd,'--root',roots.get(w),...flags]
  await assert.rejects(invoke(args(owner,'gateway','register')),/not active/)
+ const transferOutbox=join(roots.get(committee[0]),'h3-transfers'),oldTransfer=await signH3Transfer(validatePqH3Genesis(encodePqH3Genesis(g0),g0.chainId),encodeH3UnsignedTransfer({from:committee[0].selectedAccount,recipient:committee[1].selectedAccount,amount:1n,nonce:1,timestamp:1}),committee[0])
+ await mkdir(transferOutbox,{mode:0o700,recursive:true});await writeFile(join(transferOutbox,'1.signed'),Buffer.from(verifiedH3TransferBytes(oldTransfer)).toString('base64'),{mode:0o600})
  assert.match((await invoke(args(committee[0],'transfer',committee[1].selectedAccount,'1'))).stdout,/finalized:/)
+
  // A still-valid pending request must not be discarded for a different action.
  const validPending=await signH3GatewayAccess(validatePqH3Genesis(encodePqH3Genesis(g0),g0.chainId),encodeH3UnsignedGatewayAccess({from:stranger.selectedAccount,kind:'register',client:null,expiresAt:1024n,nonce:1,timestamp:Date.now()}),stranger),strangerOutbox=join(roots.get(stranger),'h3-transfers'),validBytes=Buffer.from(verifiedH3GatewayAccessBytes(validPending)).toString('base64')
  await mkdir(strangerOutbox,{mode:0o700,recursive:true});await writeFile(join(strangerOutbox,'1.signed'),validBytes,{mode:0o600})
@@ -61,7 +65,25 @@ test('ordinary H3 CLI registers wallet grants, discovers exit without routing ID
  const exit=launch(args(owner,'node','--gateway-exit'));await exit.wait(/Gateway volunteer exit active/,35000)
  let reader=launch(args(client,'node','--gateway-client',owner.selectedAccount));let port=Number((await reader.wait(/local HTTPS proxy: 127\.0\.0\.1:(\d+)/,45000))[1]);assert(port>0)
  const connection=await connectProxy(port);sockets.push(connection.socket);assert.match(connection.status,/200/)
- const tls=tlsConnect({socket:connection.socket,servername:'example.com',rejectUnauthorized:true});sockets.push(tls);await once(tls,'secureConnect');assert(tls.authorized)
+ let tls=tlsConnect({socket:connection.socket,servername:'example.com',rejectUnauthorized:true});sockets.push(tls);await once(tls,'secureConnect');assert(tls.authorized);tls.on('error',()=>{})
+ // Healthy idle heartbeat changes certified tip. Same local gateway role and
+ // proxy port must continue while exact fresh quorum evidence is refreshed.
+ await reader.wait(/verified height: .*synced/,15000)
+ const heights=()=>[...reader.output().matchAll(/verified height: (\d+)/g)].map(m=>Number(m[1])),beforeHeartbeat=Math.max(...heights());assert(Number.isSafeInteger(beforeHeartbeat))
+ await wait(()=>Math.max(...heights())>beforeHeartbeat,'healthy certified idle heartbeat',42000)
+ const afterHeartbeat=await connectProxy(port);sockets.push(afterHeartbeat.socket);assert.match(afterHeartbeat.status,/200/);afterHeartbeat.socket.destroy()
+ assert.equal(reader.child.exitCode,null);assert.equal(exit.child.exitCode,null)
+ // Keep two authenticated live validators and other stale history-serving
+ // observers, but remove a quorum. Old cache sync cannot renew freshness.
+ const paused=validators.slice(0,2),beforeMinorityOutbox=(await readdir(outbox)).sort();for(const v of paused)v.child.kill('SIGSTOP')
+ try{
+  const unsignedInMinority=assert.rejects(invoke(args(owner,'gateway','register','--renew')),/Fresh certified H3 quorum required/);const expiredGrace=delay(51000)
+  await Promise.all([unsignedInMinority,expiredGrace]);assert.deepEqual((await readdir(outbox)).sort(),beforeMinorityOutbox)
+  let stale;try{stale=await connectProxy(port);sockets.push(stale.socket);assert.doesNotMatch(stale.status,/200/)}catch(error){if(stale)throw error}
+  assert.equal(reader.child.exitCode,null);assert.equal(exit.child.exitCode,null)
+ }finally{for(const v of paused)v.child.kill('SIGCONT')}
+ await stop(reader.child);reader=launch(args(client,'node','--gateway-client',owner.selectedAccount));port=Number((await reader.wait(/local HTTPS proxy: 127\.0\.0\.1:(\d+)/,55000))[1]);const recovered=await connectProxy(port);sockets.push(recovered.socket);assert.match(recovered.status,/200/)
+ tls=tlsConnect({socket:recovered.socket,servername:'example.com',rejectUnauthorized:true});sockets.push(tls);await once(tls,'secureConnect');assert(tls.authorized)
  const closed=once(tls,'close');assert.match((await invoke(args(owner,'gateway','revoke',client.selectedAccount))).stdout,/gateway revoke:/)
  await Promise.race([closed,delay(25000).then(()=>{throw Error('Revoked active TLS tunnel remained open')})])
  let denied;try{denied=await connectProxy(port);sockets.push(denied.socket);assert.doesNotMatch(denied.status,/200/)}catch(error){if(denied)throw error}
@@ -72,7 +94,7 @@ test('ordinary H3 CLI registers wallet grants, discovers exit without routing ID
  if(process.env.CHROME_BIN){
   await stop(reader.child);reader=launch(args(client,'node','--gateway-ui','--gateway-chrome',process.env.CHROME_BIN))
   const pairingFile=(await reader.wait(/Browser tab pairing file \(private\): ([^\r\n]+)/))[1],pairing=JSON.parse(await readFile(pairingFile,'utf8')),url=new URL(pairing.pairingUrl),token=url.hash.slice(1),local=url.origin
-  await reader.wait(/verified height: .*synced/,35000)
+  await reader.wait(/Gateway certified quorum: height /,45000)
   const post=async(op,body={})=>fetch(local+'/api/'+op,{method:'POST',headers:{Origin:local,Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),redirect:'error'})
   assert.equal((await post('pair')).status,200)
   const started=await post('start',{gateway:owner.selectedAccount,url:'https://example.com',width:640,height:480});assert.equal(started.status,200)
