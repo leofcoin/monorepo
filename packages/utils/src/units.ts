@@ -81,14 +81,23 @@ export function parseUnits(value: string, unit?: string | Numeric): bigint {
   if (typeof value !== 'string') argument('value must be a string', 'value', value)
   // ethers validates unit aliases/type before parsing and the decimal-range
   // constraint after matching the numeric string. Keep its failure order.
-  const match = value.match(/^(-?)([0-9]*)\.?([0-9]*)$/)
   const decimals = decimalsFor(unit, false)
-  if (!match || match[2].length + match[3].length === 0) argument('invalid FixedNumber string value', 'value', value)
+  const negative = value[0] === '-' ? '-' : '', start = negative ? 1 : 0
+  let dot = -1, digits = 0
+  // Equivalent decimal grammar, without ethers' ambiguous repeated-digit
+  // regex (polynomial backtracking on a long invalid decimal input).
+  for (let i = start; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code >= 48 && code <= 57) digits++
+    else if (code === 46 && dot === -1) dot = i
+    else argument('invalid FixedNumber string value', 'value', value)
+  }
+  if (!digits) argument('invalid FixedNumber string value', 'value', value)
   if (decimals > 80) argument('invalid FixedNumber decimals (too large)', 'format.decimals', decimals)
-  const whole = match[2] || '0'
-  let decimal = match[3] || ''
+  const whole = value.slice(start, dot === -1 ? value.length : dot) || '0'
+  let decimal = dot === -1 ? '' : value.slice(dot + 1)
   while (decimal.length < decimals) decimal += zeros
   if (!/^0*$/.test(decimal.substring(decimals))) fault('too many decimals for format', 'fromString', 'underflow', value)
   decimal = decimal.substring(0, decimals)
-  return checked(BigInt(match[1] + whole + decimal), 'fromString')
+  return checked(BigInt(negative + whole + decimal), 'fromString')
 }
