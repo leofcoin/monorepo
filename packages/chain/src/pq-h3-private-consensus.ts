@@ -6,6 +6,9 @@ import {bytesToHex,hexToBytes} from '@noble/hashes/utils.js'
 import { assertPinnedPqH3Genesis,type PqH3Genesis } from '@leofcoin/lib/pq-h3-genesis'
 import { PQ_H3_ID_PREFIX,PQ_H3_MAX_TRANSACTION_BYTES,PQ_H3_HEIGHT_LIMIT,assertPqH3Id } from '@leofcoin/lib/pq-h3-profile'
 import {h3GatewayActivationHeight,h3GatewayEnabledAt,initializeH3GatewayRegistry,applyH3GatewayAccess} from '@leofcoin/lib/pq-h3-gateway-access'
+import {h3PaymentsActivationHeight,h3PaymentsEnabledAt,h3PaymentTransactionTimeAcceptable,h3PaymentProposalClockAcceptable} from '@leofcoin/lib/pq-h3-payment-policy'
+import {isH3PaymentOperation,initializeH3CertifiedPayments,applyH3CertifiedPayment,advanceH3CertifiedPayments,h3PaymentDebitAccount,assertH3PaymentTransferAllowed} from '@leofcoin/lib/pq-h3-payment-registry'
+import {h3PaymentEscrow} from '@leofcoin/lib/pq-h3-payment-channels'
 import {h3StakeEscrow,type H3Membership,type H3MembershipRoster} from '@leofcoin/lib/pq-h3-validator-admission'
 import { assertPqH3Address } from '@leofcoin/lib/pq-h3-address'
 import { verifyH3Transaction,verifiedH3TransactionBytes,assertH3DeploymentAdmissible,type VerifiedH3Transaction } from '@leofcoin/lib/pq-h3-transactions'
@@ -253,18 +256,34 @@ export class PqH3PrivateConsensus {
   }
   async #refresh(){
     this.#state=await this.#ledger.snapshot()
+    this.#prunePending(Date.now())
+  }
+  #prunePending(wall:number){
     const pool=new H3Pending(),pending=new Map<string,VerifiedH3Transaction>()
-    for(const tx of this.#pending.values())try{this.#checkTx(tx);pool.admit(tx,this.#nonce(tx.from));pending.set(tx.id,tx)}catch{}
+    for(const tx of this.#pending.values())try{this.#checkTx(tx,wall);pool.admit(tx,this.#nonce(tx.from));pending.set(tx.id,tx)}catch{}
     this.#pool=pool;this.#pending=pending
   }
   #nonce(account:string){return this.#state.nonces.find(([a])=>a===account)?.[1]??0}
-  #checkTx(tx:VerifiedH3Transaction){
+  #checkTx(tx:VerifiedH3Transaction,wall=Date.now()){
     verifiedH3TransactionBytes(tx)
     check(tx.chainId===this.#genesis.chainId,'Invalid H3 transaction chain')
     const token=this.#state.snapshot.states[this.#genesis.addresses.nativeToken] as {balances:Record<string,bigint>}
     check(tx.nonce===this.#nonce(tx.from)+1&&tx.dependsOn.every(dep=>this.#state.committed.includes(dep))&&
-      (token.balances[tx.from]??0n)>=tx.amount,'H3 transaction not admissible against current committed state')
+      h3PaymentTransactionTimeAcceptable(this.#genesis,this.#height,tx.timestamp,wall),'H3 transaction not admissible against current committed state')
+    if(isH3PaymentOperation(tx)){
+      check(h3PaymentsEnabledAt(this.#genesis,this.#height),'Native payments not yet active')
+      const previousTime=this.#parent?.block.timestamp??0
+      const candidateTime=Math.max(previousTime+1,wall,tx.timestamp)
+      const state=advanceH3CertifiedPayments(this.#genesis,this.#state.payments??initializeH3CertifiedPayments(this.#genesis,token.balances[h3PaymentEscrow(this.#genesis)]??0n),this.#height,candidateTime,previousTime)
+      const debit=h3PaymentDebitAccount(this.#genesis,state,tx)
+      // Mempool admission is local only. Authoritative execution validates the
+      // exact certified proposal timestamp and spendable owner balance again.
+      applyH3CertifiedPayment(this.#genesis,state,tx,this.#height,candidateTime,debit?token.balances[debit]??0n:0n)
+      return
+    }
+    check((token.balances[tx.from]??0n)>=tx.amount,'H3 transaction not admissible against current committed state')
     if(tx.method==='transfer'){
+      assertH3PaymentTransferAllowed(this.#genesis,this.#height,tx.from,tx.recipient)
       check(tx.to===this.#genesis.addresses.nativeToken&&tx.amount>0n&&tx.amount<=(1n<<256n)-1n&&(!this.#genesis.validatorPolicy||tx.from!==h3StakeEscrow(this.#genesis)&&tx.recipient!==h3StakeEscrow(this.#genesis)),'Invalid restricted H3 transfer')
       assertPqH3Address(tx.recipient)
     }else if(tx.method==='gateway-access'){
@@ -299,10 +318,11 @@ export class PqH3PrivateConsensus {
   }
   #available(){if(this.#closed||this.#fatal)throw new Error(this.#fatal??'H3 private validator closed')}
   async #resetHeight(){
-    await this.#refresh()
     const state=await this.#journal.state()
+    this.#height=state.height
+    await this.#refresh()
     this.#context=await this.#ledger.proofContextAt(state.height)
-    const delay=h3IdleProductionDelay({membership:this.#state.membership,unbondingEpochs:this.#genesis.validatorPolicy?.unbondingEpochs,tip:state.height-1n,scheduledActivations:[h3GatewayActivationHeight(this.#genesis),this.#genesis.chainId===publicChainId?H3_PUBLIC_CHECKPOINT_ACTIVATION_HEIGHT:undefined].filter((v):v is bigint=>v!==undefined),activeGatewayLeases:!!this.#state.gatewayAccess?.registrations.length})
+    const delay=h3IdleProductionDelay({membership:this.#state.membership,unbondingEpochs:this.#genesis.validatorPolicy?.unbondingEpochs,tip:state.height-1n,scheduledActivations:[h3GatewayActivationHeight(this.#genesis),h3PaymentsActivationHeight(this.#genesis),this.#genesis.chainId===publicChainId?H3_PUBLIC_CHECKPOINT_ACTIVATION_HEIGHT:undefined].filter((v):v is bigint=>v!==undefined),activeGatewayLeases:!!this.#state.gatewayAccess?.registrations.length,activePaymentDisputes:!!this.#state.payments?.channels.channels.some(c=>c.closeAt!==null&&c.closeAt>(this.#parent?.block.timestamp??0))})
     this.#nextBlockAt=delay===undefined?Infinity:Date.now()+delay
     this.#height=state.height;this.#round=state.round;this.#votes.clear();this.#proposals.clear();this.#validRemembered.clear();this.#wanted.clear()
     this.#active=this.#height===0n||this.#pending.size>0
@@ -421,7 +441,14 @@ export class PqH3PrivateConsensus {
       verifyH3PrevoteProof(this.#context,this.#scope(id,r),state.valid)
       body=await this.#journal.candidateBody(id,this.#round)
     }else{
-      const txs=h3SelectReadyBatch([...this.#pending.values()],this.#height,new Set(this.#state.committed),a=>this.#nonce(a)),timestamp=h3ProposalTimestamp(this.#parent?.block.timestamp??0,txs)
+      const wall=Date.now(),paymentClock=h3PaymentsEnabledAt(this.#genesis,this.#height)
+      // A mandate can cross a UTC boundary between admission and proposal.
+      // Drop operations no longer executable at this exact candidate clock
+      // before reserving any durable proposal slot.
+      if(paymentClock)this.#prunePending(wall)
+      const txs=h3SelectReadyBatch([...this.#pending.values()],this.#height,new Set(this.#state.committed),a=>this.#nonce(a))
+      const logical=h3ProposalTimestamp(this.#parent?.block.timestamp??0,txs),timestamp=paymentClock?Math.max(logical,wall):logical
+      check(h3PaymentProposalClockAcceptable(this.#genesis,this.#height,timestamp,wall),'H3 payment proposal clock outside certified voting window')
       const block=await signH3Block(this.#context,encodeH3UnsignedBlock(this.#context,{index:this.#height,previousHash:this.#parent?.block.id??'0x0',timestamp,transactionIds:txs.map(v=>v.id),producer:this.#account}),this.#parent,txs,this.#signer)
       body={block:h3BlockBytes(block),round:this.#round,transactions:txs.map(verifiedH3TransactionBytes)}
     }
@@ -438,7 +465,7 @@ export class PqH3PrivateConsensus {
   }
   async #drive(){
     if(!this.#running||this.#fatal||this.#closed||!this.#context.committee.includes(this.#account))return
-    if(this.#genesis.validatorPolicy&&!this.#active&&Date.now()>=this.#nextBlockAt)this.#activate()
+    if(!this.#active&&Date.now()>=this.#nextBlockAt)this.#activate()
     if(await this.#tryCommit())return
     const higher=this.#higher()
     if(higher){await this.#journal.catchUp(higher.round,higher.proof);this.#roundChanges++;this.#active=true;await this.#enterRound(higher.round)}
@@ -453,7 +480,7 @@ export class PqH3PrivateConsensus {
         if(!this.#proposed&&h3DesignatedProposer(this.#context,this.#height,this.#round)===this.#account&&!this.#current())await this.#propose()
         const p=this.#current()
         if(p)try{await this.#vote('prevote',await this.#journal.prevote(p.body))}
-        catch(error){if(!String(error).includes('conflicts with durable round lock'))throw error}
+        catch(error){if(!String(error).includes('conflicts with durable round lock')&&!String(error).includes('payment proposal clock outside certified voting window'))throw error}
         if(this.#step==='propose'&&Date.now()>=this.#deadline)await this.#vote('prevote',await this.#journal.prevoteNil())
       }
     }
@@ -479,7 +506,7 @@ export class PqH3PrivateConsensus {
         if(q&&p)try{
           const proof=createH3PrevoteProof(this.#context,this.#scope(q.id),q.votes.map(v=>v.bytes))
           await this.#vote('precommit',await this.#journal.precommit(p.body,h3PrevoteProofBytes(proof)))
-        }catch(error){if(!String(error).includes('conflicts with durable round lock'))throw error}
+        }catch(error){if(!String(error).includes('conflicts with durable round lock')&&!String(error).includes('payment proposal clock outside certified voting window'))throw error}
         if(this.#step==='prevote'){
           const evidence=this.#evidence('prevote',this.#round)
           if(evidence.length>=3){

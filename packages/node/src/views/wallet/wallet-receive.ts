@@ -4,6 +4,7 @@ import './../../elements/hero.js'
 import * as qrcode from 'qrcode'
 import { write, NFC_SUPPORT } from './../../integrations/nfc.js'
 import { getSelectedNetwork } from '../../network-selection.js'
+import { positivePaymentUnits } from '../../controllers/payment-ui-contract.js'
 import { formatShareableAddress, PQ_NETWORK, PQ_PAYMENT_PREFIX } from '@leofcoin/lib/pq'
 
 type WalletState = {
@@ -63,14 +64,21 @@ export class WalletReceive extends LitElement {
       return
     }
 
-    const network = this.address.startsWith(PQ_PAYMENT_PREFIX) ? PQ_NETWORK : getSelectedNetwork().network
+    const selected=getSelectedNetwork()
+    const network = this.address.startsWith(PQ_PAYMENT_PREFIX) ? PQ_NETWORK : selected.network
+    let amount=this.amount.trim()
+    if (selected.key==='h3'&&amount)try{amount=positivePaymentUnits(amount).toString()}catch{
+      this.requestUrl='';this.requestText='';this.qrCodeDataUrl='';this.qrError='Enter a positive whole H3 test amount, or leave it empty to request an address.'
+      return
+    }
     const params = new URLSearchParams({
       to: this.address,
       protocol: 'url',
       network
     })
 
-    if (this.amount) params.set('amount', this.amount)
+    if (selected.key==='h3'&&selected.chainId) params.set('chainId', selected.chainId)
+    if (amount) params.set('amount', amount)
     if (this.note) params.set('description', this.note)
 
     this.requestUrl = `${new URL(document.baseURI).origin}${
@@ -80,8 +88,9 @@ export class WalletReceive extends LitElement {
       {
         action: 'pay',
         network,
+        ...(selected.key==='h3'&&selected.chainId?{chainId:selected.chainId}:{}),
         to: this.address,
-        amount: this.amount || undefined,
+        amount: amount || undefined,
         description: this.note || undefined,
         protocol: 'json'
       },
@@ -299,8 +308,8 @@ export class WalletReceive extends LitElement {
                     <circle cx="79" cy="75" r="15" fill="var(--md-sys-color-surface-container-high, #29262a)" stroke="currentColor" stroke-width="3"/>
                     <path d="M79 66v18M73 70h9a4 4 0 0 1 0 8h-9" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/>
                   </svg>
-                  <strong>Unlock your wallet to receive</strong>
-                  <span>Your address and payment QR will appear here when the wallet is ready.</span>
+                  <strong>${this.address?'Payment request QR unavailable':'Unlock your wallet to receive'}</strong>
+                  <span>${this.address?'Correct the request details or copy the receive address below.':'Your address and payment QR will appear here when the wallet is ready.'}</span>
                 </div>`}
           </div>
           ${this.qrError ? html`<p class="error" role="alert">${this.qrError}</p>` : ''}
@@ -309,7 +318,7 @@ export class WalletReceive extends LitElement {
 
           <label>Amount <span class="hint">Optional · LFC</span><input
             class="amount"
-            inputmode="decimal"
+            inputmode=${getSelectedNetwork().key==='h3'?'numeric':'decimal'}
             placeholder="Amount (optional)"
             .value=${this.amount}
             @input=${(event: Event) => {
@@ -337,7 +346,7 @@ export class WalletReceive extends LitElement {
             <button ?disabled=${!this.shareSupported || !this.requestUrl} @click=${this.#shareRequest}
               >Share request</button
             >
-            ${NFC_SUPPORT
+            ${NFC_SUPPORT && getSelectedNetwork().key!=='h3'
               ? html`<button aria-label="Share request using NFC" ?disabled=${!this.address} @click=${() => write({ amount: this.amount, to: this.address })}
                   >Share with NFC</button>`
               : ''}

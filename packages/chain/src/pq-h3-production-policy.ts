@@ -5,6 +5,8 @@ import { PQ_H3_MAX_BLOCK_TRANSACTIONS } from '@leofcoin/lib/pq-h3-profile'
 
 export const H3_EPOCH_PROGRESS_MS = 1_000
 export const H3_LEASE_PROGRESS_MS = 30_000
+/** Closing funded channels are real dispute work; no blanket heartbeat. */
+export const H3_DISPUTE_PROGRESS_MS = 60 * 60 * 1000
 
 type Candidate = Readonly<{
   account: string
@@ -27,6 +29,7 @@ export type H3ProductionPolicy = Readonly<{
   scheduledActivations?: readonly bigint[]
   /** Active certified owner registrations or grants, not a local connection count. */
   activeGatewayLeases: boolean
+  activePaymentDisputes?: boolean
 }>
 
 /** Undefined means no idle block is necessary. Transaction admission and recovered
@@ -45,6 +48,7 @@ export function h3IdleProductionDelay(input: H3ProductionPolicy): number | undef
     if(seatCanChange||awaitingUnbond)return H3_EPOCH_PROGRESS_MS
   }
   if(activeGatewayLeases || scheduledActivations?.some(height=>height>tip))return H3_LEASE_PROGRESS_MS
+  if(input.activePaymentDisputes)return H3_DISPUTE_PROGRESS_MS
   return undefined
 }
 

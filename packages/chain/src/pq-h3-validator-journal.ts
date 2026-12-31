@@ -13,6 +13,7 @@ import { PQ_H3_PROFILE,PQ_H3_NETWORK,PQ_H3_SCHEME,PQ_H3_ID_PREFIX,PQ_H3_MAX_TRAN
 import {decodePqH3Address,assertPqH3Address} from '@leofcoin/lib/pq-h3-address'
 import {isH3MembershipRoster,type H3MembershipRoster} from '@leofcoin/lib/pq-h3-validator-admission'
 import { validatePqH3Genesis,type PqH3Genesis } from '@leofcoin/lib/pq-h3-genesis'
+import {h3PaymentProposalClockAcceptable} from '@leofcoin/lib/pq-h3-payment-policy'
 import { H3_MAX_BLOCK_BYTES,H3_MAX_VOTE_BYTES,H3_MAX_BLOCK_TRANSACTIONS,H3_MAX_CERTIFICATE_BYTES,H3_MAX_ROUND_PROPOSAL_BYTES,
   signH3Vote,verifyH3Vote,h3VoteBytes,encodeH3UnsignedVote,inspectH3Vote,inspectH3Block,inspectH3BlockIdentity,
   verifyH3PrevoteProof,h3PrevoteProofBytes,encodeH3UnsignedRoundProposal,signH3RoundProposal,verifyH3RoundProposal,h3RoundProposalBytes,inspectH3UnsignedRoundProposal,
@@ -532,6 +533,12 @@ export class PqH3ValidatorJournal {
     return this.#run(()=>PqH3Ledger.withVerifiedPreview(this.#ledger,body,async(result,tip,context)=>{
       const s=await this.#load(tip,context),proposal=this.#checkProposal(s,body,scope)
       check(result.id===scope.blockId&&permitsH3Prevote(this.#context,proposal,s.locked,s.round),'H3 proposal conflicts with durable round lock')
+      // Gate only a new local prevote; an exact durable decision or verified
+      // valid-round quorum already authenticated the clock at that round.
+      if(proposal.validRound===null&&!s.slots.get(slotName(s.round,'prevote'))){
+        const header=inspectH3Block(this.#context,body.block)
+        check(h3PaymentProposalClockAcceptable(this.#genesis,scope.index,header.timestamp,Date.now()),'H3 payment proposal clock outside certified voting window')
+      }
       await this.#archivePreview(s,scope,body)
       const prepared=await this.#prepare(s,'prevote',scope,this.#phaseUnsigned(scope,'prevote'))
       return this.#publish(prepared.slot,prepared.wire)

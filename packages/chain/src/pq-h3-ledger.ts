@@ -11,7 +11,7 @@ import Store from '@leofcoin/storage/store'
 import BinaryWorker from '@leofcoin/workers/binary-worker'
 import { validatePqH3Genesis, type PqH3Genesis } from '@leofcoin/lib/pq-h3-genesis'
 import { PQ_H3_PROFILE, PQ_H3_ID_PREFIX, PQ_H3_MAX_TRANSACTION_BYTES, PQ_H3_HEIGHT_LIMIT, assertPqH3Id,pqH3ContentId } from '@leofcoin/lib/pq-h3-profile'
-import { H3_MAX_BLOCK_BYTES, H3_MAX_CERTIFICATE_BYTES, H3_MAX_BLOCK_TRANSACTIONS, H3_MAX_ROUND_PROPOSAL_BYTES, inspectH3BlockIdentity,verifyH3CheckpointParent,type VerifiedH3Certificate } from '@leofcoin/lib/pq-h3-consensus'
+import { H3_MAX_BLOCK_BYTES, H3_MAX_CERTIFICATE_BYTES, H3_MAX_BLOCK_TRANSACTIONS, H3_MAX_ROUND_PROPOSAL_BYTES, inspectH3BlockIdentity,inspectH3BlockTimestamp,verifyH3CheckpointParent,type VerifiedH3Certificate } from '@leofcoin/lib/pq-h3-consensus'
 
 export type PqH3LedgerBody={block:Uint8Array;round:bigint;transactions:Uint8Array[]}
 export type PqH3LedgerCommit=PqH3LedgerBody & {certificate:Uint8Array}
@@ -26,14 +26,18 @@ import {h3GatewayEnabledAt,initializeH3GatewayRegistry,applyH3GatewayAccess,adva
 import { advanceH3Membership,applyH3Admission,h3MembershipRoster,initializeH3Membership,isH3MembershipRoster,restoreH3CheckpointMembership,type H3Membership,type H3MembershipRoster } from '@leofcoin/lib/pq-h3-validator-admission'
 import {h3CheckpointChunks,h3CheckpointSigningBytes,createH3CheckpointAnchorFromReplayRecord,h3LocalCheckpointRootId,verifyH3CheckpointCacheBundle,type H3CheckpointAnchor,type H3CheckpointDescriptor} from '@leofcoin/lib/pq-h3-checkpoint'
 import { verifyH3Transaction,assertH3DeploymentAdmissible,type H3PublishedContract } from '@leofcoin/lib/pq-h3-transactions'
+import {h3PaymentsEnabledAt} from '@leofcoin/lib/pq-h3-payment-policy'
+import {h3PaymentEscrow} from '@leofcoin/lib/pq-h3-payment-channels'
+import {replayH3CertifiedPayments,h3CertifiedPaymentsDigest,normalizeH3CertifiedPayments,h3CertifiedPaymentEscrowBalance,isH3PaymentOperation,type H3CertifiedPayments} from '@leofcoin/lib/pq-h3-payment-registry'
 export type PqH3LedgerSnapshot={
   profile:typeof PQ_H3_PROFILE;chainId:string;tip:string;nonces:[string,number][];committed:string[]
   membership?:H3Membership
   contracts?:Record<string,H3PublishedContract>
   gatewayAccess?:H3GatewayRegistry
-  snapshot:{lastBlock:{index:number|bigint;hash:string;previousHash:string};states:Record<string,unknown>;info:Record<string,bigint>}
+  payments?:H3CertifiedPayments
+  snapshot:{lastBlock:{index:number|bigint;hash:string;previousHash:string;timestamp?:number};states:Record<string,unknown>;info:Record<string,bigint>}
 }
-type WorkerSnapshot=Omit<PqH3LedgerSnapshot,'gatewayAccess'>&{gatewayAccessDigest?:Uint8Array}
+type WorkerSnapshot=Omit<PqH3LedgerSnapshot,'gatewayAccess'|'payments'>&{gatewayAccessDigest?:Uint8Array;paymentsDigest?:Uint8Array;paymentEscrowBaseline?:bigint}
 const DB_NAME='h3-ledger'
 const GENESIS_KEY='genesis',CHECKPOINT_KEY='checkpoint:latest:v1'
 const HEIGHT_LIMIT=PQ_H3_HEIGHT_LIMIT
@@ -41,6 +45,21 @@ export const MAX_H3_RECORD_BYTES=256*1024
 const limits={maxBytes:MAX_H3_RECORD_BYTES,maxDepth:8,maxNodes:64}
 const same=(a:Uint8Array,b:Uint8Array)=>a.length===b.length&&a.every((v,i)=>v===b[i])
 const check=(condition:unknown,message:string)=>{if(!condition)throw new Error(message)}
+const MAX_PAYMENT_BALANCE=(1n<<256n)-1n
+function paymentEscrowBalance(genesis:PqH3Genesis,snapshot:Pick<PqH3LedgerSnapshot,'snapshot'>):bigint {
+  const token=snapshot.snapshot?.states?.[genesis.addresses.nativeToken] as {balances?:Record<string,bigint>}|undefined
+  check(token?.balances&&typeof token.balances==='object','Missing native token balances for payment escrow')
+  const escrow=h3PaymentEscrow(genesis),balance=Object.hasOwn(token!.balances!,escrow)?token!.balances![escrow]:0n
+  check(typeof balance==='bigint'&&balance>=0n&&balance<=MAX_PAYMENT_BALANCE,'Invalid certified native payment escrow balance')
+  return balance
+}
+type PaymentContext=Readonly<{baseline:bigint;previousTime:number}>
+function paymentSnapshotMatches(genesis:PqH3Genesis,state:H3CertifiedPayments|undefined,snapshot:WorkerSnapshot,height:bigint){
+  check(h3PaymentsEnabledAt(genesis,height)===!!state&&!Object.hasOwn(snapshot,'payments'),'H3 independent native payment activation mismatch')
+  check(state?snapshot.paymentsDigest instanceof Uint8Array&&same(snapshot.paymentsDigest,h3CertifiedPaymentsDigest(genesis,state))&&
+    snapshot.paymentEscrowBaseline===state.escrowBaseline&&paymentEscrowBalance(genesis,snapshot)===h3CertifiedPaymentEscrowBalance(state):
+    !Object.hasOwn(snapshot,'paymentsDigest')&&!Object.hasOwn(snapshot,'paymentEscrowBaseline'),'H3 independent native payment replay or escrow mismatch')
+}
 const exact=(value:unknown,keys:readonly string[])=>!!value&&typeof value==='object'&&!Array.isArray(value)&&
   Object.keys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key))
 function bounded(value:unknown,limit:number):Uint8Array {
@@ -179,6 +198,8 @@ export class PqH3Ledger {
   #worker:H3Worker
   #membership:H3Membership|undefined
   #gatewayAccess:H3GatewayRegistry|undefined
+  #payments:H3CertifiedPayments|undefined
+  #paymentsTimestamp:number|undefined
   #contracts:Readonly<Record<string,H3PublishedContract>>|undefined
   #epochs=new Map<bigint,H3Membership>()
   #records:(PqH3LedgerTip & {receipt:Uint8Array})[]=[]
@@ -215,23 +236,40 @@ export class PqH3Ledger {
       return ledger
     }catch(error){worker?.close();try{await store.db?.close()}catch{};throw error}
   }
-  #advanceMembership(record:ReturnType<typeof makeRecord>){
+  async #paymentContext(index:bigint):Promise<PaymentContext|undefined>{
+    if(!h3PaymentsEnabledAt(this.#genesis,index))return undefined
+    // Capture the actual pre-activation native escrow before executing the
+    // first active block; never treat old unassigned deposits as channel funds.
+    const baseline=this.#payments?.escrowBaseline??paymentEscrowBalance(this.#genesis,await this.#snapshot())
+    const previousTime=this.#paymentsTimestamp??(index>0n?inspectH3BlockTimestamp(this.#genesis,(await this.#readStored(index-1n)).input.block):0)
+    return {baseline,previousTime}
+  }
+  #advanceMembership(record:ReturnType<typeof makeRecord>,paymentContext?:PaymentContext){
     const index=record.tip.index
     const gatewayEnabled=h3GatewayEnabledAt(this.#genesis,index)
-    if(!this.#membership&&!this.#contracts&&!gatewayEnabled)return
+    const paymentsEnabled=h3PaymentsEnabledAt(this.#genesis,index)
+    if(!this.#membership&&!this.#contracts&&!gatewayEnabled&&!paymentsEnabled)return
     let next=this.#membership,registry=this.#contracts,gateway=gatewayEnabled?this.#gatewayAccess??initializeH3GatewayRegistry(this.#genesis):undefined
+    const transactions=record.input.transactions.map(raw=>verifyH3Transaction(this.#genesis,raw))
+    const paymentTimestamp=paymentsEnabled?inspectH3BlockTimestamp(this.#genesis,record.input.block):undefined
+    check(!paymentsEnabled||paymentContext!==undefined,'Missing independent certified payment context')
+    // Worker independently executed actual balances; derive the same ordered
+    // registry transition and certified clock without trusting worker state.
+    const payments=paymentsEnabled?replayH3CertifiedPayments(this.#genesis,this.#payments,transactions,index,paymentTimestamp!,paymentContext!.previousTime,paymentContext!.baseline):undefined
     if(next&&!this.#epochs.has(next.epoch))this.#epochs.set(next.epoch,next)
-    for(const raw of record.input.transactions){
-      const tx=verifyH3Transaction(this.#genesis,raw)
+    for(const tx of transactions){
       // The independent native execution worker already checked spendable
       // balances atomically. This local replay derives only the proof context.
       if(tx.method==='validator-admission'){check(next,'Missing H3 admission state');next=applyH3Admission(this.#genesis,next!,tx,(1n<<256n)-1n).membership}
+      else if(isH3PaymentOperation(tx)){check(paymentsEnabled,'Unexpected preactivation native payment operation')}
       else if(tx.method==='gateway-access'){if(!gateway)throw Error('Missing active H3 gateway registry');gateway=applyH3GatewayAccess(this.#genesis,gateway,tx,index)}
       else if(tx.method==='deploy-contract'){check(registry,'Missing H3 contract registry');assertH3DeploymentAdmissible(this.#genesis,tx,registry!,1n);registry=Object.freeze({...registry,[tx.contract.address]:tx.contract})}
     }
     if(next)this.#membership=advanceH3Membership(this.#genesis,next,index)
     this.#contracts=registry
     this.#gatewayAccess=gateway?advanceH3GatewayRegistry(this.#genesis,gateway,index):undefined
+    this.#payments=payments
+    this.#paymentsTimestamp=paymentTimestamp
   }
   #contextAt(height:bigint):PqH3Genesis|H3MembershipRoster{
     const next=BigInt(this.#records.length)
@@ -261,7 +299,7 @@ export class PqH3Ledger {
     let missingReceipt:{key:string;bytes:Uint8Array}|undefined,seenReceipts=0n
     if(blocks&&h3LocalCheckpointRootId(this.#genesis)&&await this.#store.has(CHECKPOINT_KEY)){
       try{await this.#restoreCheckpoint(await this.#store.get(CHECKPOINT_KEY),blocks);seenReceipts=BigInt(this.#records.length)}catch{
-        this.#worker.close();this.#worker=await H3Worker.start(genesisBytes,this.#chainId);this.#records=[];this.#epochs.clear();this.#checkpointParent=undefined;this.#checkpointBundle=undefined;this.#membership=this.#genesis.validatorPolicy?initializeH3Membership(this.#genesis):undefined;this.#contracts=this.#genesis.contractPolicy?Object.freeze({}):undefined;this.#gatewayAccess=undefined
+        this.#worker.close();this.#worker=await H3Worker.start(genesisBytes,this.#chainId);this.#records=[];this.#epochs.clear();this.#checkpointParent=undefined;this.#checkpointBundle=undefined;this.#membership=this.#genesis.validatorPolicy?initializeH3Membership(this.#genesis):undefined;this.#contracts=this.#genesis.contractPolicy?Object.freeze({}):undefined;this.#gatewayAccess=undefined;this.#payments=undefined;this.#paymentsTimestamp=undefined
       }
     }
     for(let index=BigInt(this.#records.length);index<blocks;index++){
@@ -271,9 +309,10 @@ export class PqH3Ledger {
       const receiptPresent=await this.#store.has(receiptKey)
       if(receiptPresent){check(same(await this.#store.get(receiptKey),record.receipt),'Corrupt H3 durable receipt');seenReceipts++}
       else check(index===blocks-1n,'Missing H3 durable receipt before later block')
+      const paymentContext=await this.#paymentContext(index)
       matchResult(await this.#worker.request('applyH3',record.input),record.tip,record.input.transactions.length)
       if(!receiptPresent)missingReceipt={key:receiptKey,bytes:record.receipt}
-      this.#advanceMembership(record)
+      this.#advanceMembership(record,paymentContext)
       this.#records.push({...record.tip,receipt:Uint8Array.from(record.receipt)})
     }
     check(seenReceipts===receipts,'Unknown H3 orphan receipt')
@@ -304,7 +343,7 @@ export class PqH3Ledger {
     check(same(encodeValue(prior),encodeValue(membership)),'Checkpoint historic membership mismatch')
     await this.#worker.request('beginH3CheckpointImport',{root:bundle.root});for(const certificate of bundle.proofs)await this.#worker.request('advanceH3CheckpointImport',{certificate});for(const chunk of bundle.chunks)await this.#worker.request('appendH3CheckpointChunk',{chunk})
     const ack=await this.#worker.request('restoreH3Checkpoint',{record:target.input}) as any;check(ack?.id===proof.blockId&&ack.index===height&&ack.restored===true,'Checkpoint restore worker acknowledgement mismatch')
-    this.#records=records;this.#epochs=epochs;this.#membership=membership;this.#contracts=state.contracts;this.#gatewayAccess=state.gatewayAccess;this.#checkpointParent=parent;this.#checkpointBundle=bundle
+    this.#records=records;this.#epochs=epochs;this.#membership=membership;this.#contracts=state.contracts;this.#gatewayAccess=state.gatewayAccess;this.#payments=h3PaymentsEnabledAt(this.#genesis,height)?normalizeH3CertifiedPayments(this.#genesis,state.payments!):undefined;check(!!this.#payments===Object.hasOwn(state,'payments'),'Checkpoint native payment activation mismatch');this.#paymentsTimestamp=this.#payments?parent.block.timestamp:undefined;this.#checkpointParent=parent;this.#checkpointBundle=bundle
     check(same(encodeValue(await this.#snapshot(),{maxBytes:64*1024*1024,maxDepth:32,maxNodes:2000000}),authenticated.raw),'Checkpoint ledger state mismatch')
   }
   /** Real current ledger state must independently match the entire sidecar
@@ -340,11 +379,22 @@ export class PqH3Ledger {
     check(this.#membership?same(encodeValue(this.#membership),encodeValue(snapshot.membership)):snapshot.membership===undefined,'H3 independent membership replay mismatch')
     check(this.#contracts?same(encodeValue(this.#contracts),encodeValue(snapshot.contracts)):snapshot.contracts===undefined,'H3 independent contract replay mismatch')
     check(!Object.hasOwn(snapshot,'gatewayAccess')&&(this.#gatewayAccess?snapshot.gatewayAccessDigest instanceof Uint8Array&&same(h3GatewayRegistryDigest(this.#genesis,this.#gatewayAccess),snapshot.gatewayAccessDigest):!Object.hasOwn(snapshot,'gatewayAccessDigest')),'H3 independent gateway replay mismatch')
+    paymentSnapshotMatches(this.#genesis,this.#payments,snapshot,tip.index)
+    // Keep preactivation snapshot schema and field ordering byte-for-byte unchanged.
+    if(this.#payments){
+      const {gatewayAccessDigest,paymentsDigest,paymentEscrowBaseline,...rest}=snapshot
+      return {...rest,...(this.#gatewayAccess?{gatewayAccess:this.#gatewayAccess}:{}),payments:this.#payments}
+    }
     if(this.#gatewayAccess){const {gatewayAccessDigest,...rest}=snapshot;return {...rest,gatewayAccess:this.#gatewayAccess}}
     return snapshot
   }
   async #snapshotBytes(){
-    const snap=await this.#snapshot();if(!snap.gatewayAccess)return encodeValue(snap)
+    const snap=await this.#snapshot()
+    if(snap.payments){
+      const {gatewayAccess,payments,...rest}=snap
+      return encodeValue({...rest,...(gatewayAccess?{gatewayAccessDigest:h3GatewayRegistryDigest(this.#genesis,gatewayAccess)}:{}),paymentsDigest:h3CertifiedPaymentsDigest(this.#genesis,payments),paymentEscrowBaseline:payments.escrowBaseline})
+    }
+    if(!snap.gatewayAccess)return encodeValue(snap)
     const {gatewayAccess,...rest}=snap;return encodeValue({...rest,gatewayAccessDigest:h3GatewayRegistryDigest(this.#genesis,gatewayAccess)})
   }
   snapshot(){return this.#run(async()=>{try{return await this.#snapshot()}catch(error){this.#poison();throw error}})}
@@ -430,16 +480,33 @@ export class PqH3Ledger {
       const cached=this.#checkpointBundle&&this.#checkpointBundle.proof.height<height?this.#checkpointBundle:undefined
       return {context:context as H3MembershipRoster,post:post as H3MembershipRoster,membership:membership!,blockId:this.#records[Number(height)].id,cached}
     })
-    const worker=await H3Worker.start(this.#genesisBytes,this.#chainId);let from=0n,gateway:H3GatewayRegistry|undefined
+    const worker=await H3Worker.start(this.#genesisBytes,this.#chainId);let from=0n,gateway:H3GatewayRegistry|undefined,payments:H3CertifiedPayments|undefined,paymentTimestamp:number|undefined
     try{
-      if(captured.cached){const b=captured.cached;await worker.request('beginH3CheckpointImport',{root:b.root});for(const certificate of b.proofs)await worker.request('advanceH3CheckpointImport',{certificate});for(const chunk of b.chunks)await worker.request('appendH3CheckpointChunk',{chunk});const ack=await worker.request('restoreH3Checkpoint',{record:await this.record(b.proof.height)}) as any;check(ack?.id===b.proof.blockId&&ack.index===b.proof.height&&ack.restored===true,'Historical checkpoint prior restore failed');from=b.proof.height+1n;gateway=(b.authenticated.state as PqH3LedgerSnapshot).gatewayAccess}
+      if(captured.cached){const b=captured.cached;await worker.request('beginH3CheckpointImport',{root:b.root});for(const certificate of b.proofs)await worker.request('advanceH3CheckpointImport',{certificate});for(const chunk of b.chunks)await worker.request('appendH3CheckpointChunk',{chunk});const ack=await worker.request('restoreH3Checkpoint',{record:await this.record(b.proof.height)}) as any;check(ack?.id===b.proof.blockId&&ack.index===b.proof.height&&ack.restored===true,'Historical checkpoint prior restore failed');from=b.proof.height+1n;gateway=(b.authenticated.state as PqH3LedgerSnapshot).gatewayAccess;const cachedState=b.authenticated.state as PqH3LedgerSnapshot;payments=h3PaymentsEnabledAt(this.#genesis,b.proof.height)?normalizeH3CertifiedPayments(this.#genesis,cachedState.payments!):undefined;check(!!payments===Object.hasOwn(cachedState,'payments'),'Historical checkpoint native payment activation mismatch');paymentTimestamp=payments?inspectH3BlockTimestamp(this.#genesis,(await this.record(b.proof.height)).block):undefined}
       for(let i=from;i<=height;i++){
-        const record=await this.record(i),expected=blockIdentity(this.#genesis,record.block);matchResult(await worker.request('applyH3',record),expected,record.transactions.length)
+        const record=await this.record(i),expected=blockIdentity(this.#genesis,record.block)
+        let paymentContext:PaymentContext|undefined
+        if(h3PaymentsEnabledAt(this.#genesis,i)){
+          let baseline=payments?.escrowBaseline
+          if(baseline===undefined){
+            const prior=await worker.request('snapshotH3') as WorkerSnapshot
+            check(prior.chainId===this.#chainId&&prior.profile===PQ_H3_PROFILE&&BigInt(prior.snapshot.lastBlock.index)===i-1n,'Historical payment escrow baseline scope mismatch')
+            paymentSnapshotMatches(this.#genesis,undefined,prior,i-1n)
+            baseline=paymentEscrowBalance(this.#genesis,prior)
+          }
+          paymentContext={baseline,previousTime:paymentTimestamp??(i>0n?inspectH3BlockTimestamp(this.#genesis,(await this.record(i-1n)).block):0)}
+        }
+        matchResult(await worker.request('applyH3',record),expected,record.transactions.length)
+        if(paymentContext){
+          paymentTimestamp=inspectH3BlockTimestamp(this.#genesis,record.block)
+          payments=replayH3CertifiedPayments(this.#genesis,payments,record.transactions.map(raw=>verifyH3Transaction(this.#genesis,raw)),i,paymentTimestamp,paymentContext.previousTime,paymentContext.baseline)
+        }
         if(h3GatewayEnabledAt(this.#genesis,i)){gateway??=initializeH3GatewayRegistry(this.#genesis);for(const raw of record.transactions){const tx=verifyH3Transaction(this.#genesis,raw);if(tx.method==='gateway-access')gateway=applyH3GatewayAccess(this.#genesis,gateway,tx,i)}gateway=advanceH3GatewayRegistry(this.#genesis,gateway,i)}
       }
-      const snapshot=await worker.request('snapshotH3') as WorkerSnapshot,{gatewayAccessDigest,...rest}=snapshot
+      const snapshot=await worker.request('snapshotH3') as WorkerSnapshot,{gatewayAccessDigest,paymentsDigest,paymentEscrowBaseline,...rest}=snapshot
       check(snapshot.tip===captured.blockId&&snapshot.chainId===this.#chainId&&same(encodeValue(snapshot.membership),encodeValue(captured.membership))&&(!gateway?gatewayAccessDigest===undefined:gatewayAccessDigest instanceof Uint8Array&&same(gatewayAccessDigest,h3GatewayRegistryDigest(this.#genesis,gateway))),'Historical worker reconstructed unexpected state')
-      const chunks=h3CheckpointChunks(encodeValue(gateway?{...rest,gatewayAccess:gateway}:rest,{maxBytes:64*1024*1024,maxDepth:32,maxNodes:2000000})),descriptor=Object.freeze({height,blockId:captured.blockId,nextKeys:Object.freeze(captured.post.committee.map(a=>captured.post.committeeKeys[a])),state:chunks.manifest}),unsigned=h3CheckpointSigningBytes(anchor,descriptor)
+      paymentSnapshotMatches(this.#genesis,payments,snapshot,height)
+      const chunks=h3CheckpointChunks(encodeValue({...rest,...(gateway?{gatewayAccess:gateway}:{}),...(payments?{payments}:{})},{maxBytes:64*1024*1024,maxDepth:32,maxNodes:2000000})),descriptor=Object.freeze({height,blockId:captured.blockId,nextKeys:Object.freeze(captured.post.committee.map(a=>captured.post.committeeKeys[a])),state:chunks.manifest}),unsigned=h3CheckpointSigningBytes(anchor,descriptor)
       const prepared=Object.freeze({height,blockId:captured.blockId,anchorId:anchor.id});preparedCheckpoints.set(prepared,{ledger:this,anchor,value:{descriptor,unsigned,context:captured.context,chunks}});return prepared
     }finally{worker.close()}
   }
@@ -464,8 +531,8 @@ export class PqH3Ledger {
         return {...record.tip,transactions:record.input.transactions.length}
       }
       check(index===BigInt(this.#records.length),'H3 durable block must extend contiguous tip')
-      let before:Uint8Array
-      try{before=await this.#snapshotBytes()}catch(error){this.#poison();throw error}
+      let before:Uint8Array,paymentContext:PaymentContext|undefined
+      try{before=await this.#snapshotBytes();paymentContext=await this.#paymentContext(index)}catch(error){this.#poison();throw error}
       let result:PqH3LedgerResult
       try{result=matchResult(await this.#worker.request('applyH3',record.input),record.tip,record.input.transactions.length)}
       catch(error){
@@ -477,8 +544,8 @@ export class PqH3Ledger {
       try{
         await this.#store.reserveUnique(key,record.bytes)
         await this.#store.reserveUnique(receipt,record.receipt)
-        this.#advanceMembership(record)
-      this.#records.push({...record.tip,receipt:Uint8Array.from(record.receipt)})
+        this.#advanceMembership(record,paymentContext)
+        this.#records.push({...record.tip,receipt:Uint8Array.from(record.receipt)})
         await this.#snapshot()
         return result
       }catch(error){this.#poison();throw error}

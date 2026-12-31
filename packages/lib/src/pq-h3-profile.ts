@@ -41,7 +41,7 @@ export function pqH3ContentId(kind: PqH3Kind, bytes: Uint8Array, chainId?: strin
 export const PQ_H3_SCHEME = 'ML-DSA-87:pure:h3-research:v1'
 export const PQ_H3_MAX_TRANSACTION_BYTES = 16 * 1024
 export const PQ_H3_MAX_BLOCK_TRANSACTIONS = 8
-const signaturePurposes = ['transaction','producer','proposal','prevote','precommit','round-proposal','checkpoint'] as const
+const signaturePurposes = ['transaction','producer','proposal','prevote','precommit','round-proposal','checkpoint','payment-channel'] as const
 export type PqH3SignaturePurpose = typeof signaturePurposes[number]
 
 /** Full pure ML-DSA message preimage; caller validates the inner message. */

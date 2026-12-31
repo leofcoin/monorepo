@@ -109,6 +109,14 @@ export function inspectH3BlockIdentity(genesis:PqH3Genesis,input:Uint8Array):Rea
  check((h[1]===0n)===(previousHash==='0x0')&&new Set(ids).size===ids.length&&same(encodeValue(h,limits(H3_MAX_BLOCK_BYTES)),unsigned)&&same(encodeValue(['h3-signed-block:v1',unsigned,sig],limits(H3_MAX_BLOCK_BYTES)),wire),'Noncanonical H3 admission block')
  return Object.freeze({index:h[1],previousHash,id:pqH3ContentId('block',wire,genesis.chainId)})
 }
+/** Canonical structural time only. Never grants authority; use solely after
+ * independent verified worker execution/proof or in a live verified proposal. */
+export function inspectH3BlockTimestamp(genesis:PqH3Genesis,input:Uint8Array):number{
+ inspectH3BlockIdentity(genesis,input)
+ const signed=decodeValue(bytes(input,H3_MAX_BLOCK_BYTES),limits(H3_MAX_BLOCK_BYTES))
+ const header=decodeValue(bytes(signed[1],H3_MAX_BLOCK_BYTES),limits(H3_MAX_BLOCK_BYTES))
+ return header[3] as number
+}
 export function verifyH3Block(genesis:H3ProofContext,input:Uint8Array,parent:VerifiedH3Certificate|null,txs:readonly VerifiedH3Transaction[]):VerifiedH3Block{
  const {wire,unsigned,sig,h}=parseH3SignedBlock(genesis,input)
  validateBody(genesis,h,parent,txs);verifyH3RosterSignature(genesis,h.producer,'producer',unsigned,sig)

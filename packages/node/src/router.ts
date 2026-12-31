@@ -10,7 +10,7 @@ export interface Selectable extends HTMLElement {
 
 const queryFields: Record<string, string[]> = {
   chat: ['invite'],
-  'wallet/pay': ['to', 'amount', 'description', 'protocol', 'network', 'networkName'],
+  'wallet/pay': ['to', 'amount', 'description', 'protocol', 'network', 'networkName', 'chainId'],
   'explorer/block': ['selected', 'index'],
   'explorer/transaction': ['selected', 'blockIndex', 'blockHash'],
   'explorer/account': ['address'],

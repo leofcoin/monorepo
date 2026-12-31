@@ -40,6 +40,7 @@ export declare class PqH3PrivateConsensus {
     submit(bytes: Uint8Array): Promise<string>;
     start(): void;
     receive(from: string, input: Uint8Array): Promise<void>;
+    attestCurrentTip<T>(index:bigint,id:string,prove:()=>Promise<T>):Promise<T>;
     status(): Promise<{
         chainId: string;
         account: string;

@@ -43,7 +43,7 @@ test('normal H3 operator discovers new validator via existing authenticated Swar
  let OldWallet=PqH3Wallet
  if(oldCli){
   assert.equal(JSON.parse(await readFile(join(oldDir,'package.json'),'utf8')).version,'9.0.0')
-  assert.equal(JSON.parse(await readFile(join(walletDir,'package.json'),'utf8')).version,'10.1.0')
+  assert.equal(JSON.parse(await readFile(join(walletDir,'package.json'),'utf8')).version,'10.2.0')
   OldWallet=(await import(pathToFileURL(join(oldDir,'exports/pq-h3-wallet.js')).href)).PqH3Wallet
  }
  for(let i=0;i<5;i++){const seed=randomBytes(64);wallets.push((i%2===1?OldWallet:PqH3Wallet).fromSeed(seed,0));seed.fill(0)}

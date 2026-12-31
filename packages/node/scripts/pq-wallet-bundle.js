@@ -16,14 +16,14 @@ export async function resolvePqWalletEntry({ required = false, packageDir = proc
     try { entry = fileURLToPath(import.meta.resolve('@leofcoin/multi-wallet/pq-h3')) }
     catch (error) {
       if (!['ERR_MODULE_NOT_FOUND','ERR_PACKAGE_PATH_NOT_EXPORTED'].includes(error?.code)) throw error
-      if (required) throw new Error('Install the exact @leofcoin/multi-wallet@10.1.0 dependency with npm install or npm ci', { cause: error })
+      if (required) throw new Error('Install the exact @leofcoin/multi-wallet@10.2.0 dependency with npm install or npm ci', { cause: error })
       return undefined
     }
     packageDir = dirname(dirname(await realpath(entry)))
   }
   const directory = await realpath(packageDir)
   const metadata = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'))
-  if (metadata.name !== '@leofcoin/multi-wallet' || metadata.version !== '10.1.0' ||
+  if (metadata.name !== '@leofcoin/multi-wallet' || metadata.version !== '10.2.0' ||
       metadata.exports?.['./pq-h3']?.import !== './exports/pq-h3-wallet.js')
     throw new Error('An exact @leofcoin/multi-wallet H3 build is required')
   const entry = join(directory, 'exports/pq-h3-wallet.js')

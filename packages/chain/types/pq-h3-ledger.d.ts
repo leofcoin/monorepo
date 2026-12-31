@@ -1,4 +1,7 @@
 import type {H3CheckpointAnchor,H3CheckpointDescriptor,h3CheckpointChunks,verifyH3CheckpointCacheBundle} from '@leofcoin/lib/pq-h3-checkpoint';
+import type {H3CertifiedPayments} from '@leofcoin/lib/pq-h3-payment-registry';
+import type {H3GatewayRegistry} from '@leofcoin/lib/pq-h3-gateway-access';
+import type {H3PublishedContract} from '@leofcoin/lib/pq-h3-transactions';
 import type {VerifiedH3Certificate} from '@leofcoin/lib/pq-h3-consensus';
 import type { H3Membership,H3MembershipRoster } from '@leofcoin/lib/pq-h3-validator-admission';
 import { type PqH3Genesis } from '@leofcoin/lib/pq-h3-genesis';
@@ -34,11 +37,15 @@ export type PqH3LedgerSnapshot = {
     nonces: [string, number][];
     committed: string[];
     membership?: H3Membership;
+    contracts?: Record<string,H3PublishedContract>;
+    gatewayAccess?: H3GatewayRegistry;
+    payments?: H3CertifiedPayments;
     snapshot: {
         lastBlock: {
             index: number | bigint;
             hash: string;
             previousHash: string;
+            timestamp?: number;
         };
         states: Record<string, unknown>;
         info: Record<string, bigint>;
