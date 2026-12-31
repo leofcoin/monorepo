@@ -563,6 +563,17 @@ export class PqH3PrivateConsensus {
       }finally{this.#incoming--}
     })
   }
+  /** A freshness signature must be serialized with voting and durable state.
+   * A validator that has locked a possible next certificate cannot attest
+   * the parent as current, even before seeing that certificate itself. */
+  attestCurrentTip<T>(index:bigint,id:string,prove:()=>Promise<T>):Promise<T>{
+    return this.#run(async()=>{
+      this.#available();check(this.#running&&this.#context.committee.includes(this.#account),'Inactive H3 freshness signer')
+      const tip=await this.#ledger.tip(),journal=await this.#journal.state()
+      check(tip.index===index&&tip.id===id&&journal.height===index+1n&&journal.parent===id&&!journal.locked&&!journal.valid,'H3 tip not currently attestable')
+      return await prove()
+    })
+  }
   status(){
     return this.#run(async()=>({chainId:this.#genesis.chainId,account:this.#account,tip:await this.#ledger.tip(),round:this.#round,step:this.#step,
       pending:this.#pending.size,active:this.#active,...(this.#genesis.validatorPolicy?{validatorActive:this.#context.committee.includes(this.#account)}:{}),fatal:this.#fatal,received:this.#received,sent:this.#sent,rejected:this.#rejected,

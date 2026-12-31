@@ -61,7 +61,7 @@ class DedicatedWorker {
  }
 }
 export class H3PeerReplica {
- #genesis;#worker;#membership;#contracts;#gatewayAccess;#epochs=new Map();#recordHashes=new Map();#count=0;#storage;#committed=new Set();#nonces=new Map();#tip=null;#closed=false;#busy=false
+ #genesis;#worker;#membership;#contracts;#gatewayAccess;#gatewayView;#epochs=new Map();#recordHashes=new Map();#count=0;#storage;#committed=new Set();#nonces=new Map();#tip=null;#closed=false;#busy=false
  constructor(token){if(token!==INTERNAL)throw Error('Create replica through the dedicated initializer')}
  static async open({genesisBytes,expectedChainId,workerURL,recordStorage}){
   return H3PeerReplica.#open({genesisBytes,expectedChainId,workerURL,recordStorage})
@@ -89,10 +89,12 @@ export class H3PeerReplica {
  get chainId(){return this.#genesis.chainId}
  get tip(){return this.#tip?Object.freeze({...this.#tip}):null}
  get count(){return this.#count}
+ get closed(){return this.#closed}
+ gatewayState(){return this.#closed?undefined:this.#gatewayView}
  proofContextAt(index){
-  if(typeof index!=='bigint'||index<0n||index>=BigInt(this.#count))throw Error('H3 roster outside verified prefix')
+  if(typeof index!=='bigint'||index<0n||index>BigInt(this.#count))throw Error('H3 roster outside verified prefix')
   if(!this.#membership)return this.#genesis
-  const state=this.#epochs.get(index/BigInt(this.#genesis.validatorPolicy.epochBlocks));if(!state)throw Error('Missing H3 certified epoch context')
+  const state=index===BigInt(this.#count)?this.#membership:this.#epochs.get(index/BigInt(this.#genesis.validatorPolicy.epochBlocks));if(!state)throw Error('Missing H3 certified epoch context')
   return h3MembershipRoster(this.#genesis,state,index)
  }
  hasCommitted(id){return this.#committed.has(id)}
@@ -140,7 +142,7 @@ export class H3PeerReplica {
     this.#gatewayAccess=next
    }
    if(persist)await this.#storage.append(this.#count,parsed.bytes)
-   this.#recordHashes.set(this.#count++,sha3_512(parsed.bytes));for(const tx of transfers){this.#committed.add(tx.id);this.#nonces.set(tx.from,tx.nonce)}this.#tip={index:parsed.index,id:parsed.id};return this.tip
+   this.#recordHashes.set(this.#count++,sha3_512(parsed.bytes));for(const tx of transfers){this.#committed.add(tx.id);this.#nonces.set(tx.from,tx.nonce)}this.#tip={index:parsed.index,id:parsed.id};this.#gatewayView=this.#gatewayAccess?Object.freeze({chainId:this.#genesis.chainId,index:parsed.index,id:parsed.id,registry:this.#gatewayAccess}):undefined;return this.tip
   }catch(e){this.close();throw e}finally{this.#busy=false}
  }
  async snapshot(){if(this.#closed||this.#busy)throw Error('Replica closed or busy');try{const result=await this.#worker.request('snapshotH3');if(result?.chainId!==this.#genesis.chainId||result?.tip!==(this.#tip?.id??'0x0')||(this.#contracts?!same(encodeValue(result.contracts),encodeValue(this.#contracts)):result.contracts!==undefined)||Object.hasOwn(result,'gatewayAccess')||(this.#gatewayAccess?!(result.gatewayAccessDigest instanceof Uint8Array)||!same(result.gatewayAccessDigest,h3GatewayRegistryDigest(this.#genesis,this.#gatewayAccess)):Object.hasOwn(result,'gatewayAccessDigest')))throw Error('Unexpected H3 snapshot');if(this.#gatewayAccess){const {gatewayAccessDigest,...rest}=result;return {...rest,gatewayAccess:this.#gatewayAccess}}return result}catch(error){this.close();throw error}}

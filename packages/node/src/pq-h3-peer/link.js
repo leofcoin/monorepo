@@ -4,7 +4,10 @@
  * the complete certified prefix. */
 import {verifyH3Transaction} from '@leofcoin/lib/pq-h3-transactions'
 import {validatePqH3Genesis} from '@leofcoin/lib/pq-h3-genesis'
-import {makeH3PeerProof,verifyH3PeerProof,H3_PEER_PROOF_BYTES} from './validator-auth.js'
+import {makeH3PeerProof,verifyH3PeerProof,H3_PEER_PROOF_BYTES,h3FreshTipChallenge,createH3FreshTipCollector} from './validator-auth.js'
+import {H3_QUORUM} from '@leofcoin/lib/pq-h3-consensus'
+import {PQ_H3_ID_PREFIX,assertPqH3Id} from '@leofcoin/lib/pq-h3-profile'
+import {hexToBytes,bytesToHex} from '@noble/hashes/utils.js'
 import {H3_PEER_RECORD_MAX,H3_PEER_MAX_BLOCKS} from './replica.js'
 const MAGIC=Uint8Array.of(72,51,80,49) // H3P1
 const MAX_TX=16384
@@ -41,8 +44,16 @@ export const decodeH3PeerBatch=(body,limit)=>{
 const count=b=>{if(b.length!==2)throw Error('Invalid H3 peer height');const n=b[0]*256+b[1];if(n>H3_PEER_MAX_BLOCKS)throw Error('H3 peer height out of bounds');return n}
 const validId=x=>typeof x==='string'&&/^pq-peer1:[0-9a-f]{128}$/.test(x)
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
+export const H3_FRESH_TIP_TTL_MS=45000
+const freshEvidence=new WeakMap()
+/** Local brand only; never accepts a remote state assertion or saved proof. */
+export function verifiedFreshH3Tip(evidence,replica){
+ const now=performance.now(),known=evidence&&freshEvidence.get(evidence),tip=replica?.tip
+ return !!known&&known.replica===replica&&!replica.closed&&tip?.id===evidence.id&&tip.index===evidence.index&&evidence.chainId===replica.chainId&&now>=evidence.startedAt&&now<evidence.expiresAt
+}
+
 class H3PeerLink {
- #client;#identity;#bus;#listen;#replica;#genesis;#accept;#pending=new Map();#nonces=new Set();#rates=new Map();#busy=false;#closed=false;#validator;#bindings=new Map();#authPending=new Set();#authAt=new Map();#authTimer;#authCursor=0;#signWindow=0;#signCount=0;#batchWindow=0;#batchRecords=0
+ #client;#identity;#bus;#listen;#replica;#genesis;#accept;#pending=new Map();#nonces=new Set();#rates=new Map();#busy=false;#closed=false;#validator;#bindings=new Map();#authPending=new Set();#authAt=new Map();#authTimer;#authCursor=0;#signWindow=0;#signCount=0;#batchWindow=0;#batchRecords=0;#freshCursor=0;#freshPending=false
  constructor(token,{Client,createIdentity,createProvider,replica,genesisBytes,expectedChainId,stars,allowLoopback,acceptTransfers,validator}){
   if(token!==INTERNAL||!replica||replica.chainId!==expectedChainId)throw Error('Verified dedicated H3 replica required')
   this.#genesis=validatePqH3Genesis(genesisBytes,expectedChainId)
@@ -165,6 +176,13 @@ class H3PeerLink {
     if(now-this.#signWindow>=1000){this.#signWindow=now;this.#signCount=0}
     if(++this.#signCount>32)throw Error('Peer proof budget exhausted')
     r=frame(0x84,await makeH3PeerProof(this.#validator.wallet,this.#genesis.chainId,this.peerId,from,p.body))
+   }else if(p.kind===9&&this.#validator?.attestCurrentTip&&p.body.length===136){
+    if(now-this.#signWindow>=1000){this.#signWindow=now;this.#signCount=0}
+    if(++this.#signCount>32)throw Error('Peer proof budget exhausted')
+    const index=BigInt(wideCount(p.body.subarray(0,8))),id=PQ_H3_ID_PREFIX+'block:'+bytesToHex(p.body.subarray(8,72)),nonce=p.body.subarray(72)
+    const challenge=h3FreshTipChallenge(this.#genesis.chainId,index,id,nonce)
+    const proof=await this.#validator.attestCurrentTip(index,id,()=>makeH3PeerProof(this.#validator.wallet,this.#genesis.chainId,this.peerId,from,challenge))
+    r=frame(0x89,proof)
    }else if(p.kind===3&&this.#validator){
     const tx=verifyH3Transaction(this.#genesis,p.body)
     const result=await this.#validator.submit(p.body)
@@ -214,6 +232,31 @@ class H3PeerLink {
    // A partial certified prefix is never reported as fully synchronized.
    return this.#replica.count===total?this.#replica.tip:null
   }finally{this.#busy=false}
+ }
+ /** Fresh live evidence from the exact next-height certified roster. Bound
+  * concurrent challenges; rotate across connections without requiring IDs. */
+ async attestFreshTip(){
+  if(this.#closed||this.#freshPending||this.#busy||this.#replica.closed)return undefined
+  const tip=this.#replica.tip,startedAt=performance.now();if(!tip||typeof this.#replica.proofContextAt!=='function')return undefined
+  const roster=this.#replica.proofContextAt(tip.index+1n),committee=new Set(roster.committee)
+  if(committee.size<H3_QUORUM)return undefined
+  const peers=this.peers.slice(0,128);if(peers.length<H3_QUORUM)return undefined
+  const selected=Array.from({length:Math.min(16,peers.length)},(_,i)=>peers[(this.#freshCursor+i)%peers.length]);this.#freshCursor=(this.#freshCursor+selected.length)%peers.length
+  this.#freshPending=true
+  try{
+   const collector=createH3FreshTipCollector(this.#genesis.chainId,tip.index,tip.id,this.peerId,roster.committee);let done=false,timer,finish
+   const result=new Promise(resolve=>{finish=resolve;timer=setTimeout(()=>{done=true;resolve(undefined)},8000)})
+   let remaining=selected.length
+   for(const peerId of selected)void(async()=>{
+    try{
+     const peer=this.#client.getPeer(peerId),nonce=crypto.getRandomValues(new Uint8Array(64))
+     const proof=await this.#request(peerId,frame(9,concat(widePair(Number(tip.index)),hexToBytes(assertPqH3Id(tip.id,'block').slice(-128)),nonce)),H3_PEER_PROOF_BYTES,0x89)
+     if(done||this.#closed||this.#client.getPeer(peerId)!==peer||!peer?.connected||this.#replica.tip?.id!==tip.id)return
+     if(collector.accept(peerId,nonce,proof)){done=true;clearTimeout(timer);const evidence=Object.freeze({chainId:this.#genesis.chainId,index:tip.index,id:tip.id,startedAt,expiresAt:startedAt+H3_FRESH_TIP_TTL_MS,accounts:Object.freeze(collector.accounts())});freshEvidence.set(evidence,{replica:this.#replica});finish(evidence)}
+    }catch{}finally{if(--remaining===0&&!done){done=true;clearTimeout(timer);finish(undefined)}}
+   })()
+   return await result
+  }finally{this.#freshPending=false}
  }
  async submitTo(peerId,raw){
   if(!(raw instanceof Uint8Array)||raw.length>MAX_TX)throw Error('Invalid bounded H3 transfer')

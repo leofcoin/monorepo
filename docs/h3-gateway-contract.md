@@ -53,10 +53,29 @@ verification binds the public key's wallet address and rejects replay,
 wrong chain, endpoint, role or forged account. No proof authorizes a
 transaction. Contract and legacy static gateway app scopes are separate.
 
-Each side independently checks recent authenticated certified chain sync
-and a bounded recent block timestamp. The provider checks current grants
-per frame and on bounded sweeps; stale finality, callbacks, forged proofs
-or revocation fail closed. Native client role also closes its local
+Each side independently replays the certified chain and requests a fresh
+quorum attestation of the exact current certified tip over the ordinary
+PQ-authenticated H3 link (new bounded frame 9). The nonce is domain-hashed
+with chain ID, height and block hash, then signed with the existing
+validator wallet peer proof bound to both authenticated endpoints. The
+observer counts distinct wallet accounts from the independently derived
+next-height roster and uses the same quorum threshold as consensus.
+Validators attest only their own exact durable tip, serialized with voting;
+a durable next-height lock or valid proof prevents attesting an older tip.
+A local monotonic 45-second deadline starts when the challenge begins; a
+historical cache, a lone authenticated stale peer, copied proofs or partial
+quorum cannot renew it. Historical block timestamps are intentionally NOT
+wall-clock freshness (idle heartbeat only increments the prior timestamp).
+When new verified blocks arrive, the latest local registry is applied
+immediately; previously verified ancestor attestation keeps only its original
+bounded deadline while the next current-tip proof refreshes. This avoids
+healthy heartbeat disconnects without extending stale permissions. The
+provider checks current grants per frame and on bounded sweeps; stale
+quorum evidence, callbacks, forged proofs or revocation fail closed. A
+network-isolated client can retain its original bounded grace until expiry;
+revocation is immediate once locally certified, not an instantaneous global
+guarantee. Signing, expired-outbox recovery and gateway status require
+fresh exact-current-tip quorum evidence. Native client role also closes its local
 proxy/browser renderer and clears its frame when authorization disappears.
 Public-IP-only HTTPS policy and tunnel byte/stream/time/rate limits remain
 in the existing provider. No HTTP backend or public control listener is
@@ -126,10 +145,14 @@ loopback companion.
    versions (`lib`, `workers`, `chain`, `endpoints`, `launch-chain`),
    regenerate registry-only lock, build, run native/real-browser/legacy
    compatibility and multi-validator tests; verify packed clean consumer.
-3. Only at rollout readiness, read the current actual public certified
-   height and select a future certified activation height with sufficient
-   time to stage and upgrade **all** current validators and remaining
-   observers without racing the boundary. Set the exact reviewed constant
+3. Only at rollout readiness, independently read the current actual public
+   certified height/roster and select a conservative future certified
+   activation height. Idle heartbeat is 30 seconds; active transactions can
+   finalize immediately and the protocol has no hard minimum real-time block
+   interval. A height runway is not a guaranteed wall-clock deadline. Stage
+   all current validators and verify adequate remaining height margin before
+   upgrading **all** of them. Abort/requalify a new release if margin erodes;
+   never deploy an activation height already reached. Set the exact reviewed constant
    (no env flag, no new genesis) and rerun qualification against that exact
    code including preactivation public history replay, local activation
    boundary, old schema rejection, gateway authorization/revocation.

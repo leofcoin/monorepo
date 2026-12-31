@@ -9,7 +9,8 @@ import {verifiedH3TransactionBytes,type VerifiedH3Transaction} from './pq-h3-tra
 import {isH3MembershipRoster,type H3MembershipRoster} from './pq-h3-validator-admission.js'
 import {pqH3BoundPublicKey} from './pq-h3-address.js'
 export const H3_MAX_BLOCK_BYTES=16*1024,H3_MAX_VOTE_BYTES=8192,H3_MAX_CERTIFICATE_BYTES=32*1024,H3_MAX_BLOCK_TRANSACTIONS=PQ_H3_MAX_BLOCK_TRANSACTIONS
-const SIG_BYTES=4627,MAX_COORD=0xffffffffffffffffn,QUORUM=3
+export const H3_QUORUM=3
+const SIG_BYTES=4627,MAX_COORD=0xffffffffffffffffn,QUORUM=H3_QUORUM
 const kinds=['proposal','prevote','precommit'] as const
 export type H3VoteKind=typeof kinds[number]
 export type H3VoteScope=Readonly<{index:bigint;round:bigint;blockId:string}>

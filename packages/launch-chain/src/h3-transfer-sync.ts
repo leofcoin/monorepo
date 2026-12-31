@@ -25,8 +25,8 @@ export async function awaitCertifiedPrefix(replica:Prefix,link:PeerSync,stopped:
  throw Error('No current certified H3 history available; no new transfer signed or sent')
 }
 
-/** Operational freshness only: never affects deterministic consensus. */
-export function assertFreshGatewayTip(tip:{index:bigint}|null,last:{index:number|bigint;timestamp?:number}|undefined,now=Date.now()){
- const timestamp=last?.timestamp,age=now-Number(timestamp)
- if(!tip||!last||BigInt(last.index)!==tip.index||!Number.isSafeInteger(timestamp)||age< -15000||age>120000)throw Error('Fresh certified H3 history required for gateway access or expired-signature recovery')
+/** Operational freshness is a verified live quorum and exact local tip,
+ * never the historical block's timestamp or one peer's sync receipt. */
+export function assertFreshGatewayTip(tip:{index:bigint;id:string}|null,last:{index:number|bigint;hash?:string}|undefined,verifiedQuorum:boolean){
+ if(!verifiedQuorum||!tip||!last||BigInt(last.index)!==tip.index||last.hash!==tip.id)throw Error('Fresh certified H3 quorum required for gateway access or expired-signature recovery')
 }

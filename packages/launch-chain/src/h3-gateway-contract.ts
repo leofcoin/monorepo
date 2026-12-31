@@ -4,20 +4,29 @@
 import {join,resolve} from 'node:path'
 import {PqH3Wallet} from '@leofcoin/multi-wallet/pq-h3'
 import {assertPqH3Address} from '@leofcoin/lib/pq-h3-address'
-import {h3GatewayEnabledAt,advanceH3GatewayRegistry,isH3GatewayRegistered,isH3GatewayAllowed,verifyH3GatewayPeerProof,type H3GatewayRegistry} from '@leofcoin/lib/pq-h3-gateway-access'
+import {h3GatewayEnabledAt,isH3GatewayRegistered,isH3GatewayAllowed,verifyH3GatewayPeerProof,type H3GatewayRegistry} from '@leofcoin/lib/pq-h3-gateway-access'
 import type {PqH3Genesis} from '@leofcoin/lib/pq-h3-genesis'
 import {readBoundedFile} from './pq-profile.js'
 import {ownerRoot,resolveH3WalletPackageDir} from './h3-profile.js'
-const MAX_FINALITY_AGE=120_000,MAX_SYNC_AGE=45_000,MAX_FUTURE=15_000
+import {verifiedFreshH3Tip} from '../../../packages/node/src/pq-h3-peer/link.js'
+type CertifiedView={chainId:string;index:bigint;id:string;registry:H3GatewayRegistry}
+type GatewayReplica={chainId:string;closed:boolean;tip:{index:bigint;id:string}|null;gatewayState():CertifiedView|undefined}
+type FreshTip={chainId:string;index:bigint;id:string;startedAt:number;expiresAt:number}
 export type GatewayProofRequest={role:'owner'|'client';localPeer:string;remotePeer:string;challenge:Uint8Array}
 export type GatewayContractAccess={owner:string;chainId:string;account?:string;prove(request:GatewayProofRequest):Promise<Uint8Array>;verify(request:GatewayProofRequest&{proof:Uint8Array}):Promise<string|undefined>;stillAllowed(account:string):boolean}
 type GatewayWallet=PqH3Wallet&{authorizeGatewayPeer(role:'owner'|'client',owner:string,localPeer:string,remotePeer:string,challenge:Uint8Array):Uint8Array}
-export function createH3GatewayContractContext(genesis:PqH3Genesis,root:string,passwordFile?:string){
+export function createH3GatewayContractContext(genesis:PqH3Genesis,replica:GatewayReplica,root:string,passwordFile?:string){
  let wallet:GatewayWallet|undefined,opening:Promise<GatewayWallet>|undefined,closed=false
- let certified:{registry:H3GatewayRegistry;height:bigint;timestamp:number;checkedAt:number}|undefined
- const available=()=>{const s=certified,age=Date.now()-(s?.timestamp??0);return !closed&&s&&performance.now()-s.checkedAt<=MAX_SYNC_AGE&&age>=-MAX_FUTURE&&age<=MAX_FINALITY_AGE?s:undefined}
- const registered=(owner:string)=>{const s=available();return !!s&&isH3GatewayRegistered(genesis,s.registry,owner,s.height)}
- const allowed=(owner:string,client:string)=>{const s=available();return !!s&&isH3GatewayAllowed(genesis,s.registry,owner,client,s.height)}
+ let certified:FreshTip|undefined,lastAttempt=-Infinity
+ const available=()=>{
+  const view=replica.gatewayState(),proof=certified,now=performance.now()
+  // The same append-only independently verified replica cannot roll back. New
+  // certified blocks apply immediately; ancestor evidence keeps ONLY its
+  // original deadline while a new exact-tip quorum is being requested.
+  return !closed&&!replica.closed&&view&&proof&&view.chainId===genesis.chainId&&view.index>=proof.index&&(view.index!==proof.index||view.id===proof.id)&&now>=proof.startedAt&&now<proof.expiresAt&&h3GatewayEnabledAt(genesis,view.index)?view:undefined
+ }
+ const registered=(owner:string)=>{const s=available();return !!s&&isH3GatewayRegistered(genesis,s.registry,owner,s.index)}
+ const allowed=(owner:string,client:string)=>{const s=available();return !!s&&isH3GatewayAllowed(genesis,s.registry,owner,client,s.index)}
  const open=async()=>{
   if(closed)throw Error('Gateway contract context closed')
   if(wallet)return wallet
@@ -29,15 +38,17 @@ export function createH3GatewayContractContext(genesis:PqH3Genesis,root:string,p
   return opening
  }
  return {
-  // Called only after an authenticated peer completely synchronizes the
-  // independently verified replica; the previous state ages out on failure.
-  update(snapshot:{gatewayAccess?:H3GatewayRegistry;snapshot?:{lastBlock?:{index:number|bigint;timestamp?:number}}}){
-   if(closed)return
-   const registry=snapshot.gatewayAccess,last=snapshot.snapshot?.lastBlock,timestamp=last?.timestamp
-   if(!last||!registry||registry.chainId!==genesis.chainId||typeof timestamp!=='number'||!Number.isSafeInteger(timestamp)){certified=undefined;return}
-   const height=BigInt(last.index);if(!h3GatewayEnabledAt(genesis,height)||(certified&&height<certified.height)){certified=undefined;return}
-   try{certified={registry:advanceH3GatewayRegistry(genesis,registry,height),height,timestamp,checkedAt:performance.now()}}catch{certified=undefined}
+  needsFreshness(){
+   const now=performance.now(),tip=replica.tip
+   if(closed||!tip||now-lastAttempt<3000)return false
+   const needed=!certified||certified.id!==tip.id||certified.expiresAt-now<20000
+   if(needed)lastAttempt=now
+   return needed
   },
+  update(evidence:FreshTip|undefined){
+   if(!closed&&evidence&&verifiedFreshH3Tip(evidence,replica)&&replica.gatewayState())certified=evidence
+  },
+  fresh(){return !!available()},
   async access(mode:'exit'|'client',target?:string):Promise<GatewayContractAccess>{
    const w=await open(),account=w.selectedAccount,owner=mode==='exit'?account:target!;assertPqH3Address(owner)
    if(mode==='exit'?!registered(owner):!allowed(owner,account))throw Error('No fresh certified gateway registration/grant for this wallet')

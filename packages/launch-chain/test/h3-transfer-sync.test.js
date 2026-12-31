@@ -20,9 +20,10 @@ test('no full sync and no progress stalls safely without authorizing signing',as
  assert.equal(time,30000)
 })
 
-test('gateway signing and expired generation replacement reject stale, mismatched and future certified tips',()=>{
- const now=150000,tip={index:5n}
- assert.doesNotThrow(()=>assertFreshGatewayTip(tip,{index:5n,timestamp:now-120000},now))
- for(const last of [{index:5n,timestamp:now-120001},{index:5n,timestamp:now+15001},{index:4n,timestamp:now},{index:5n,timestamp:NaN},undefined])assert.throws(()=>assertFreshGatewayTip(tip,last,now),/Fresh certified H3 history required/)
- assert.throws(()=>assertFreshGatewayTip(null,{index:5n,timestamp:now},now),/Fresh certified H3 history required/)
+test('gateway signing and expired generation replacement require verified current-tip quorum, not block timestamp',()=>{
+ const tip={index:5n,id:'certified'},last={index:5n,hash:'certified',timestamp:0}
+ assert.doesNotThrow(()=>assertFreshGatewayTip(tip,last,true))
+ assert.throws(()=>assertFreshGatewayTip(tip,last,false),/Fresh certified H3 quorum required/)
+ for(const row of [{index:4n,hash:'certified'},{index:5n,hash:'different'},undefined])assert.throws(()=>assertFreshGatewayTip(tip,row,true),/Fresh certified H3 quorum required/)
+ assert.throws(()=>assertFreshGatewayTip(null,last,true),/Fresh certified H3 quorum required/)
 })

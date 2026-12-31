@@ -70,7 +70,7 @@ async function discovered(mode,config,shell){
   let priority=[...genesis.committee]
   const updatePriority=async()=>{try{const s=await ledger.snapshot();priority=[...new Set([...s.membership.committee,...s.membership.candidates.map(c=>c.account)])]}catch{priority=[...genesis.committee]}}
   await updatePriority();priorityTimer=setInterval(()=>void updatePriority(),2000)
-  client=await openH3PeerLink({replica,genesisBytes:artifact,expectedChainId:genesis.chainId,stars:config.stars,allowLoopback:config.allowLoopback,validator:{wallet,priorityAccounts:()=>priority,receive:(account,bytes)=>driver?.receive(account,bytes),submit:bytes=>{if(!driver||closing)throw Error('Validator not ready');return driver.submit(bytes)}}})
+  client=await openH3PeerLink({replica,genesisBytes:artifact,expectedChainId:genesis.chainId,stars:config.stars,allowLoopback:config.allowLoopback,validator:{wallet,priorityAccounts:()=>priority,receive:(account,bytes)=>driver?.receive(account,bytes),submit:bytes=>{if(!driver||closing)throw Error('Validator not ready');return driver.submit(bytes)},attestCurrentTip:(index,id,prove)=>{if(!driver||closing)throw Error('Validator not ready');return driver.attestCurrentTip(index,id,prove)}}})
   driver=await PqH3PrivateConsensus.create(genesis,wallet,ledger,journal,{authenticatedAccounts:()=>client.authenticatedAccounts(),send:(account,bytes)=>client.sendValidator(account,bytes)})
   driver.start();print({type:'ready',peerId:client.peerId,account:config.account,chainId:genesis.chainId,scope:'experimental-wallet-authenticated-h3',postQuantum:true})
   let stopped;const stop=()=>{closing=true;rl?.close();stopped?.()};process.once('SIGTERM',stop);process.once('SIGINT',stop)
