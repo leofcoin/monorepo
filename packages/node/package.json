@@ -52,7 +52,7 @@
     "@leofcoin/chain": "1.12.0-h3.5",
     "@leofcoin/codec-format-interface": "^2.1.1",
     "@leofcoin/endpoint-clients": "^0.4.0",
-    "@leofcoin/generate-account": "^2.1.0",
+    "@leofcoin/generate-account": "2.1.1",
     "@leofcoin/identity-utils": "^1.0.2",
     "@leofcoin/launch-chain": "0.7.0-h3.5",
     "@leofcoin/lib": "1.5.0-h3.5",
