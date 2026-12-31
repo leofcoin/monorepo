@@ -1,9 +1,11 @@
 # Wallet-controlled H3 browser gateway
 
-**Scheduled for certified height 5300 on the existing public testnet.**
+**Scheduled for certified height 5420 on the existing public testnet.**
 The public genesis and all certified history remain unchanged. The
 reviewed epoch-aligned height was selected after observing certified
-height 5018 with all four original validators active. Deploy every active
+height 5139 with all four original validators active. The original 5300
+proposal was superseded before any package was staged to preserve deployment
+runway. Deploy every active
 validator well before this boundary; requalify a later schedule rather
 than roll out too late or with an unupgraded current roster. Local
 isolated fixtures opt in and exercise activation at certified height 2;
