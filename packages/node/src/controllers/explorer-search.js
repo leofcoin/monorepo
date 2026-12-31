@@ -1,3 +1,4 @@
+import { PQ_H3_ID_PREFIX } from '@leofcoin/lib/pq-h3-profile'
 import { CodecHash } from '@leofcoin/codec-format-interface'
 import { boundedRead, explorerLink, safeHeight } from './explorer-data.js'
 
@@ -7,6 +8,7 @@ export function parseExplorerSearch(input) {
   if (typeof input === 'number' && (!Number.isSafeInteger(input) || input < 0)) throw invalidQuery()
   const value = String(input ?? '').trim()
   if (!value || value.length > 160) throw invalidQuery()
+  if (/^[0-9a-f]{128}$/i.test(value)) return { kind: 'h3-digest', digest: value.toLowerCase() }
   if (/^\d+n?$/.test(value)) return { kind: 'index', index: BigInt(value.replace(/n$/, '')) }
   if(/^lfc-pq-research-h3:(block|transaction):[0-9a-f]{128}$/.test(value))return {kind:value.split(':')[1],hash:value}
   const hash = value.toUpperCase()
@@ -23,6 +25,24 @@ export function parseExplorerSearch(input) {
 
 export async function resolveExplorerSearch(input, getSource) {
   const query = parseExplorerSearch(input)
+  if (query.kind === 'h3-digest') {
+    const source = await getSource()
+    const chain = source?.chain
+    if (!chain?.h3 || typeof chain.readH3Block !== 'function' || typeof chain.readH3Transaction !== 'function')
+      throw new Error('A complete hexadecimal hash requires the synchronized H3 browser node.')
+    const blockHash = PQ_H3_ID_PREFIX + 'block:' + query.digest
+    const transactionHash = PQ_H3_ID_PREFIX + 'transaction:' + query.digest
+    const [block, transaction] = await Promise.all([
+      boundedRead(() => chain.readH3Block(blockHash)),
+      boundedRead(() => chain.readH3Transaction(transactionHash))
+    ])
+    const isBlock = block?.hash === blockHash
+    const isTransaction = transaction?.hash === transactionHash
+    if (isBlock && isTransaction) throw new Error('This hash matches both a block and transaction. Open the corresponding ledger entry.')
+    if (isBlock) return explorerLink('block', { selected: blockHash, index: String(safeHeight(block.index)) })
+    if (isTransaction) return explorerLink('transaction', { selected: transactionHash })
+    throw new Error('Hash not found in the local certified chain. Wait for sync or check the full hash.')
+  }
   if (query.kind !== 'index') return explorerLink(query.kind, { selected: query.hash })
   // getBlocks currently uses safe-number, end-exclusive array ranges. Never round
   // a BigInt into a different block, including at the end + 1 boundary.

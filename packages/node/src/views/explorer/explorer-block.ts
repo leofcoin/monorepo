@@ -1,3 +1,4 @@
+import { displayIdentifier, compactIdentifier, copyExplorerIdentifier } from '../../identifier-display.js'
 import { css, html, LiteElement, customElement, property } from '@vandeurenglenn/lite'
 import { formatBytes } from '@leofcoin/utils'
 import { BlockMessage } from '@leofcoin/messages'
@@ -9,7 +10,7 @@ declare global {
   var peernet: Peernet
 }
 
-const short = (input: unknown) => { const value = String(input ?? '—'); return value.length > 24 ? `${value.slice(0, 12)}…${value.slice(-8)}` : value }
+const short = compactIdentifier
 const relativeTime = (timestamp: number) => {
   const seconds = (timestamp - Date.now()) / 1000
   const formatter = new Intl.RelativeTimeFormat('en', { numeric: 'auto' })
@@ -93,8 +94,8 @@ export class ExplorerBlock extends LiteElement {
   #identifier(label: string, value: string) {
     return html`<div class="identifier">
       <span>${label}</span>
-      <code title=${value}>${value}</code>
-      <button aria-label=${`Copy ${label.toLowerCase()}`} @click=${() => this.#copy(value, label)}>Copy</button>
+      <code title=${displayIdentifier(value)}>${displayIdentifier(value)}</code>
+      <button aria-label=${`Copy ${label.toLowerCase()}`} @click=${() => this.#copy(copyExplorerIdentifier(value), label)}>Copy</button>
     </div>`
   }
 
@@ -153,9 +154,9 @@ export class ExplorerBlock extends LiteElement {
             ${this.transactionsLoading ? html`<p role="status">Loading transaction bodies…</p>` : block.transactions.length ? html`<div class="table-scroll" tabindex="0" role="region" aria-label="Block transactions">
               <table><thead><tr><th scope="col">Transaction</th><th scope="col">From</th><th scope="col">To / contract</th><th scope="col">Method</th></tr></thead>
                 <tbody>${this.transactionRows.map(row => html`<tr>
-                  <td>${row.hash ? html`<a href=${explorerLink('transaction', { selected: row.hash, blockIndex: String(block.index), blockHash: this.hash })}><code title=${row.hash}>${short(row.hash)}</code></a>` : row.position + 1}</td>
-                  ${row.error ? html`<td colspan="3">${row.error}</td>` : html`<td><code title=${row.transaction.from}>${short(row.transaction.from)}</code></td>
-                  <td><code title=${row.transaction.to}>${short(row.transaction.to)}</code></td>
+                  <td>${row.hash ? html`<a href=${explorerLink('transaction', { selected: row.hash, blockIndex: String(block.index), blockHash: this.hash })}><code title=${displayIdentifier(row.hash)}>${short(row.hash)}</code></a>` : row.position + 1}</td>
+                  ${row.error ? html`<td colspan="3">${row.error}</td>` : html`<td><code title=${displayIdentifier(row.transaction.from)}>${short(row.transaction.from)}</code></td>
+                  <td><code title=${displayIdentifier(row.transaction.to)}>${short(row.transaction.to)}</code></td>
                   <td><span class="method">${row.transaction.method || 'Contract creation'}</span></td>`}
                 </tr>`)}</tbody>
               </table></div>` : html`<div class="empty"><span aria-hidden="true">◇</span><h3>No transactions</h3><p>This block contains no transactions.</p></div>`}
@@ -164,7 +165,7 @@ export class ExplorerBlock extends LiteElement {
           <section class="panel">
             <div class="section-heading"><h2>Validators</h2><span class="badge">${block.validators.length}</span></div>
             ${block.validators.length ? html`<ul>${block.validators.map((validator, index) => html`<li>
-              <span class="badge">${index + 1}</span><code title=${validator.address}>${short(validator.address)}</code>
+              <span class="badge">${index + 1}</span><code title=${displayIdentifier(validator.address)}>${short(validator.address)}</code>
               <button aria-label=${`Copy validator ${index + 1} address`} @click=${() => this.#copy(validator.address, 'Validator address')}>Copy</button>
             </li>`)}</ul>` : html`<div class="empty"><h3>No validators recorded</h3><p>This block has no validator entries.</p></div>`}
           </section>
@@ -224,7 +225,12 @@ export class ExplorerBlock extends LiteElement {
     @media (prefers-reduced-motion: reduce) { .loader { animation: none; } }
     @media (max-width: 700px) {
       main { padding: 16px 12px; }
-      .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+      nav, header { margin-bottom: 16px; }
+      h2 { margin-bottom: 10px; }
+      .panel { margin-bottom: 10px; }
+      .identifier { padding: 8px 0; }
+      dl { gap: 14px; }
       article, .panel { padding: 14px; }
       .identifier { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
       .identifier > span { grid-column: 1 / -1; }

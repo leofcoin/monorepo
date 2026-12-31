@@ -180,3 +180,24 @@ test('read concurrency is bounded and timeouts surface a useful error', async ()
   assert.deepEqual(result, Array.from({ length: 20 }, (_, i) => i))
   await assert.rejects(boundedRead(() => new Promise(() => {}), 5), /did not respond/)
 })
+
+test('H3 raw digest search resolves only exact current certified identities without changing canonical links', async () => {
+  const blockDigest = 'ab'.repeat(64), txDigest = '12'.repeat(64)
+  const blockHash = 'lfc-pq-research-h3:block:' + blockDigest
+  const txHash = 'lfc-pq-research-h3:transaction:' + txDigest
+  const source = async () => ({chain:{ h3:true,
+    readH3Block: hash => hash === blockHash ? {hash, index:8n} : undefined,
+    readH3Transaction: hash => hash === txHash ? {hash} : undefined
+  }})
+  const noSource = () => { throw Error('Canonical search should not probe') }
+  assert.equal(await resolveExplorerSearch(blockDigest.toUpperCase(), source), explorerLink('block', {selected:blockHash,index:'8'}))
+  assert.equal(await resolveExplorerSearch(txDigest, source), explorerLink('transaction', {selected:txHash}))
+  assert.equal(await resolveExplorerSearch(blockHash, noSource), explorerLink('block', {selected:blockHash}))
+  assert.equal(await resolveExplorerSearch(txHash, noSource), explorerLink('transaction', {selected:txHash}))
+  await assert.rejects(resolveExplorerSearch('ff'.repeat(64), source), /not found/)
+  await assert.rejects(resolveExplorerSearch(blockDigest, async () => ({chain:{h3:false}})), /H3 browser node/)
+  await assert.rejects(resolveExplorerSearch(blockDigest, async () => ({chain:{h3:true,
+    readH3Block: hash => ({hash,index:1n}),readH3Transaction: hash => ({hash})}})), /matches both/)
+  await assert.rejects(resolveExplorerSearch(blockDigest, async () => ({chain:{h3:true,
+    readH3Block: () => ({hash:'unrelated',index:1}),readH3Transaction: () => null}})), /not found/)
+})

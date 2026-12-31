@@ -1,3 +1,4 @@
+import { displayIdentifier } from '../identifier-display.js'
 import { LitElement, css, html } from 'lit'
 import { customElement, property } from 'lit/decorators.js'
 import { getSelectedNetwork } from '../network-selection.js'
@@ -92,7 +93,7 @@ export class SyncInfo extends LitElement {
           <li class=${compatible ? 'complete' : ''}><span class="step">${compatible ? '✓' : '2'}</span><div><strong>Find compatible peers</strong><p>${status?.compatible ?? 0} compatible · ${status?.negotiating ?? 0} awaiting a version</p></div></li>
           <li class=${status?.ready ? 'complete' : ''}><span class="step">${status?.ready ? '✓' : '3'}</span><div><strong>Apply chain data</strong><p>${status?.resolved ?? 0} resolved · ${status?.loaded ?? 0} loaded this session</p></div></li>
         </ol></section>
-        ${this.chainId ? html`<section><h3>Active chain identity</h3><code>${this.chainId}</code></section>` : ''}
+        ${this.chainId ? html`<section><h3>Active chain identity</h3><code>${displayIdentifier(this.chainId)}</code></section>` : ''}
       </main>
       <footer><a class="action" href="#!/stats" @click=${this.#close}>Open node activity →</a><p>Local sync does not confirm transaction finality.</p></footer>
     </dialog>`

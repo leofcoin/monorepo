@@ -120,11 +120,12 @@ export class ExplorerView extends LiteElement {
     .error { font-size: 12px; color: var(--md-sys-color-error, #ffb4ab); margin: 10px auto; max-width: 1192px; }
     custom-pages { width: 100%; flex: 1; min-height: 0; min-width: 0; }
     @media (max-width: 700px) {
-      .explorer-top { padding: 16px 12px 0; }
-      .top-row { gap: 14px; }
+      .explorer-top { padding: 10px 12px 0; }
+      .top-row { gap: 8px; }
       form { flex: 1 0 100%; width: 100%; gap: 6px; }
       input, button { padding: 8px; }
-      nav { gap: 20px; margin-top: 8px; }
+      nav { gap: 20px; margin-top: 4px; }
+      nav a { padding-block: 9px; }
       .banner { padding: 10px 12px; }
     }
   `
