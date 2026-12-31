@@ -62,6 +62,19 @@ observer counts distinct wallet accounts from the independently derived
 next-height roster and uses the same quorum threshold as consensus.
 Validators attest only their own exact durable tip, serialized with voting;
 a durable next-height lock or valid proof prevents attesting an older tip.
+Dedicated per-peer/global request budgets and at most two in-flight
+freshness signatures per validator protect its serialized consensus queue.
+The dedicated budget is 16 requests/second/validator and one per second
+per authenticated peer, with bounded transient accounting; expired rate
+entries disappear after one second, not a lifetime peer cap. A healthy
+idle client refreshes about every 25 seconds (and on a changed tip), so
+16 × 25 = 400 is only a theoretical idle request budget per validator,
+not a supported client count or benchmark; network, crypto, burst and
+consensus load reduce it. Concurrent callers retry boundedly; busy or
+minority responses never confer access. Only contract callers request
+these additional signatures (static gateway and ordinary sync do not).
+Local Browser discovery lists only the current wallet's certified grants
+and a bounded display prefix; all grants remain usable by wallet address.
 A local monotonic 45-second deadline starts when the challenge begins; a
 historical cache, a lone authenticated stale peer, copied proofs or partial
 quorum cannot renew it. Historical block timestamps are intentionally NOT

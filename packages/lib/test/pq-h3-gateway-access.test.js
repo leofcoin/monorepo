@@ -50,6 +50,8 @@ test('free registration and grants exceed 32; only certified lease and block bud
  const sign=(w,kind,client,expiresAt,nonce)=>G.signH3GatewayAccess(g,G.encodeH3UnsignedGatewayAccess({from:w.selectedAccount,kind,client,expiresAt,nonce,timestamp:2}),w)
  let state=G.initializeH3GatewayRegistry(g)
  for(let i=0;i<40;i++)state=G.applyH3GatewayAccess(g,state,await sign(ws[i],'register',null,20n,1),2n+BigInt(Math.floor(i/8)))
+ let discoveryState=state;for(let i=0;i<40;i++)discoveryState=G.applyH3GatewayAccess(g,discoveryState,await sign(ws[i],'grant',ws[69].selectedAccount,20n,2),7n+BigInt(Math.floor(i/8)))
+ const allOwners=ws.slice(0,40).map(w=>w.selectedAccount).sort();assert.deepEqual(G.h3GatewayAuthorizedOwners(g,discoveryState,ws[69].selectedAccount,11n,32),{total:40,owners:allOwners.slice(0,32)});assert.deepEqual(G.h3GatewayAuthorizedOwners(g,discoveryState,ws[68].selectedAccount,11n),{total:0,owners:[]});assert.deepEqual(G.h3GatewayAuthorizedOwners(g,discoveryState,ws[69].selectedAccount,20n),{total:0,owners:[]});discoveryState=G.applyH3GatewayAccess(g,discoveryState,await sign(ws[0],'revoke',ws[69].selectedAccount,null,3),12n);assert.deepEqual(G.h3GatewayAuthorizedOwners(g,discoveryState,ws[69].selectedAccount,12n),{total:39,owners:allOwners.filter(a=>a!==ws[0].selectedAccount)})
  assert.equal(state.registrations.length,40);assert(G.isH3GatewayRegistered(g,state,ws[39].selectedAccount,6n));assert.equal(G.advanceH3GatewayRegistry(g,state,7n),state)
  const owner=ws[40],extra=await sign(owner,'register',null,40n,1);state=G.applyH3GatewayAccess(g,state,extra,8n);assert.equal(state.registrations.length,41)
  state=G.advanceH3GatewayRegistry(g,state,20n);assert.equal(state.registrations.length,1)
