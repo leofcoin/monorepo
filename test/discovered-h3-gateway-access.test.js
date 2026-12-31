@@ -10,6 +10,7 @@ import {join,resolve} from 'node:path'
 import {pathToFileURL,fileURLToPath} from 'node:url'
 import PubSub from '@vandeurenglenn/little-pubsub'
 import {H3PeerReplica} from '../packages/node/src/pq-h3-peer/replica.js'
+import {openNativeCertifiedRecordStorage} from '../packages/launch-chain/src/h3-record-store.ts'
 import {openH3PeerLink} from '../packages/node/src/pq-h3-peer/link-native.js'
 import {verifiedFreshH3Tip} from '../packages/node/src/pq-h3-peer/link.js'
 import {H3_QUORUM} from '@leofcoin/lib/pq-h3-consensus'
@@ -72,14 +73,14 @@ test('real H3 validators activate gateway contract at the certified boundary, gr
  assert(granted.every(x=>x.balances[candidate.selectedAccount]==='1000'),'gateway actions must remain fee-free')
  // The entire synthetic history deliberately has an old signed block clock.
  // Live quorum evidence is independent of historical wall timestamps.
- const previousBus=globalThis.pubsub;globalThis.pubsub=new PubSub();let replica,link
+ const previousBus=globalThis.pubsub,cachePath=join(temp,'observer-certified-cache');globalThis.pubsub=new PubSub();let replica,link,cachedCount=0
  try{
-  replica=await H3PeerReplica.open({genesisBytes:artifact,expectedChainId:g.chainId,workerURL:fileURLToPath(import.meta.resolve('@leofcoin/workers/machine-worker'))})
+  replica=await H3PeerReplica.open({genesisBytes:artifact,expectedChainId:g.chainId,workerURL:fileURLToPath(import.meta.resolve('@leofcoin/workers/machine-worker')),recordStorage:await openNativeCertifiedRecordStorage(cachePath)})
   link=await openH3PeerLink({replica,genesisBytes:artifact,expectedChainId:g.chainId,stars,allowLoopback:true})
   const end=Date.now()+25000;let evidence
   while(Date.now()<end){for(const id of link.peers.slice(0,5))try{await link.syncFrom(id)}catch{};evidence=await link.attestFreshTip();if(evidence)break;await delay(200)}
   assert(evidence&&verifiedFreshH3Tip(evidence,replica));assert.equal(evidence.expiresAt-evidence.startedAt,45000);assert(!verifiedFreshH3Tip(evidence,{chainId:replica.chainId,tip:replica.tip}));assert.equal(evidence.accounts.length,H3_QUORUM);assert(evidence.accounts.every(a=>initial.some(w=>w.selectedAccount===a)))
-  const snapshot=await replica.snapshot();assert(Date.now()-snapshot.snapshot.lastBlock.timestamp>120000);assert(snapshot.gatewayAccess.registrations.some(r=>r.owner===candidate.selectedAccount&&r.grants.some(v=>v.client===client.selectedAccount)))
+  const snapshot=await replica.snapshot();cachedCount=replica.count;assert(Date.now()-snapshot.snapshot.lastBlock.timestamp>120000);assert(snapshot.gatewayAccess.registrations.some(r=>r.owner===candidate.selectedAccount&&r.grants.some(v=>v.client===client.selectedAccount)))
  }finally{await link?.close();replica?.close();globalThis.pubsub=previousBus}
 
  const unauthorized=await signH3GatewayAccess(g,encodeH3UnsignedGatewayAccess({from:wallets[1].selectedAccount,kind:'grant',client:client.selectedAccount,expiresAt:80n,nonce:1,timestamp:1}),wallets[1]),unauthorizedFile=join(temp,'unauthorized.bin')
@@ -87,6 +88,18 @@ test('real H3 validators activate gateway contract at the certified boundary, gr
  const revoke=await signH3GatewayAccess(g,encodeH3UnsignedGatewayAccess({from:candidate.selectedAccount,kind:'revoke',client:client.selectedAccount,expiresAt:null,nonce:3,timestamp:1}),candidate),revokeFile=join(temp,'revoke.bin')
  await writeFile(revokeFile,verifiedH3GatewayAccessBytes(revoke),{mode:0o600});await nodes[4].call('submit '+revokeFile,'admitted')
  const revoked=await poll(s=>s.every(x=>x.gatewayAccess?.registrations.some(r=>r.owner===candidate.selectedAccount&&r.grants.length===0)),'certified revoke')
+ // Existing observers locally verify their immutable durable prefix before
+ // opening the network. The live link then fetches/appends ONLY the suffix.
+ let resumed,liveLink;const storage=await openNativeCertifiedRecordStorage(cachePath),reads=[],writes=[];globalThis.pubsub=new PubSub()
+ try{
+  const start=performance.now(),loggedStorage={...storage,read:async i=>{reads.push(i);return storage.read(i)},append:async(i,...args)=>{writes.push(i);return storage.append(i,...args)}}
+  resumed=await H3PeerReplica.open({genesisBytes:artifact,expectedChainId:g.chainId,workerURL:fileURLToPath(import.meta.resolve('@leofcoin/workers/machine-worker')),recordStorage:loggedStorage});const replayMs=Math.round(performance.now()-start)
+  assert.equal(resumed.count,cachedCount);assert.deepEqual(reads,Array.from({length:cachedCount},(_,i)=>i));assert.deepEqual(writes,[])
+  liveLink=await openH3PeerLink({replica:resumed,genesisBytes:artifact,expectedChainId:g.chainId,stars,allowLoopback:true});const begin=performance.now(),end=Date.now()+25000
+  while(Date.now()<end){for(const id of liveLink.peers.slice(0,5))try{await liveLink.syncFrom(id)}catch{};if(resumed.count>cachedCount&&resumed.gatewayState()?.registry.registrations.some(r=>r.owner===candidate.selectedAccount&&r.grants.length===0))break;await delay(200)}
+  assert(resumed.count>cachedCount);assert(resumed.gatewayState()?.registry.registrations.some(r=>r.owner===candidate.selectedAccount&&r.grants.length===0));assert.deepEqual(writes,Array.from({length:resumed.count-cachedCount},(_,i)=>cachedCount+i));console.log(JSON.stringify({localCachedRecords:cachedCount,localReplayMs:replayMs,networkSuffixRecords:writes.length,firstNetworkAppend:writes[0],networkResumeMs:Math.round(performance.now()-begin)}))
+ }finally{await liveLink?.close();resumed?.close();globalThis.pubsub=previousBus}
+
  const oldPeer=nodes[4].ready.peerId,stopped=once(nodes[4].child,'exit');nodes[4].child.kill('SIGKILL');await stopped
  nodes[4]=await launch(configs[4]);assert.notEqual(nodes[4].ready.peerId,oldPeer)
  const restarted=await poll(s=>s.every(x=>x.gatewayAccess?.registrations.some(r=>r.owner===candidate.selectedAccount&&r.grants.length===0))&&s[4].connected.length===4,'revoked registry recovered')
