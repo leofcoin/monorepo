@@ -1,3 +1,4 @@
+import { displayIdentifier } from '../identifier-display.js'
 import { readBinaryResponse } from '@leofcoin/endpoint-clients/transport'
 import { encodeWire, BINARY_CONTENT_TYPE } from '@leofcoin/binary'
 import { LitElement, html, css } from 'lit'
@@ -179,7 +180,7 @@ export class TestnetFaucet extends LitElement {
                 ? 'Checking your request outcome. Retrying keeps the same claim ID and cannot create a second payout.'
                 : 'Claim submitted. Waiting for canonical confirmation.'}
             </p>
-            ${this.claim.hash ? html`<p>${this.claim.hash}</p>` : ''}${cooling
+            ${this.claim.hash ? html`<p>${displayIdentifier(this.claim.hash)}</p>` : ''}${cooling
               ? html`<p>Next claim: ${new Date(this.claim.nextClaimAt).toLocaleString()}</p>`
               : ''}`
         : ''}

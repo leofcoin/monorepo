@@ -1,3 +1,4 @@
+import { displayIdentifier } from '../../identifier-display.js'
 import { LitElement, html, css } from 'lit'
 import { customElement, property, state } from 'lit/decorators.js'
 import { readActivity } from '../../controllers/activity.js'
@@ -78,7 +79,7 @@ export class WalletTransactions extends LitElement {
                 >
                 <p>To ${entry.to}</p>
                 <small>Fee: ${entry.fee} LFC</small>
-                <p>${entry.hash}</p>
+                <p>${displayIdentifier(entry.hash)}</p>
                 <small>${new Date(entry.timestamp).toLocaleString()}</small>
               </article>`
           )

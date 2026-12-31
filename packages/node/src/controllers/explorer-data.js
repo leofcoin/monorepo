@@ -1,8 +1,9 @@
 import { BlockMessage, TransactionMessage } from '@leofcoin/messages'
+import { compactIdentifier } from '../identifier-display.js'
 import { supportsMonetaryPolicy } from '@leofcoin/lib'
 
 export const PAGE_SIZE = 25
-export const shortId = value => typeof value === 'string' && value.length > 24 ? `${value.slice(0, 12)}…${value.slice(-8)}` : String(value ?? '—')
+export const shortId = compactIdentifier
 export const explorerLink = (view, params = {}) => `#!/explorer/${view}${Object.keys(params).length ? `?${new URLSearchParams(params)}` : ''}`
 export const stringify = value => JSON.stringify(value, (_, item) => typeof item === 'bigint' ? item.toString() : item, 2)
 

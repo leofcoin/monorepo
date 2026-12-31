@@ -9,6 +9,7 @@ const data = await explorerFixture('fixture-public-address')
 const helpers = new URL('../src/controllers/explorer-data.js', import.meta.url).href
 const rankings = new URL('../src/controllers/explorer-rankings.js', import.meta.url).href
 const publicExplorer = new URL('../src/controllers/public-explorer.js', import.meta.url).href
+const display = new URL('../src/identifier-display.js', import.meta.url).href
 const search = new URL('../src/controllers/explorer-search.js', import.meta.url).href
 
 async function component(file) {
@@ -18,6 +19,7 @@ async function component(file) {
       shortId, nativeMovement, formatLfc, compactLfc, supplyChange, blockSubsidy, blockEconomics, readTransaction, boundedRead, stringify } from ${JSON.stringify(helpers)};
     import { rankActivity, rankHolders, formatRankingBalance } from ${JSON.stringify(rankings)};
     import { getExplorerSource } from ${JSON.stringify(publicExplorer)};
+    import { displayIdentifier, compactIdentifier, copyExplorerIdentifier, stringifyDisplayedParameters } from ${JSON.stringify(display)};
     import { resolveExplorerSearch } from ${JSON.stringify(search)};
     const getSelectedNetwork = () => ({ label: 'Peach' });
     const formatBytes = value => String(value);

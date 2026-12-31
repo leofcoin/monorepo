@@ -1,3 +1,4 @@
+import { displayIdentifier } from '../identifier-display.js'
 import { LitElement, html, css } from 'lit'
 import { customElement, state } from 'lit/decorators.js'
 import { getSelectedNetwork } from '../network-selection.js'
@@ -107,7 +108,7 @@ export class ContractEditorView extends LitElement {
         `:html`<p class="muted">Review the source first to obtain the exact address and current registration requirements. Publishing is not available until the node is synced.</p>`}
         ${this.message?html`<p role="status">${this.message}</p>`:''}
         ${this.error?html`<p role="alert" class="error">${this.error}</p>`:''}
-        ${this.receipt?html`<div class="stack"><h3>Verified publication</h3><span class="address">${this.receipt.address}</span><span class="muted address">Transaction: ${this.receipt.hash}</span><button class="secondary" @click=${()=>navigator.clipboard.writeText(this.receipt!.address).catch(error=>this.error=errorMessage(error))}>Copy contract address</button></div>`:''}
+        ${this.receipt?html`<div class="stack"><h3>Verified publication</h3><span class="address">${displayIdentifier(this.receipt.address)}</span><span class="muted address">Transaction: ${displayIdentifier(this.receipt.hash)}</span><button class="secondary" @click=${()=>navigator.clipboard.writeText(this.receipt!.address).catch(error=>this.error=errorMessage(error))}>Copy contract address</button></div>`:''}
        </article>
       </section>
     </main>`

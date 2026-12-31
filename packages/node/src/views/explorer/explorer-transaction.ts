@@ -1,8 +1,9 @@
+import { displayIdentifier, copyExplorerIdentifier, stringifyDisplayedParameters } from '../../identifier-display.js'
 import { LitElement, html } from 'lit'
 import { customElement, property, state } from 'lit/decorators.js'
 import { ledgerStyles } from '../../elements/explorer/ledger-styles.js'
 import { getExplorerSource } from '../../controllers/public-explorer.js'
-import { readTransaction, boundedRead, transactionReferences, nativeMovement, formatLfc, compactLfc, explorerLink, stringify } from '../../controllers/explorer-data.js'
+import { readTransaction, boundedRead, transactionReferences, nativeMovement, formatLfc, compactLfc, explorerLink } from '../../controllers/explorer-data.js'
 
 @customElement('explorer-transaction')
 export class ExplorerTransaction extends LitElement {
@@ -71,7 +72,7 @@ export class ExplorerTransaction extends LitElement {
   }
 
   #field(label: string, value: unknown, copy = false) {
-    return html`<div><dt>${label}</dt><dd><code>${String(value ?? '—')}</code></dd>${copy ? html`<button aria-label=${`Copy ${label.toLowerCase()}`} @click=${() => this.#copy(String(value), label)}>Copy</button>` : ''}</div>`
+    return html`<div><dt>${label}</dt><dd><code>${displayIdentifier(value)}</code></dd>${copy ? html`<button aria-label=${`Copy ${label.toLowerCase()}`} @click=${() => this.#copy(copyExplorerIdentifier(value), label)}>Copy</button>` : ''}</div>`
   }
 
   static styles = ledgerStyles
@@ -91,7 +92,7 @@ export class ExplorerTransaction extends LitElement {
           ${this.inclusion ? html`<div><dt>${this.publicMode ? 'Reported block' : 'Local block'}</dt><dd><a href=${explorerLink('block', { selected: this.inclusion.hash, index: String(this.inclusion.index) })}>#${String(this.inclusion.index)}</a></dd></div>` : ''}
           <div><dt>Fee paid</dt><dd>Not recorded in the transaction payload. The block view shows total block fees.</dd></div>
         </dl><p role="status" class="muted">${this.copyStatus}</p></section>
-        <section class="panel detail"><h2>Call parameters</h2><pre>${stringify(tx.params || [])}</pre></section>
+        <section class="panel detail"><h2>Call parameters</h2><pre>${stringifyDisplayedParameters(tx.params || [])}</pre></section>
         <p class="muted">The content hash is checked before display. A local block reference is not an independent proof of finality. Unknown token amounts are not presented as LFC.</p>`}
     </main>`
   }

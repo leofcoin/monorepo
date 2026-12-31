@@ -52,15 +52,18 @@ export const ledgerStyles = css`
   .metric { padding: 20px; }
   .metric strong { display: block; margin-top: 10px; font-size: 22px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
   @media (max-width: 700px) {
-    main { padding: 20px 12px; gap: 16px; }
+    main { padding: 16px 10px; gap: 12px; }
     .toolbar, footer { padding: 12px; }
-    th, td { padding: 14px 12px; }
+    th, td { padding: 11px 8px; }
     .optional { display: none; }
-    .row-hash { max-width: 13ch; }
+    .row-hash { max-width: 16ch; }
     .fields > div { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
     dt { grid-column: 1 / -1; }
     .detail, .metric { padding: 16px; }
-    .metrics { grid-template-columns: 1fr; }
+    .metrics { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 6px; }
+    .metric { padding: 12px 9px; border-radius: 14px; }
+    .metric .muted { font-size: 11px; }
+    .metric strong { font-size: 16px; }
     input { width: 100%; }
   }
 `

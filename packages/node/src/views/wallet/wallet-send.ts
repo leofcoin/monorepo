@@ -1,3 +1,4 @@
+import { displayIdentifier } from '../../identifier-display.js'
 import { LitElement, html, css } from 'lit'
 import { customElement, property, state } from 'lit/decorators.js'
 import { formatWalletUnits as formatUnits, parseWalletUnits as parseUnits } from '../../controllers/transfer.js'
@@ -657,7 +658,7 @@ export class WalletSend extends LitElement {
                         <path d="M5 12h14m-6-6 6 6-6 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
                       </svg>`}
               </button>`}
-        ${this.hash ? html`<p class="hash">Transaction: ${this.hash}</p>` : ''}
+        ${this.hash ? html`<p class="hash">Transaction: ${displayIdentifier(this.hash)}</p>` : ''}
         ${this.error ? html`<p role="alert" class="error">${this.error}</p>` : ''}
       </section>
       <dialog aria-labelledby="contact-picker-heading"

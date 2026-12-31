@@ -1,3 +1,4 @@
+import { displayIdentifier, compactIdentifier } from '../identifier-display.js'
 import { html, css, LiteElement, property, customElement, map } from '@vandeurenglenn/lite'
 import { render } from 'lit-html'
 import generateAccount from '@leofcoin/generate-account'
@@ -794,7 +795,7 @@ export class LoginScreen extends LiteElement {
       <section class="node-source" aria-label="Chain information source">
         <p class="node-source-heading">${network.label} · Browser node</p>
         <p class="source-note">This network uses a separate PQ wallet. Switch networks to open your classical wallet.</p>
-        <code title=${network.chainId}>${network.chainId.slice(0, 15)}…${network.chainId.slice(-8)}</code>
+        <code title=${displayIdentifier(network.chainId)}>${compactIdentifier(network.chainId, 15, 8)}</code>
       </section>
     `
     return html`
@@ -805,7 +806,7 @@ export class LoginScreen extends LiteElement {
             aria-pressed=${this.explorerSourcePreference === 'local-first'} ?disabled=${this.busy}>
             <span>Local node · connected</span>
             <small>${network.label} · ${this.localNode.synced ? 'Synced' : 'Syncing'} · block ${String(this.localNode.tipIndex)} · ${this.localNode.connectedPeers} peers</small>
-            <code title=${this.localNode.chainId}>${this.localNode.chainId.slice(0, 15)}…${this.localNode.chainId.slice(-8)}</code>
+            <code title=${displayIdentifier(this.localNode.chainId)}>${compactIdentifier(this.localNode.chainId, 15, 8)}</code>
           </button>
         ` : html`
           <p class="source-status" role=${this.localNodeStatus === 'error' ? 'alert' : 'status'}>

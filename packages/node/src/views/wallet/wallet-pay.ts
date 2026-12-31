@@ -1,3 +1,4 @@
+import { displayIdentifier } from '../../identifier-display.js'
 import { LitElement, html, css } from 'lit'
 import { property, customElement, state } from 'lit/decorators.js'
 import { parseWalletUnits as parseUnits } from '../../controllers/transfer.js'
@@ -204,7 +205,7 @@ export class WalletPay extends LitElement {
           ${this.preview.state === 'loading' ? html`<p class="notice">Checking balance and estimating fee…</p>` : this.preview.state === 'error' ? html`<p class="error">${this.preview.error}</p>` : quote && !quote.affordable ? html`<p class="error">Insufficient balance for the amount and estimated fee.</p>` : !this.amount ? html`<p class="notice">Enter an amount to see the estimated fee.</p>` : quote ? html`<p class="muted">Your wallet signs only after you confirm. A higher exact fee requires another review.</p>` : ''}
         </div>` : ''}
         ${this.validationError ? html`<p class="error" role="alert">${this.validationError}</p>` : ''}
-        ${this.txHash ? html`<div><p class="muted">Transaction hash</p><div class="address">${this.txHash}</div></div>` : ''}
+        ${this.txHash ? html`<div><p class="muted">Transaction hash</p><div class="address">${displayIdentifier(this.txHash)}</div></div>` : ''}
         ${terminal ? '' : html`<footer><button ?disabled=${this.#busy} @click=${this.#cancel}>Cancel</button><button class="primary" ?disabled=${!this.#canPay} @click=${this.#accept}>Confirm</button></footer>`}
       </section>`}
     </main>`

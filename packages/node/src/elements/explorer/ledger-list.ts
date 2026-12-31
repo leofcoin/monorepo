@@ -1,3 +1,4 @@
+import { displayIdentifier } from '../../identifier-display.js'
 import { LitElement, html } from 'lit'
 import { state } from 'lit/decorators.js'
 import { ledgerStyles } from './ledger-styles.js'
@@ -128,7 +129,7 @@ export class ExplorerLedgerList extends LitElement {
       <tbody>${rows.map(block => {
         const economics = blockEconomics(block)
         return html`<tr>
-        <td><a href=${explorerLink('block', { selected: block.hash, index: block.index })}>#${block.index.toLocaleString()}</a><br/><code class="muted row-hash" title=${block.hash}>${shortId(block.hash)}</code></td>
+        <td><a href=${explorerLink('block', { selected: block.hash, index: block.index })}>#${block.index.toLocaleString()}</a><br/><code class="muted row-hash" title=${displayIdentifier(block.hash)}>${shortId(block.hash, 8, 6)}</code></td>
         <td class="optional" title=${new Date(Number(block.timestamp)).toLocaleString()}>${age(block.timestamp)}</td>
         <td class="numeric"><a href=${explorerLink('block', { selected: block.hash, index: block.index })}>${block.transactions.length.toLocaleString()}</a></td>
         <td class="numeric optional">${block.validators.length}</td>
@@ -146,11 +147,11 @@ export class ExplorerLedgerList extends LitElement {
         const movement = nativeMovement(tx, this.nativeToken)
         const params = { selected: row.hash, ...(row.blockHash ? { blockHash: row.blockHash, blockIndex: String(row.blockIndex) } : {}) }
         return html`<tr>
-          <td>${row.hash ? html`<a href=${explorerLink('transaction', params)}><code class="row-hash" title=${row.hash}>${shortId(row.hash)}</code></a>` : 'Unavailable'}<br/><span class="muted">${tx ? age(tx.timestamp) : 'Transaction body unavailable'}</span></td>
+          <td>${row.hash ? html`<a href=${explorerLink('transaction', params)}><code class="row-hash" title=${displayIdentifier(row.hash)}>${shortId(row.hash, 8, 6)}</code></a>` : 'Unavailable'}<br/><span class="muted">${tx ? age(tx.timestamp) : 'Transaction body unavailable'}</span></td>
           ${row.error ? html`<td colspan="5" class="error">${row.error}</td>` : html`
             <td><span class="badge">${tx.method || 'Contract creation'}</span></td>
-            <td class="optional"><code title=${tx.from}>${shortId(tx.from)}</code></td>
-            <td class="optional"><code title=${String(movement?.recipient || tx.to)}> ${shortId(movement?.recipient || tx.to)}</code></td>
+            <td class="optional"><code title=${displayIdentifier(tx.from)}>${shortId(tx.from)}</code></td>
+            <td class="optional"><code title=${displayIdentifier(String(movement?.recipient || tx.to))}> ${shortId(movement?.recipient || tx.to)}</code></td>
             <td>${this.mode === 'pool' ? html`<span class="badge">${this.publicMode ? 'Pending at source' : 'Pending locally'}</span>` : html`<a href=${explorerLink('block', { selected: row.blockHash, index: row.blockIndex })}>#${row.blockIndex}</a>`}</td>
             <td class="numeric" title=${movement ? `${formatLfc(movement.units)} LFC` : 'Not a recognized native-token movement'}>${movement ? compactLfc(movement.units) : '—'}</td>`}
         </tr>`

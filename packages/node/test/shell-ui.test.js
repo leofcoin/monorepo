@@ -2247,3 +2247,78 @@ test('drawer address book CRUD and searchable recipient dialog', {
   await waitFor(`shell.currentRoute === 'address-book' && !cachedSendView.shadowRoot.querySelector('dialog').open`)
   assert.deepEqual(errors, [])
 })
+
+test('H3 explorer displays bare digests, copies searchable hashes and retains canonical routes at phone and desktop sizes', {
+  skip: !runShellUiTests, timeout: 30000
+}, async t => {
+  const { evaluate, waitFor, resize, errors, call } = await createShellFixture(t)
+  const blockDigest = 'ab'.repeat(64), txDigest = 'cd'.repeat(64), previousDigest = 'ef'.repeat(64)
+  const prefix = 'lfc-pq-research-h3:'
+  const blockHash = prefix+'block:'+blockDigest, txHash=prefix+'transaction:'+txDigest
+  await evaluate(`localStorage.setItem('leofcoin:selected-network:v2','h3');
+    const address = 'lfc:' + 'A'.repeat(71);
+    globalThis.fixtureH3Tx = {hash:${JSON.stringify(txHash)},size:384,transaction:{from:address,to:address,method:'transfer',params:[address,'4'],nonce:1,timestamp:Date.now()}};
+    globalThis.fixtureH3Block = {hash:${JSON.stringify(blockHash)},index:1,previousHash:${JSON.stringify(prefix+'block:'+previousDigest)},timestamp:Date.now(),producer:address,validators:[{address,reward:0n}],transactions:[fixtureH3Tx.hash],size:600,fees:0n,reward:0n,loaded:true,protocolVersion:'h3'};
+    chain.h3 = true; chain.nativeToken=address; chain.lastBlock=Promise.resolve(fixtureH3Block);
+    chain.readH3Block = id => id===fixtureH3Block.hash ? fixtureH3Block : undefined;
+    chain.readH3Transaction = id => id===fixtureH3Tx.hash ? fixtureH3Tx : undefined;
+    chain.getBlocks = async (start,end) => start<=1 && end>1 ? [fixtureH3Block] : [];
+    peernet.ledgerNetwork='leofcoin:pq-research-h3';
+    Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText: async value => globalThis.fixtureCopied=value}});
+    location.hash='#!/explorer/blocks'; true`)
+  await waitFor(`shell.shadowRoot.querySelector('explorer-view')?.shadowRoot?.querySelector('explorer-blocks')?.shadowRoot?.querySelector('tbody tr')`)
+  await evaluate(`globalThis.explore=shell.shadowRoot.querySelector('explorer-view');globalThis.list=explore.shadowRoot.querySelector('explorer-blocks');true`)
+  assert.equal(await evaluate(`list.shadowRoot.querySelector('.row-hash').title`),blockDigest)
+  assert.equal(await evaluate(`list.shadowRoot.querySelector('.row-hash').textContent`),blockDigest.slice(0,8)+'…'+blockDigest.slice(-6))
+  assert.equal(await evaluate(`new URLSearchParams(list.shadowRoot.querySelector('tbody a').getAttribute('href').split('?')[1]).get('selected')`),blockHash)
+  for(const width of [1280,390]) {
+    await resize(width)
+    assert.equal(await evaluate(`list.scrollWidth<=list.clientWidth && explore.scrollWidth<=explore.clientWidth`),true)
+    if(process.env.EXPLORER_SCREENSHOT_DIR) {
+      const screenshot=await call('Page.captureScreenshot',{format:'png'})
+      await writeFile(join(process.env.EXPLORER_SCREENSHOT_DIR,`explorer-block-list-${width}.png`),Buffer.from(screenshot.data,'base64'))
+    }
+  }
+  await resize(1280)
+  await evaluate(`list.shadowRoot.querySelector('tbody a').click();true`)
+  await waitFor(`explore.shadowRoot.querySelector('explorer-block')?.block?.hash === fixtureH3Block.hash`)
+  await evaluate(`globalThis.blockDetail=explore.shadowRoot.querySelector('explorer-block');true`)
+  await waitFor(`blockDetail.shadowRoot.querySelector('tbody tr a')`)
+  assert.equal(await evaluate(`blockDetail.shadowRoot.querySelector('.identifier code').textContent`),blockDigest)
+  assert.equal(await evaluate(`blockDetail.shadowRoot.querySelector('.identifier code').title`),blockDigest)
+  assert.equal(await evaluate(`blockDetail.shadowRoot.textContent.includes('lfc-pq-research-h3:')`),false)
+  await evaluate(`blockDetail.shadowRoot.querySelector('[aria-label="Copy block hash"]').click();true`)
+  await waitFor(`globalThis.fixtureCopied === ${JSON.stringify(blockDigest)}`)
+  await evaluate(`blockDetail.shadowRoot.querySelector('tbody a').click();true`)
+  await waitFor(`explore.shadowRoot.querySelector('explorer-transaction')?.hash === fixtureH3Tx.hash`)
+  await evaluate(`globalThis.txDetail=explore.shadowRoot.querySelector('explorer-transaction');true`)
+  await waitFor(`txDetail.shadowRoot.querySelector('.fields code')`)
+  assert.equal(await evaluate(`txDetail.shadowRoot.querySelector('.fields code').textContent`),txDigest)
+  assert.equal(await evaluate(`txDetail.shadowRoot.textContent.includes('lfc-pq-research-h3:')`),false)
+  assert.equal(await evaluate(`txDetail.shadowRoot.textContent.includes('lfc:')`),true)
+  await evaluate(`txDetail.shadowRoot.querySelector('[aria-label="Copy transaction hash"]').click();true`)
+  await waitFor(`globalThis.fixtureCopied === ${JSON.stringify(txDigest)}`)
+  for (const width of [1280,390]) {
+    await resize(width)
+    assert.equal(await evaluate(`txDetail.scrollWidth<=txDetail.clientWidth && explore.scrollWidth<=explore.clientWidth`),true)
+    const screenshot=await call('Page.captureScreenshot',{format:'png'})
+    // Optional screenshot output is for local visual inspection, not repository files.
+    if(process.env.EXPLORER_SCREENSHOT_DIR)await writeFile(join(process.env.EXPLORER_SCREENSHOT_DIR,`explorer-${width}.png`),Buffer.from(screenshot.data,'base64'))
+  }
+  const submit = async query => {
+    await evaluate(`explore.searchQuery=${JSON.stringify(query)};await explore.rendered;explore.shadowRoot.querySelector('form').requestSubmit();true`)
+  }
+  await submit(blockDigest)
+  await waitFor(`explore.selected==='block' && blockDetail.block?.hash===fixtureH3Block.hash`)
+  assert.equal(await evaluate(`new URLSearchParams(location.hash.split('?')[1]).get('selected')`),blockHash)
+  await resize(390)
+  assert.equal(await evaluate(`blockDetail.scrollWidth<=blockDetail.clientWidth`),true)
+  await submit(txDigest)
+  await waitFor(`explore.selected==='transaction' && txDetail.hash===fixtureH3Tx.hash`)
+  assert.equal(await evaluate(`new URLSearchParams(location.hash.split('?')[1]).get('selected')`),txHash)
+  await submit(blockHash)
+  await waitFor(`explore.selected==='block' && blockDetail.block?.hash===fixtureH3Block.hash`)
+  await submit('a1'.repeat(64))
+  await waitFor(`explore.searchError.includes('not found')`)
+  assert.deepEqual(errors,[])
+})
