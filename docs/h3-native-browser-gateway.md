@@ -214,3 +214,19 @@ certified owners are shown with compact labels and an indication if more
 exist; a manual wallet target is independently verified on use. Cancel
 queues a safe stop and cleans up an in-flight browser start; no fallback to
 direct internet browsing is allowed.
+
+## Use your own browser or other HTTPS client
+
+After the volunteer wallet registers and grants your wallet access on the certified chain, run your normal Leofcoin node (no built-in Browser tab is required):
+
+```sh
+leofcoin node --gateway-client 'lfc:YOUR_VOLUNTEER_WALLET' --gateway-port 8765
+```
+
+Configure the HTTPS proxy in your browser or application to **HTTP proxy `127.0.0.1:8765`** (not an HTTPS-to-proxy endpoint and not SOCKS). For example:
+
+```sh
+curl --noproxy '' --proxy http://127.0.0.1:8765 https://example.com
+```
+
+An independently launched Chromium profile can use `--proxy-server=http://127.0.0.1:8765 --proxy-bypass-list=<-loopback> --disable-quic`. Use a separate profile; existing browser instances may ignore startup flags. No system-wide settings are changed. This is a private loopback HTTP CONNECT proxy for public HTTPS port 443 only, not a general VPN, plaintext HTTP proxy or anonymous connection. Gateway access remains subject to fresh certified wallet grants, and revocation closes tunnels. Your external browser may independently bypass a manually configured proxy for other traffic depending on its own configuration; do not treat it as an anonymity guarantee. Never expose the loopback proxy over your LAN or disable TLS certificate validation.

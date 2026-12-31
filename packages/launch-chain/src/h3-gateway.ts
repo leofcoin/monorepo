@@ -9,7 +9,7 @@ import {openBrowserControl} from './h3-browser-control.js'
 import {assertPqH3Address} from '@leofcoin/lib/pq-h3-address'
 import type {H3GatewayContractContext,GatewayContractAccess} from './h3-gateway-contract.js'
 import {validateGatewayOptions,normalizeGatewayPeerId,displayGatewayPeerId,shouldOpenGatewayCompanion,type CliOptions} from './cli-options.js'
-const version='4.3.0-h3.4'
+const version='4.3.0-h3.5'
 const isAccount=(value:unknown)=>{try{assertPqH3Address(value);return true}catch{return false}}
 const isTarget=(value:unknown)=>Boolean(normalizeGatewayPeerId(value))||isAccount(value)
 const isPeer=(id:unknown)=>typeof id==='string'&&/^pq-peer1:[0-9a-f]{128}$/.test(id)
