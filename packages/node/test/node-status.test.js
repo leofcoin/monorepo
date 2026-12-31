@@ -45,3 +45,11 @@ test('catch-up is bounded and unknown targets do not become fictitious progress'
   assert.equal(nodeStatus({ ...connected, sync: 'syncing', local: -1, target: 0, start: -1 }).progress, 0)
   assert.equal(nodeStatus({ ...connected, version: undefined }).ready, false)
 })
+
+ test('local certified replay is visible separately from live synchronization and never marks ready',()=>{
+  const status=nodeStatus({...connected,replay:{verified:500,total:1000,peers:['authenticated-1','authenticated-2']}})
+  assert.equal(status.ready,false);assert.equal(status.progress,50);assert.equal(status.compatible,2);assert.equal(status.label,'Verifying local history 500/1000')
+  assert.equal(nodeStatus({...connected,replay:{verified:0,total:null,peers:[]}}).label,'Reading local certified history…')
+  assert.equal(nodeStatus({...connected,replay:{verified:1000,total:1000,peers:['authenticated-1']}}).ready,false)
+  assert.equal(nodeStatus(connected).ready,true)
+ })

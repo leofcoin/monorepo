@@ -123,6 +123,18 @@ test('normal browser Validator page signs real admission against separately pinn
   await until(()=>js("chain.state.sync==='synced'&&chain.lastBlockHeight>"+beforeHeight),'normal still-open browser automatically re-discovers peer and executes next certified block',75000)
   assert.equal(await js('globalThis.peernet?.peerId'),peerId)
   assert.equal(await js("(async()=>String(await chain.balanceOf("+JSON.stringify(candidate.selectedAccount)+")))()"),'1000')
+  // Reopen the real persisted IndexedDB prefix. Capture the ordinary shell's
+  // replay presentation at its publication boundary without slowing or faking
+  // storage or authentication. No certified chain is exposed during replay.
+  const cachedHeight=await js('chain.lastBlockHeight')
+  await call('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{globalThis.replayEvents=[];let bus;Object.defineProperty(globalThis,'pubsub',{configurable:true,get:()=>bus,set:value=>{bus=value;const publish=value.publish;value.publish=function(event,data,...rest){const result=publish.call(this,event,data,...rest);if(event==='node:local-replay'&&data)globalThis.replayEvents.push({verified:data.verified,total:data.total,peers:data.peers.length,chain:!!globalThis.chain?.h3,ready:!!document.querySelector('app-shell')?.nodeStatus?.ready});return result}}})})()`})
+  await call('Page.reload',{ignoreCache:true})
+  await until(()=>js("Array.isArray(globalThis.replayEvents)&&globalThis.chain?.h3&&chain.state.sync==='synced'&&chain.lastBlockHeight>="+cachedHeight),'cached browser restart independently verifies all records')
+  const replay=await js('globalThis.replayEvents')
+  console.log('Cached replay trace',cachedHeight,replay)
+  assert(replay.some(event=>event.total===cachedHeight+1&&event.verified===0),'cached replay start count is actual durable rows')
+  assert(replay.some(event=>event.total===cachedHeight+1&&event.verified===cachedHeight+1),'cached replay reaches verified row count')
+  assert(replay.every(event=>!event.chain&&!event.ready),'no partial replay state is published as a ready or usable chain')
 
  }catch(e){console.error(errors.slice(-8));console.error(await js("({state:globalThis.chain?.state,login:"+login+"?.loginError,app:"+app+"?.nodeStartError,view:"+view+"?.shadowRoot?.innerText})").catch(()=>({})));throw e}
 })

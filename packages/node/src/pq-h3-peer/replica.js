@@ -63,10 +63,10 @@ class DedicatedWorker {
 export class H3PeerReplica {
  #genesis;#worker;#membership;#contracts;#gatewayAccess;#gatewayView;#epochs=new Map();#recordHashes=new Map();#count=0;#storage;#committed=new Set();#nonces=new Map();#tip=null;#closed=false;#busy=false
  constructor(token){if(token!==INTERNAL)throw Error('Create replica through the dedicated initializer')}
- static async open({genesisBytes,expectedChainId,workerURL,recordStorage}){
-  return H3PeerReplica.#open({genesisBytes,expectedChainId,workerURL,recordStorage})
+ static async open({genesisBytes,expectedChainId,workerURL,recordStorage,onReplayProgress}){
+  return H3PeerReplica.#open({genesisBytes,expectedChainId,workerURL,recordStorage,onReplayProgress})
  }
- static async #open({genesisBytes,expectedChainId,workerURL,recordStorage}){
+ static async #open({genesisBytes,expectedChainId,workerURL,recordStorage,onReplayProgress}){
   const replica=new H3PeerReplica(INTERNAL)
   replica.#genesis=validatePqH3Genesis(bounded(genesisBytes,4*1024*1024),expectedChainId)
   if(replica.#genesis.validatorPolicy)replica.#membership=initializeH3Membership(replica.#genesis)
@@ -77,10 +77,13 @@ export class H3PeerReplica {
    replica.#storage=recordStorage??await openH3BrowserRecordStorage(expectedChainId)
    const stored=await replica.#storage.count()
    if(!Number.isSafeInteger(stored)||stored<0||stored>H3_PEER_MAX_BLOCKS)throw Error('Invalid H3 cached height')
+   let reportedAt=performance.now()
+   onReplayProgress?.(0,stored)
    for(let index=0;index<stored;index++){
     const raw=await replica.#storage.read(index)
     if(!raw)throw Error('Missing H3 cached record')
     await replica.#append(raw,false)
+    const now=performance.now();if(index+1===stored||now-reportedAt>=500){reportedAt=now;onReplayProgress?.(index+1,stored)}
    }
    return replica
   }
