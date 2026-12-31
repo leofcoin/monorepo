@@ -59,7 +59,7 @@
     "tslib": "^2.8.1"
   },
   "dependencies": {
-    "@leofcoin/utils": "^1.1.45",
+    "@leofcoin/utils": "1.1.46",
     "@leofcoin/binary": "^1.1.0"
   }
 }
