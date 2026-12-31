@@ -102,11 +102,12 @@ test('ordinary H3 CLI registers wallet grants, discovers exit without routing ID
   const pairingFile=(await reader.wait(/Browser tab pairing file \(private\): ([^\r\n]+)/))[1],pairing=JSON.parse(await readFile(pairingFile,'utf8')),url=new URL(pairing.pairingUrl),token=url.hash.slice(1),local=url.origin
   await reader.wait(/Gateway certified quorum: height /,45000)
   const post=async(op,body={})=>fetch(local+'/api/'+op,{method:'POST',headers:{Origin:local,Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),redirect:'error'})
-  assert.equal((await post('pair')).status,200)
+  const paired=await post('pair');assert.equal(paired.status,200);assert.deepEqual((await paired.json()).gateways,{fresh:true,owners:[owner.selectedAccount],total:1})
   const started=await post('start',{gateway:owner.selectedAccount,url:'https://example.com',width:640,height:480});assert.equal(started.status,200)
   await wait(async()=>{const r=await post('frame');return r.status===200&&(await r.arrayBuffer()).byteLength>2000},'wallet-address local Browser renderer',35000)
   assert.match((await invoke(args(owner,'gateway','revoke',client.selectedAccount))).stdout,/gateway revoke:/)
   await wait(async()=>{const r=await post('state');return r.status===200&&!(await r.json()).active},'revocation clears active Browser renderer',25000)
+  await wait(async()=>{const r=await post('state');if(r.status!==200)return false;const s=await r.json();return s.gateways.fresh===true&&s.gateways.total===0&&s.gateways.owners.length===0},'certified revoked wallet disappears from Browser choices',25000)
   assert.equal((await post('frame')).status,400);assert.equal(reader.child.exitCode,null)
   console.log('Wallet-address Browser renderer and revocation screen cleanup verified')
  }

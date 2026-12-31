@@ -76,7 +76,7 @@ export async function openH3NodeGateway(options:CliOptions,root:string,stars:str
    autoOpen:shouldOpenGatewayCompanion(options,process.platform,Boolean(process.stdin.isTTY),Boolean(process.stdout.isTTY),Boolean(process.env.DISPLAY||process.env.WAYLAND_DISPLAY)),
    // Context owner supplies only current certified wallet grants. Optional
    // method supports the preactivation checkpoint and legacy static roles.
-   authorizedOwners:()=> (contract as (H3GatewayContractContext&{authorizedOwners?:()=>Promise<{fresh:boolean;owners:string[];total:number}>})|undefined)?.authorizedOwners?.()??Promise.resolve({fresh:false,owners:[],total:0}),
+   authorizedOwners:()=> contract?.authorizedOwners()??Promise.resolve({fresh:false,owners:[],total:0}),
    role:()=>({mode:handle?.mode??'inactive',gateway:clientPeer}),
    async startClient(id){id=normalizeGatewayPeerId(id)??id;if(handle){if(handle.mode!=='client'||clientPeer!==id||!handle.port)throw Error('Stop the previous gateway role');return {port:handle.port,owned:false}}const opened=await start('client',[id]);if(!opened.port)throw Error('Gateway proxy unavailable');return {port:opened.port,owned:true}},
    async stopClient(){if(handle?.mode==='client')await stop()},runExclusive})
