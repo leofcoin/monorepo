@@ -1,13 +1,15 @@
 import { PQ_H3_ID_PREFIX } from '@leofcoin/lib/pq-h3-profile'
+import { assertPqH3Address } from '@leofcoin/lib/pq-h3-address'
 import { CodecHash } from '@leofcoin/codec-format-interface'
 import { boundedRead, explorerLink, safeHeight } from './explorer-data.js'
 
-const invalidQuery = () => new Error('Enter a block index, complete block hash or transaction hash.')
+const invalidQuery = () => new Error('Enter a block index, complete block hash, transaction hash or Leofcoin account address.')
 
 export function parseExplorerSearch(input) {
   if (typeof input === 'number' && (!Number.isSafeInteger(input) || input < 0)) throw invalidQuery()
   const value = String(input ?? '').trim()
   if (!value || value.length > 160) throw invalidQuery()
+  if(value.startsWith('lfc:')){try{assertPqH3Address(value);return {kind:'account',address:value}}catch{throw new Error('Enter a complete valid Leofcoin account address.')}}
   if (/^[0-9a-f]{128}$/i.test(value)) return { kind: 'h3-digest', digest: value.toLowerCase() }
   if (/^\d+n?$/.test(value)) return { kind: 'index', index: BigInt(value.replace(/n$/, '')) }
   if(/^lfc-pq-research-h3:(block|transaction):[0-9a-f]{128}$/.test(value))return {kind:value.split(':')[1],hash:value}
@@ -23,13 +25,14 @@ export function parseExplorerSearch(input) {
   } catch { throw invalidQuery() }
 }
 
-export async function resolveExplorerSearch(input, getSource) {
+export async function resolveExplorerSearch(input, getSource, networkKey) {
   const query = parseExplorerSearch(input)
+  if(query.kind==='account'){if(networkKey&&networkKey!=='h3'||!networkKey&&(await getSource())?.chain?.h3!==true)throw new Error('Account lookup is available on the Leofcoin testnet.');return explorerLink('account',{address:query.address})}
   if (query.kind === 'h3-digest') {
     const source = await getSource()
     const chain = source?.chain
     if (!chain?.h3 || typeof chain.readH3Block !== 'function' || typeof chain.readH3Transaction !== 'function')
-      throw new Error('A complete hexadecimal hash requires the synchronized H3 browser node.')
+      throw new Error('A complete hexadecimal hash requires the synchronized browser node.')
     const blockHash = PQ_H3_ID_PREFIX + 'block:' + query.digest
     const transactionHash = PQ_H3_ID_PREFIX + 'transaction:' + query.digest
     const [block, transaction] = await Promise.all([

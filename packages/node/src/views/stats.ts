@@ -73,7 +73,7 @@ export class StatsView extends LitElement {
     dd { margin: 6px 0 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
     ul { padding: 0; margin: 0; list-style: none; max-height: 150px; overflow: auto; }
     li { font: 12px ui-monospace, monospace; overflow-wrap: anywhere; padding: 6px 0; }
-    button, select { min-height: 40px; font: inherit; font-size: 12px; border: 1px solid var(--lfc-glass-border, #51474e); border-radius: 10px; background: var(--md-sys-color-surface-container, #171619); color: inherit; padding: 8px 12px; }
+    button, select { min-height: 44px; font: inherit; font-size: 12px; border: 1px solid var(--lfc-glass-border, #51474e); border-radius: 10px; background: var(--md-sys-color-surface-container, #171619); color: inherit; padding: 8px 12px; }
     button { cursor: pointer; }
     button:hover { background: var(--md-sys-color-surface-container-high, #302d32); }
     button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--md-sys-color-primary, #8dbbff); outline-offset: 2px; }
@@ -113,7 +113,7 @@ export class StatsView extends LitElement {
       <header><span class="eyebrow">${getSelectedNetwork().label} · Live diagnostics</span>
         <h1>Node activity</h1><p class="muted">Sync, connections and observed network traffic. Metadata only, stored in memory for this tab.</p>
       </header>
-      ${!status.started ? html`<section class="notice"><p class="muted">Your wallet is locked. Start the browser node to see live network activity.</p><a href="#!/wallet">Open wallet →</a></section>` : ''}
+      ${!status.started ? getSelectedNetwork().key==='h3'?html`<section class="notice"><p class="muted">The browser node is starting. You can browse network activity without opening a wallet.</p></section>`:html`<section class="notice"><p class="muted">Start the browser node to see live network activity.</p><a href="#!/wallet">Open wallet →</a></section>` : ''}
       <div class="metrics">
         <section class="card metric"><span class="muted">Incoming events</span><strong class="in">${totals.incoming}</strong><span class="muted">${sizeLabel(totals.bytesIn)} measured</span></section>
         <section class="card metric"><span class="muted">Outgoing events</span><strong class="out">${totals.outgoing}</strong><span class="muted">${sizeLabel(totals.bytesOut)} measured</span></section>

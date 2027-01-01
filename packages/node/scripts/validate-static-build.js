@@ -12,9 +12,9 @@ const { init, parse } = createRequire(require.resolve('rollup-plugin-esbuild'))(
 const defaultRoot = join(import.meta.dirname, '..', 'www')
 const routes = {
   'shell.js': ['wallet','dex','address-book','identity','explorer','validator','stats','editor','chat','browser','faucet','settings'],
-  'wallet.js': ['wallet-send','wallet-receive','wallet-pay','wallet-transactions'],
+  'wallet.js': ['wallet-send','wallet-receive','wallet-pay','wallet-transactions','wallet-payments'],
   'identity.js': ['identity-dashboard','identity-accounts','identity-account','identity-actions'],
-  'explorer.js': ['explorer-dashboard','explorer-blocks','explorer-block','explorer-block-transactions','explorer-transactions','explorer-transaction','explorer-pool']
+  'explorer.js': ['explorer-dashboard','explorer-blocks','explorer-block','explorer-block-transactions','explorer-transactions','explorer-transaction','explorer-pool','explorer-account']
 }
 const routeModules = Object.values(routes).flat().map(route => `${route}.js`)
 const requiredFiles = ['index.html','shell.js','sw.js','manifest.json','chain/node-browser.js','chain/chain.js','chain/pq.js','chain/pq-genesis.json',

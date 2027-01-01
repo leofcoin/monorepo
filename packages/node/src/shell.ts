@@ -203,7 +203,7 @@ class AppShell extends LiteElement {
   }
 
   get nodeStatus(): NodeStatus {
-    return nodeStatus({ started: this.nodeStarted, error: this.nodeStartError,
+    return nodeStatus({ started: this.nodeStarted, error: this.nodeStartError, walletRequiredForStartup:this.selectedNetworkKey!=='h3',
       sync: globalThis.chain?.state?.sync, local: this.lastBlockIndex,
       target: this.syncTargetIndex, start: this.syncStartIndex,
       connections: globalThis.peernet?.connections || {}, version: globalThis.chain?.version,

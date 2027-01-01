@@ -3,6 +3,8 @@ import test from 'node:test'
 import { formatRankingBalance, rankActivity, rankHolders } from '../src/controllers/explorer-rankings.js'
 
 test('formats holder balances without floating point precision loss', () => {
+  assert.equal(formatRankingBalance(996000n,true),'996,000')
+  assert.equal(formatRankingBalance(0n,true),'0')
   assert.equal(formatRankingBalance(5000226027397260273972572n), '5,000,226.0273…')
   assert.equal(formatRankingBalance(2000000000000000000n), '2')
   assert.equal(formatRankingBalance(1n), '0…')

@@ -285,7 +285,7 @@ export class LoginScreen extends LiteElement {
 
     if (!this.hasWallet && !this.importing) {
       if(network==='leofcoin:pq-research-h3'){
-        const Wallet=await getH3Wallet(),pq=new Wallet();try{this.decodedMnemonic=await pq.generate();pq.bindChainId(H3_CHAIN_ID);wallet={identity:await pq.exportProfile(password),accounts:[['H3 account',pq.selectedAccount,pq.selectedAccount]],selectedAccount:pq.selectedAccount,selectedAccountIndex:0}}finally{pq.destroy()}
+        const Wallet=await getH3Wallet(),pq=new Wallet();try{this.decodedMnemonic=await pq.generate();pq.bindChainId(H3_CHAIN_ID);wallet={identity:await pq.exportProfile(password),accounts:[['Leofcoin account',pq.selectedAccount,pq.selectedAccount]],selectedAccount:pq.selectedAccount,selectedAccountIndex:0}}finally{pq.destroy()}
       } else if (network === 'leofcoin:pq') {
         const pq = new PqWallet()
         try {
@@ -304,7 +304,7 @@ export class LoginScreen extends LiteElement {
         ? NaN : Number(selectedAccountIndexText)
       wallet = { identity, accounts, selectedAccount, selectedAccountIndex }
     }
-    if((wallet.identity?.format==='leofcoin:pq-h3-research-wallet-profile') !== (network==='leofcoin:pq-research-h3'))throw new Error('Saved H3 wallet does not match this network')
+    if((wallet.identity?.format==='leofcoin:pq-h3-research-wallet-profile') !== (network==='leofcoin:pq-research-h3'))throw new Error('Saved wallet does not match this network')
     if ((wallet.identity?.format === 'leofcoin:pq-wallet-profile') !== (network === 'leofcoin:pq'))
       throw new Error('The saved wallet does not match this network.')
     if (['leofcoin:pq-wallet-profile','leofcoin:pq-h3-research-wallet-profile'].includes(wallet.identity?.format)) {
@@ -418,7 +418,7 @@ export class LoginScreen extends LiteElement {
     // anything until the user expressly confirms with the password they entered.
     input.value=JSON.stringify(profile)
     this.qrImportAddress=profile.address
-    this.qrImportStatus='QR verified for this H3 chain. Review the address, then choose Import wallet. Nothing has been imported yet.'
+    this.qrImportStatus='QR verified for this Leofcoin testnet. Review the address, then choose Import wallet. Nothing has been imported yet.'
   }
 
   #clearQrOnManualInput = () => {
@@ -443,7 +443,7 @@ export class LoginScreen extends LiteElement {
       if(!this.#qrReady(generation))return
       this.#stopQrScanner()
       try{this.#stageQrProfile(parseH3WalletQr(result.data,H3_CHAIN_ID))}
-      catch(error){this.qrImportStatus=error instanceof Error?error.message:'Invalid H3 wallet QR code.'}
+      catch(error){this.qrImportStatus=error instanceof Error?error.message:'Invalid encrypted wallet QR code.'}
     },{returnDetailedScanResult:true,preferredCamera:'environment',maxScansPerSecond:3,
       calculateScanRegion:video=>{
         const width=video.videoWidth,height=video.videoHeight,scale=Math.min(1,1800/Math.max(width,height))
@@ -465,7 +465,7 @@ export class LoginScreen extends LiteElement {
       const profile=await decodeH3WalletQrImage(file,H3_CHAIN_ID)
       if(this.#qrReady(generation))this.#stageQrProfile(profile)
     } catch(error) {
-      if(this.#qrReady(generation))this.qrImportStatus=error instanceof Error?error.message:'Invalid H3 wallet QR code.'
+      if(this.#qrReady(generation))this.qrImportStatus=error instanceof Error?error.message:'Invalid encrypted wallet QR code.'
     } finally {if(this.#qrReady(generation))this.qrReadingImage=false}
   }
 
@@ -520,7 +520,7 @@ export class LoginScreen extends LiteElement {
         try{
           if(phrase)await imported.recover(encrypted.trim())
           imported.bindChainId(H3_CHAIN_ID)
-          const wallet={identity:await imported.exportProfile(password),accounts:[['H3 account',imported.selectedAccount,imported.selectedAccount]],selectedAccount:imported.selectedAccount,selectedAccountIndex:0}
+          const wallet={identity:await imported.exportProfile(password),accounts:[['Leofcoin account',imported.selectedAccount,imported.selectedAccount]],selectedAccount:imported.selectedAccount,selectedAccountIndex:0}
           await this.#storeNewWallet(wallet,identityController.network,assertCurrent)
         }finally{imported.destroy()}
         this.importing=false;await this.#handleLogin(password);return true
@@ -691,7 +691,7 @@ export class LoginScreen extends LiteElement {
     try {
       const wallet = document.querySelector('app-shell').wallet
       const network = getSelectedNetwork()
-      if(network.key==='h3'){if(password!==undefined||!direct)throw new Error('H3 requires its local browser node');assertPqWalletSelection(wallet);globalThis.identityController.bindPqNode(H3_CHAIN_ID,wallet.selectedAccount);await startH3BrowserNode();return}
+      if(network.key==='h3'){if(password!==undefined||!direct)throw new Error('This testnet requires its local browser node');assertPqWalletSelection(wallet);globalThis.identityController.bindPqNode(H3_CHAIN_ID,wallet.selectedAccount);await startH3BrowserNode();return}
       if (network.key === 'pq') {
         assertPqStartup(wallet, password, direct)
         if (globalThis.chain) {
@@ -1326,7 +1326,7 @@ export class LoginScreen extends LiteElement {
           </flex-column>
 
           <flex-column data-route="import" class="wallet-import">
-            ${getSelectedNetwork().key==='h3'?html`<section class="wallet-qr-options" aria-label="Encrypted H3 wallet QR import">
+            ${getSelectedNetwork().key==='h3'?html`<section class="wallet-qr-options" aria-label="Encrypted wallet QR import">
               <p>Scan the QR from your Leofcoin CLI. Only an encrypted H3 backup for this exact chain is accepted. Camera and image decoding stay on this device.</p>
               <button type="button" class="secondary-button" ?disabled=${!this.awaitingImportBackup||this.qrReadingImage} @click=${()=>{if(this.qrCameraOpen){this.#stopQrScanner();this.qrImportStatus='Camera stopped. Choose an image or paste your encrypted profile.'}else void this.#startWalletQr()}}>${this.qrCameraOpen?'Stop camera':'Scan wallet QR with camera'}</button>
               <video class="wallet-qr-camera" ?hidden=${!this.qrCameraOpen} muted playsinline aria-label="Wallet QR camera preview"></video>

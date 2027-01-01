@@ -195,7 +195,7 @@ test('H3 raw digest search resolves only exact current certified identities with
   assert.equal(await resolveExplorerSearch(blockHash, noSource), explorerLink('block', {selected:blockHash}))
   assert.equal(await resolveExplorerSearch(txHash, noSource), explorerLink('transaction', {selected:txHash}))
   await assert.rejects(resolveExplorerSearch('ff'.repeat(64), source), /not found/)
-  await assert.rejects(resolveExplorerSearch(blockDigest, async () => ({chain:{h3:false}})), /H3 browser node/)
+  await assert.rejects(resolveExplorerSearch(blockDigest, async () => ({chain:{h3:false}})), /synchronized browser node/)
   await assert.rejects(resolveExplorerSearch(blockDigest, async () => ({chain:{h3:true,
     readH3Block: hash => ({hash,index:1n}),readH3Transaction: hash => ({hash})}})), /matches both/)
   await assert.rejects(resolveExplorerSearch(blockDigest, async () => ({chain:{h3:true,

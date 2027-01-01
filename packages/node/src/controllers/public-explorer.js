@@ -207,7 +207,7 @@ export async function getExplorerSource() {
   const browserSource = () => globalThis.chain ? { kind: 'local', label, chain: globalThis.chain, client: globalThis.client,
     peernet: globalThis.peernet, transactionStore: globalThis.transactionStore, transactionPoolStore: globalThis.transactionPoolStore } : undefined
   const browser = browserSource()
-  if(network.network==='leofcoin:pq-research-h3'){if(browser?.chain.h3)return browser;throw new Error('Wait for the local H3 browser node to start.')}
+  if(network.network==='leofcoin:pq-research-h3'){if(browser?.chain.h3)return browser;throw new Error('Wait for the local browser node to start.')}
   if (preference === 'browser' && browser) return browser
   const key = `${network.key}:${network.explorerEndpoint}:${network.chainId}:${preference}`
   if (!sources.has(key)) sources.set(key, (async () => {

@@ -74,7 +74,7 @@ export class H3ChatPanel extends LitElement {
     // Existing identity controller enforces the selected account and pinned
     // chain. The wallet object is not retained or exported by this component.
     const identity = (globalThis as any).identityController
-    if (!identity || identity.network !== 'leofcoin:pq-research-h3') throw new Error('Unlock your H3 wallet before starting chat.')
+    if (!identity || identity.network !== 'leofcoin:pq-research-h3') throw new Error('Unlock your wallet before starting chat.')
     const session = new H3ChatSession(identity.bindPqNode(publicChainId, this.account), publicChainId)
     try {
       this.#current(revision)
@@ -130,7 +130,7 @@ export class H3ChatPanel extends LitElement {
       const contact: Contact = { address, certificate: bytes, expires: certificate.expires, messages: previous?.messages || [], draft: previous?.draft || '' }
       this.contacts = [...this.contacts.filter(item => item.address !== address), contact]
       this.selected = address; this.showContact = false; this.contactAddress = ''; this.contactFile = undefined; this.confirmed = false; this.replyFile = undefined
-      this.status = 'Contact certificate verified against their address and this H3 chain.'
+      this.status = 'Contact certificate verified against their address and this Leofcoin chain.'
     })
   }
   #select(address: string) {
@@ -221,7 +221,7 @@ export class H3ChatPanel extends LitElement {
       <section class="card warning"><h2>Private messages, manually shared</h2><p class="muted">Public live chat and group Spaces are not enabled for H3 yet. Exchange encrypted message files with a verified contact using a channel you choose. This page never sends or stores a message automatically.</p></section>
       ${this.error ? html`<p class="feedback error" role="alert">${this.error}</p>` : ''}
       ${this.status ? html`<p class="feedback" role="status">${this.status}</p>` : ''}
-      ${!this.active ? html`<section class="card"><h2>1. Create a temporary chat device</h2><p class="muted">Use your unlocked H3 wallet to authorize a separate post-quantum messaging device. Your wallet keys and recovery phrase are not shared. The device expires within 24 hours; leaving Chat clears its keys and all temporary messages.</p>
+      ${!this.active ? html`<section class="card"><h2>1. Create a temporary chat device</h2><p class="muted">Use your unlocked wallet to authorize a separate post-quantum messaging device. Your wallet keys and recovery phrase are not shared. The device expires within 24 hours; leaving Chat clears its keys and all temporary messages.</p>
         <div class="actions"><button class="primary" type="button" ?disabled=${this.busy || !this.account} @click=${this.#start}>Create chat device</button></div>
         ${!this.account ? html`<p class="muted">Unlock your wallet to get started.</p>` : ''}</section>` : html`
       <section class="card"><h2>Your chat device</h2><p class="muted">Expires ${new Date(this.expires).toLocaleString()} · temporary history only. Share both your exact address and the public certificate, not your wallet backup.</p>

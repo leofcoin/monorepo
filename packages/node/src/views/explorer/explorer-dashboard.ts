@@ -11,7 +11,8 @@ import '../../elements/explorer/dashboard-rankings.js'
 import { rankActivity, rankHolders } from '../../controllers/explorer-rankings.js'
 import { errorMessage } from '../../controllers/transfer.js'
 import { getExplorerSource, explorerSystemContracts } from '../../controllers/public-explorer.js'
-import { blockSubsidy } from '../../controllers/explorer-data.js'
+import { blockSubsidy,formatLfc } from '../../controllers/explorer-data.js'
+import { assertPqH3Id } from '@leofcoin/lib/pq-h3-profile'
 
 export default customElements.define(
   'explorer-dashboard',
@@ -47,6 +48,7 @@ export default customElements.define(
     async #updateInfo() {
       const source = await getExplorerSource()
       this.sourceMode = source.kind
+      this.wholeUnits=source.chain?.h3===true
       const client = source.client
       if (!client) throw new Error('Node data is not ready yet. Retry after startup.')
       const promises = []
@@ -66,7 +68,7 @@ export default customElements.define(
       const supplyMetrics = await Promise.all([
         readAmount(() => readTokenAmount('initialSupply')),
         readAmount(() => readTokenAmount('totalSupply')),
-        readAmount(() => source.chain.totalMintAmountWithRewards)
+        this.wholeUnits?Promise.resolve(undefined):readAmount(() => source.chain.totalMintAmountWithRewards)
       ])
       promises.push(await client.staticCall(contracts.validators, 'validators', []))
       promises.push(BigInt(await client.nativeTransfers()).toString())
@@ -119,12 +121,28 @@ export default customElements.define(
 
       const chartMessages: BlockMessage[] = []
       const rankingBlocks = []
-      let blocks = await client.blocks(-128)
+      const blocks = await client.blocks(-128)
+      let unresolved=false
       for (let block of blocks) {
-        const message = new BlockMessage(block)
-        chartMessages.push(message)
-        block = message.decoded
-        rankingBlocks.push(block)
+        let canonicalHash:string|undefined
+        if(this.wholeUnits){
+          // H3 supplies the already independently verified projection, not a
+          // legacy BlockMessage. Never re-encode it to invent a different hash.
+          assertPqH3Id(block.hash,'block');canonicalHash=block.hash
+          const resolved=[]
+          for(const hash of block.transactions??[]){
+            assertPqH3Id(hash,'transaction')
+            const tx=source.chain.readH3Transaction(hash)
+            if(!tx||tx.hash!==hash||!tx.transaction)unresolved=true
+            else resolved.push(tx.transaction)
+          }
+          rankingBlocks.push({...block,transactions:resolved})
+        }else{
+          const message = new BlockMessage(block)
+          chartMessages.push(message)
+          block = message.decoded
+          rankingBlocks.push(block)
+        }
         const transactions = block.transactions ?? []
         const timestamp = Number(block.timestamp)
         chartBlocks.push({
@@ -132,8 +150,9 @@ export default customElements.define(
           transactions: transactions.length,
           timestamp: Number.isFinite(timestamp) ? timestamp : undefined,
           validators: block.validators?.length ?? 0,
-          fees: block.fees !== undefined ? formatUnits(block.fees) : undefined,
-          subsidy: blockSubsidy(block),
+          fees: block.fees !== undefined ? this.wholeUnits?formatLfc(block.fees):formatUnits(block.fees) : undefined,
+          subsidy: this.wholeUnits?await readAmount(()=>block.reward):blockSubsidy(block),
+          hash:canonicalHash,
           blockTime:
             previousTimestamp !== undefined && Number.isFinite(timestamp)
               ? Math.max(0, (timestamp - previousTimestamp) / 1000)
@@ -142,19 +161,13 @@ export default customElements.define(
         if (Number.isFinite(timestamp)) previousTimestamp = timestamp
       }
       const recent = chartBlocks.slice(-48)
-      const recentMessages = chartMessages.slice(-48)
-      await Promise.all(
-        recent.map(async (point, i) => {
-          try {
-            point.hash = await recentMessages[i].hash()
-          } catch {
-            point.hash = undefined
-          }
-        })
-      )
-      this.chartBlocks = recent
-      const unresolved = rankingBlocks.some(block => block.transactions.some(transaction => typeof transaction === 'string'))
-      this.activityError = unresolved ? 'Transaction bodies are not resolved for this sample. Browse Transactions to inspect them.' : ''
+      if(!this.wholeUnits){
+        const recentMessages = chartMessages.slice(-48)
+        await Promise.all(recent.map(async (point,i)=>{try{point.hash=await recentMessages[i].hash()}catch{point.hash=undefined}}))
+        unresolved=rankingBlocks.some(block=>block.transactions.some(transaction=>typeof transaction==='string'))
+      }
+      this.chartBlocks=recent
+      this.activityError=unresolved?'Transaction bodies are not available for this sample. Browse Transactions to inspect available records.':''
       this.activityRankings = rankActivity(unresolved ? [] : rankingBlocks)
       try {
         this.holderRankings = source.getHolderRankings ? await source.getHolderRankings() : rankHolders(await client.balances())
@@ -169,6 +182,7 @@ export default customElements.define(
       // Block transaction counts are not a measured transactions-per-second rate.
       this.tps = undefined
     }
+    @property({type:Boolean}) accessor wholeUnits=false
     @property({ type: Number }) accessor onlineValidators: number
     @property({ type: Number }) accessor totalValidators: number
     @property({ type: String }) accessor nativeMints: string
@@ -287,6 +301,7 @@ export default customElements.define(
 
               <explorer-dashboard-rankings
                 .activity=${this.activityRankings}
+                .wholeUnits=${this.wholeUnits}
                 .activityError=${this.activityError}
                 .holders=${this.holderRankings}
                 .holderError=${this.holderError}
