@@ -1,7 +1,8 @@
 const compareAddresses = (a, b) => (a.address < b.address ? -1 : a.address > b.address ? 1 : 0)
 
-export function formatRankingBalance(units) {
+export function formatRankingBalance(units,wholeUnits=false) {
   const value = BigInt(units)
+  if(wholeUnits)return value.toLocaleString('en-US')
   const whole = value / 10n ** 18n
   const fraction = (value % (10n ** 18n)).toString().padStart(18, '0')
   const decimals = fraction.slice(0, 4).replace(/0+$/, '')

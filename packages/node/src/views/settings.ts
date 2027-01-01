@@ -1,7 +1,7 @@
 import '../elements/local-native-node.js'
 import { LitElement, html, css } from 'lit'
 import { customElement, state } from 'lit/decorators.js'
-import { getExplorerSourcePreference, getSelectedNetwork, setExplorerSourcePreference } from '../network-selection.js'
+import { getExplorerSourcePreference, getSelectedNetwork, getNetwork, setExplorerSourcePreference } from '../network-selection.js'
 import { browserStorageOverview, scheduleStorageMaintenance, storageOperation } from '../controllers/browser-storage.js'
 import { errorMessage } from '../controllers/transfer.js'
 import { viewPolish } from './view-polish.js'
@@ -140,8 +140,8 @@ export class SettingsView extends LitElement {
   static styles = [viewPolish, css`
     .heading { display:flex; align-items:start; gap:20px; } .heading>div { flex:1; }
     .heading h1 { margin-top:0; } .heading button { flex-shrink:0; }
-    .storage-numbers { display:grid; grid-template-columns:1fr 1fr; gap:16px; margin:18px 0; }
-    .storage-numbers strong { display:block; font-size:26px; margin-top:8px; }
+    .storage-numbers { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; margin:18px 0; }
+    .storage-numbers > div { min-width:0; } .storage-numbers strong { display:block; font-size:clamp(18px,4vw,26px); margin-top:8px; overflow-wrap:anywhere; }
     .store-metrics { text-align:right; white-space:nowrap; } .store-metrics small { display:block; margin-top:4px; }
     progress { width:100%; height:8px; accent-color:var(--md-sys-color-primary,#9fc4ff); }
     .store-list { margin:0; padding:0; list-style:none; } .store-list li { display:flex; justify-content:space-between; gap:20px; padding:11px 0; border-top:1px solid var(--lfc-glass-border,#45414c); font-size:13px; }
@@ -218,7 +218,7 @@ export class SettingsView extends LitElement {
       </section>
       <section class="card"><h2>Local data management</h2>
         <p class="muted">Wallet, identity, password, address book and chat are not deleted. Other networks stay untouched. No backup is made.</p>
-        <div class="operation"><div><h3>Remove local blocks and resync</h3><p class="muted">Clears blocks together with their local transactions, contract state, checkpoints, nonces and pending pool. Clearing blocks alone would leave invalid references. Unlock afterward to synchronize from compatible peers.</p></div>
+        <div class="operation"><div><h3>Remove local blocks and resync</h3><p class="muted">Clears blocks together with their local transactions, contract state, checkpoints, nonces and pending pool. Clearing blocks alone would leave invalid references. ${network.key==='h3'?'The browser node synchronizes afterward without opening a wallet.':'Unlock afterward to synchronize from compatible peers.'}</p></div>
           <button class="danger" data-action="chain" ?disabled=${!locking || this.scheduling} @click=${() => this.#open('chain')}>Remove local blocks</button></div>
         <div class="operation"><div><h3>Clear pending transactions</h3><p class="muted">Removes only this browser’s pending pool. Already-broadcast transactions can still be confirmed by the network; this does not cancel them.</p></div>
           <button class="secondary" data-action="pool" ?disabled=${!locking || this.scheduling} @click=${() => this.#open('pool')}>Clear pending pool</button></div>
@@ -228,7 +228,7 @@ export class SettingsView extends LitElement {
       </section>
       <dialog aria-labelledby="storage-confirm-title" @cancel=${(event: Event) => { event.preventDefault(); this.#close() }}>
         <h2 id="storage-confirm-title">${this.action === 'chain' ? 'Remove local chain data?' : 'Clear the local pending pool?'}</h2>
-        <p>Network: <strong>${selected?.network}</strong>. No wallet or identity is removed.</p>
+        <p>Network: <strong>${getNetwork(this.#networkKey||network.key).label}</strong>. No wallet or identity is removed.</p>
         <p class="muted">${this.action === 'chain' ? 'Local history is discarded without a backup. Recovery requires compatible peers. This is not an on-chain deletion or a new genesis.' : 'This cannot revoke a transaction already shared with peers.'}</p>
         <p class="muted">Stores to clear: ${selected?.stores.join(', ')}</p>
         <form @submit=${this.#confirm}><label>Type <strong>${this.#phrase}</strong> to confirm

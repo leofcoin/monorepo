@@ -69,7 +69,7 @@ export class ExplorerView extends LiteElement {
   }
 
   viewWithOrWithoutHistory(view: string): HTMLElement {
-    const routes = ['dashboard', 'blocks', 'block', 'block-transactions', 'transactions', 'transaction', 'pool']
+    const routes = ['dashboard', 'blocks', 'block', 'block-transactions', 'transactions', 'transaction', 'pool', 'account']
     if (!routes.includes(view)) throw new Error(`Unknown explorer view: ${view}`)
     let page = this.#viewHistory.get(view)
     if (!page) {
@@ -81,7 +81,7 @@ export class ExplorerView extends LiteElement {
   }
 
   async select(selected: string) {
-    const routes = [...tabs.map(tab => tab.route), 'block', 'transaction', 'block-transactions']
+    const routes = [...tabs.map(tab => tab.route), 'block', 'transaction', 'block-transactions', ...(getSelectedNetwork().key==='h3'?['account']:[])]
     if (!routes.includes(selected)) throw new Error(`Unknown explorer view: ${selected}`)
     if (!customElements.get(`explorer-${selected}`)) await import(`./explorer-${selected}.js`)
     const cached = this.#viewHistory.get(selected) as any
@@ -89,6 +89,7 @@ export class ExplorerView extends LiteElement {
       cached.selected = ''
       if (selected === 'transaction') { cached.blockIndex = ''; cached.blockHash = '' }
     }
+    if(cached&&selected==='account')cached.address=''
     this.selected = selected
     this.searchError = ''
     await this.rendered
@@ -101,7 +102,7 @@ export class ExplorerView extends LiteElement {
     this.searchError = ''
     this.searching = true
     try {
-      location.hash = await resolveExplorerSearch(this.searchQuery, getExplorerSource)
+      location.hash = await resolveExplorerSearch(this.searchQuery, getExplorerSource,getSelectedNetwork().key)
     } catch (error) { this.searchError = error instanceof Error ? error.message : String(error) }
     finally { this.searching = false }
   }
@@ -144,13 +145,13 @@ export class ExplorerView extends LiteElement {
     return html`<div class="explorer-top"><div class="top-row">
       <div class="title"><svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="m16 3 12 7v13l-12 7-12-7V10ZM4 10l12 7 12-7M16 17v13" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg><div><h1>Block explorer</h1><span class="subtle">${getSelectedNetwork().label} · ${this.sourceLabel}</span></div></div>
       <form @submit=${(event: Event) => this.#search(event)}>
-        <input aria-label="Explorer search" type="search" placeholder="Block index, block hash or transaction hash" maxlength="160" spellcheck="false" autocapitalize="off" .value=${this.searchQuery} @input=${(event: Event) => { this.searchQuery = (event.target as HTMLInputElement).value; this.searchError = '' }} />
+        <input aria-label="Explorer search" type="search" placeholder=${getSelectedNetwork().key==='h3'?"Block, transaction or account address":"Block index, block hash or transaction hash"} maxlength="160" spellcheck="false" autocapitalize="off" .value=${this.searchQuery} @input=${(event: Event) => { this.searchQuery = (event.target as HTMLInputElement).value; this.searchError = '' }} />
         <button ?disabled=${this.searching || !this.searchQuery.trim()}>${this.searching ? '…' : 'Search'}</button>
       </form></div>
       ${this.searchError ? html`<p class="error" role="alert">${this.searchError}</p>` : ''}
       <nav aria-label="Explorer sections">${tabs.map(tab => html`<a href=${explorerLink(tab.route)} aria-current=${active === tab.route ? 'page' : 'false'}>${tab.label}</a>`)}</nav>
     </div>
-    ${this.sourceError ? html`<div class="banner" role="alert">${this.sourceError} <button @click=${this.#connectSource}>Retry public connection</button></div>`
+    ${this.sourceError ? html`<div class="banner" role="alert">${this.sourceError} <button @click=${this.#connectSource}>Retry connection</button></div>`
       : this.sourceKind === 'public' ? html`<div class="banner" role="status">Public read-only explorer. No wallet is opened. Data is reported by ${this.sourceLabel}, not independently validated by this browser.</div>`
       : !this.isNodeReady ? html`<div class="banner" role="status">${this.nodeStartError ? `Local node unavailable: ${this.nodeStartError}` : 'Connecting to explorer data. A wallet login is not required.'}</div>` : ''}
     <custom-pages attr-for-selected="data-route">${this.viewWithOrWithoutHistory(this.selected)}</custom-pages>`

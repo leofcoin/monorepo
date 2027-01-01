@@ -9,10 +9,10 @@ const MAX_PIXELS = 12000000
 /** QR import is deliberately not a generic URL/payment/recovery-phrase scanner. */
 export function parseH3WalletQr(value, expectedChainId) {
   if (typeof value !== 'string' || value.length > MAX_QR_BYTES || !value.trimStart().startsWith('{') ||
-      new TextEncoder().encode(value).length > MAX_QR_BYTES) throw Error('This QR is not a bounded encrypted H3 wallet profile.')
+      new TextEncoder().encode(value).length > MAX_QR_BYTES) throw Error('This QR is not an encrypted wallet backup within the allowed size.')
   let profile
-  try { profile = normalizeH3Profile(value) } catch { throw Error('This QR is not a valid encrypted H3 wallet profile.') }
-  if (profile.chainId !== expectedChainId) throw Error('This wallet belongs to a different H3 chain.')
+  try { profile = normalizeH3Profile(value) } catch { throw Error('This QR is not a valid encrypted wallet profile.') }
+  if (profile.chainId !== expectedChainId) throw Error('This wallet belongs to a different chain.')
   return profile
 }
 

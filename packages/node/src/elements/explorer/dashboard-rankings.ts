@@ -2,6 +2,8 @@ import { LitElement, css, html } from 'lit'
 import { customElement, property } from 'lit/decorators.js'
 import { formatUnits } from '@leofcoin/utils'
 import { formatRankingBalance, rankActivity, rankHolders } from '../../controllers/explorer-rankings.js'
+import { assertPqH3Address } from '@leofcoin/lib/pq-h3-address'
+import { explorerLink } from '../../controllers/explorer-data.js'
 
 const shortAddress = (address: string) => address.length > 22 ? `${address.slice(0, 10)}…${address.slice(-8)}` : address
 
@@ -12,6 +14,8 @@ export class DashboardRankings extends LitElement {
   @property({ type: Object }) accessor holders: ReturnType<typeof rankHolders> | undefined
   @property() accessor holderError = ''
   @property({ type: Boolean }) accessor loading = true
+  @property({type:Boolean}) accessor wholeUnits=false
+  #accountAddress(address:string){if(this.wholeUnits)try{assertPqH3Address(address);return html`<a class="address" title=${address} aria-label=${address} href=${explorerLink('account',{address})}>${shortAddress(address)}</a>`}catch{}return html`<span class="address" title=${address} aria-label=${address}>${shortAddress(address)}</span>`}
 
   static styles = css`
     :host { display: block; width: 100%; max-width: 1200px; box-sizing: border-box; padding: 0 24px; color: var(--md-sys-color-on-surface, #eee); margin: 24px 0; }
@@ -30,7 +34,7 @@ export class DashboardRankings extends LitElement {
     li { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 10px; padding: 12px 0; border-top: 1px solid var(--lfc-glass-border, #51474e); }
     .rank { color: var(--rank-accent); font-size: 11px; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 8px; background: color-mix(in srgb, var(--rank-accent) 10%, transparent); }
     .details { min-width: 0; display: grid; gap: 6px; }
-    .address { font: 12px ui-monospace, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    a.address{color:var(--md-sys-color-primary,#9fc4ff)}.address { font: 12px ui-monospace, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .values { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: 13px; font-variant-numeric: tabular-nums; }
     .track { height: 3px; background: color-mix(in srgb, var(--md-sys-color-primary, #8dbbff) 10%, transparent); border-radius: 4px; overflow: hidden; }
     .track span { display: block; height: 100%; background: var(--rank-accent); border-radius: inherit; }
@@ -61,12 +65,12 @@ export class DashboardRankings extends LitElement {
           : !this.holders?.holders.length ? html`<p class="muted empty">No funded addresses.</p>`
           : html`<ol>${this.holders.holders.map((holder, index) => html`<li>
               <span class="rank">${index + 1}</span><div class="details">
-                <span class="address" title=${holder.address} aria-label=${holder.address}>${shortAddress(holder.address)}</span>
-                <div class="values"><strong title=${`${formatUnits(holder.balance)} LFC`}>${formatRankingBalance(holder.balance)} <small>LFC</small></strong><span class="muted">${holder.share.toFixed(2)}%</span></div>
+                ${this.#accountAddress(holder.address)}
+                <div class="values"><strong title=${`${this.wholeUnits?holder.balance.toLocaleString('en-US'):formatUnits(holder.balance)} LFC`}>${formatRankingBalance(holder.balance,this.wholeUnits)} <small>LFC</small></strong><span class="muted">${holder.share.toFixed(2)}%</span></div>
                 <div class="track" aria-hidden="true"><span style=${`width:${holder.share}%`}></span></div>
               </div>
             </li>`)}</ol>`}
-        <details><summary>About this ranking</summary><p>Current local chain balances, including contract addresses, not individual people. Percentages use the sum of balances. Amounts show up to four decimals; hover for the exact value.</p></details>
+        <details><summary>About this ranking</summary><p>Current local chain balances, including contract addresses, not individual people. Percentages use the sum of balances. ${this.wholeUnits?'Amounts are whole test LFC.':'Amounts show up to four decimals; hover for the exact value.'}</p></details>
       </section>
       <section aria-labelledby="contracts-heading">
         <h2 id="contracts-heading"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m8 7-5 5 5 5m8-10 5 5-5 5m-3-13-2 16" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>Most used contracts</h2>
@@ -91,7 +95,7 @@ export class DashboardRankings extends LitElement {
             <strong>Waiting for activity</strong><p class="muted">No sent transactions in this sample.</p></div>`
           : html`<ol>${activity.addresses.map((sender, index) => html`<li>
               <span class="rank">${index + 1}</span><div class="details">
-                <span class="address" title=${sender.address} aria-label=${sender.address}>${shortAddress(sender.address)}</span>
+                ${this.#accountAddress(sender.address)}
                 <div class="values"><strong>${sender.count} transactions</strong></div>
                 <div class="track" aria-hidden="true"><span style=${`width:${sender.count / activity.addresses[0].count * 100}%`}></span></div>
               </div>

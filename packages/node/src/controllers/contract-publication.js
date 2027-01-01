@@ -25,7 +25,7 @@ const encoder=new TextEncoder()
 const check=(condition,message)=>{if(!condition)throw Error(message)}
 export function publicationStatus(chain,peernet,account,network){
  if(!SUPPORTED_TEST_NETWORKS.has(network))return {ready:false,reason:'Contract publishing from this editor is testnet-only.'}
- if(network==='leofcoin:pq-research-h3'&&(!chain||chain.contractPublicationEnabled!==true))return {ready:false,reason:'This pinned H3 testnet does not enable contract publication. A separate immutable-record test genesis is required.'}
+ if(network==='leofcoin:pq-research-h3'&&(!chain||chain.contractPublicationEnabled!==true))return {ready:false,reason:'This testnet does not enable contract publication.'}
  if(!account)return {ready:false,reason:'Unlock your wallet and select the contract creator.'}
  const status=networkStatus(chain,peernet)
  if(!status.ready)return {ready:false,reason:status.label}
@@ -70,7 +70,7 @@ export async function reviewContractPublication(options){
   allowance=boundedInteger(await options.chain.staticCall(token,'allowance',[options.account,factory]))
   check(boundedInteger(await options.chain.balanceOf(options.account))>=cost,'Insufficient test LFC for the registration payment.')
  }else{
-  check(boundedInteger(await options.chain.balanceOf(options.account))>0n,'H3 contract creator needs a positive verified test balance.')
+  check(boundedInteger(await options.chain.balanceOf(options.account))>0n,'Contract creator needs a positive verified test balance.')
  }
  options.checkCurrent?.()
  return Object.freeze({chainId:identity.chainId,network:identity.network,account:options.account,address,factory,nativeToken:identity.genesisContracts.nativeToken,

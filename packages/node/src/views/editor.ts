@@ -102,7 +102,7 @@ export class ContractEditorView extends LitElement {
         <dl><div><dt>Network</dt><dd>${getSelectedNetwork().label}</dd></div><div><dt>Creator</dt><dd class="address">${context.account||'Wallet locked'}</dd></div></dl>
         ${this.review?html`
           <dl><div><dt>Contract address</dt><dd class="address">${this.review.address}</dd></div>
-          <div><dt>Registration payment</dt><dd>${this.review.cost.toString()} base units${this.review.h3?' · no fees in this isolated research profile':' + network fees'}</dd></div>
+          <div><dt>Registration payment</dt><dd>${this.review.cost.toString()} base units${this.review.h3?' · no fees on this testnet':' + network fees'}</dd></div>
           <div><dt>Approval</dt><dd>${this.review.allowance<this.review.cost?'One exact registration allowance will also be signed and confirmed.':'No additional allowance required.'}</dd></div></dl>
           <button ?disabled=${this.busy||!status.ready} @click=${()=>this.#publish()}>Sign and publish contract</button>
         `:html`<p class="muted">Review the source first to obtain the exact address and current registration requirements. Publishing is not available until the node is synced.</p>`}

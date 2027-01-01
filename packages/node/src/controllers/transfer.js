@@ -12,7 +12,7 @@ import { validatePqH3Genesis } from '@leofcoin/lib/pq-h3-genesis'
 import { publicChainId, publicGenesisBase64 } from '@leofcoin/lib/pq-h3-public-profile'
 const h3Genesis=()=>validatePqH3Genesis(Uint8Array.from(atob(publicGenesisBase64),c=>c.charCodeAt(0)),publicChainId)
 
-export const parseWalletUnits = (value, network = getSelectedNetwork().network) => network === H3_NETWORK ? (/^[0-9]+$/.test(String(value)) ? BigInt(value) : (()=>{throw new Error('Enter whole H3 test base units')})()) : parseUnits(value)
+export const parseWalletUnits = (value, network = getSelectedNetwork().network) => network === H3_NETWORK ? (/^[0-9]+$/.test(String(value)) ? BigInt(value) : (()=>{throw new Error('Enter a whole number of test LFC')})()) : parseUnits(value)
 export const formatWalletUnits = (value, network = getSelectedNetwork().network) => network === H3_NETWORK ? BigInt(value).toString() : formatUnits(value)
 
 export const errorMessage = (error) => error?.error?.message || error?.error || error?.message || String(error)
@@ -20,7 +20,7 @@ export const errorMessage = (error) => error?.error?.message || error?.error || 
 export async function validateRecipientAddress(address, network = getSelectedNetwork().network) {
   address = String(address || '').trim()
   if (network === H3_NETWORK) {
-    try { assertPqH3Address(address) } catch { throw new Error('Enter the complete compact H3 address.') }
+    try { assertPqH3Address(address) } catch { throw new Error('Enter the complete Leofcoin account address.') }
     return address
   }
   if (network === PQ_NETWORK) {
@@ -75,7 +75,7 @@ async function transferInput({ chain, peernet, from, to, amount }) {
 // The all-FF body bounds the encoded signature length without signing.
 async function h3Quote(options) {
   const {chain,peernet,from}=options
-  if(!chain?.h3||!networkStatus(chain,peernet).ready)throw new Error('Wait until your H3 node is independently synced.')
+  if(!chain?.h3||!networkStatus(chain,peernet).ready)throw new Error('Wait until your node has synchronized and verified the chain.')
   const to=await validateRecipientAddress(options.to,H3_NETWORK),units=parseWalletUnits(String(options.amount).trim(),H3_NETWORK)
   if(units<=0n)throw new Error('Amount must be greater than zero.')
   const balance=BigInt(await chain.balanceOf(from))

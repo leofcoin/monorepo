@@ -64,3 +64,10 @@ test('Space invitation routes pass only inert preview data to the chat handler',
   assert.equal(page.wallet, undefined)
   assert.equal(page.connected, undefined)
 })
+
+
+test('account explorer routes pass only the address, never methods or arbitrary properties',()=>{
+ const page={select(){}};const original=page.select
+ applyRouteParameters(page,'explorer/account',{address:'lfc:fixture',selected:'other',select:'bad',innerHTML:'bad'})
+ assert.equal(page.address,'lfc:fixture');assert.equal(page.selected,undefined);assert.equal(page.select,original);assert.equal(page.innerHTML,undefined)
+})

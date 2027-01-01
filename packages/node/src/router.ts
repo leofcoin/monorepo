@@ -65,15 +65,28 @@ export default class Router {
     return hash.startsWith('#!/')
   }
 
-  #onhashchange = async () => {
-    const { params, route, subroutes } = parseHashRoute(location.hash, location.origin)
+  #onhashchange = () => {
+    const hash=location.hash
+    void this.#navigate(hash).catch(error=>{
+      if(location.hash!==hash)return
+      this.#host.notificationController?.createNotification({title:'Page unavailable',message:error instanceof Error?error.message:'This page could not be opened.',type:'info'})
+      // Never try to apply parameters from a failed deep link to a different
+      // page. An unknown explorer sub-page is safely returned to its overview.
+      if(Router.debang(hash).startsWith('explorer/')&&hash!==Router.bang('explorer/dashboard'))location.hash=Router.bang('explorer/dashboard')
+    })
+  }
+
+  #navigate = async (hash:string) => {
+    const { params, route, subroutes } = parseHashRoute(hash, location.origin)
 
     if (route) {
       await this.#host.select(route)
+      if(location.hash!==hash)return
       if (this.#host.requiresWallet) return
       let previousRoute = this.#host.pages?.querySelector('.custom-selected') as Selectable
       for (let attempt = 0; !previousRoute && attempt < 10; attempt += 1) {
         await new Promise(requestAnimationFrame)
+        if(location.hash!==hash)return
         previousRoute = this.#host.pages?.querySelector('.custom-selected') as Selectable
       }
       if (!previousRoute) throw new Error(`route did not render: ${route}`)
@@ -83,11 +96,15 @@ export default class Router {
         if (route === 'explorer' || route === 'identity') subroutes.push('dashboard')
       }
       for (const route of subroutes) {
+        if(!previousRoute||typeof previousRoute.select!=='function')throw new Error('This page is not available.')
         await previousRoute.select(route)
+        if(location.hash!==hash)return
         previousRoute = previousRoute.pages?.querySelector('.custom-selected')
 
       }
 
+      if(location.hash!==hash)return
+      if(!previousRoute)throw new Error('This page is not available.')
       applyRouteParameters(previousRoute, [route, ...subroutes].join('/'), params)
     }
   }

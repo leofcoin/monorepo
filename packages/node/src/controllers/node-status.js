@@ -6,7 +6,7 @@ export function blockHeight(value) {
 }
 
 export function nodeStatus({ started = false, error = '', sync, local, target, start,
-  connections = {}, version, resolved = 0, loaded = 0, replay }) {
+  connections = {}, version, resolved = 0, loaded = 0, replay, walletRequiredForStartup=true }) {
   const peers = Object.entries(replay?Object.fromEntries(replay.peers.map(id=>[id,{connected:true,version:'h3-peer-v1'}])):connections).filter(([, peer]) => peer?.connected === true)
   const protocol = value => value === 'h3-peer-v1' ? value : typeof value === 'string' && /^\d+\.\d+\.\d+(?:[-+].*)?$/.test(value)
     ? value.split('.').slice(0, 2).join('.') : null
@@ -21,7 +21,7 @@ export function nodeStatus({ started = false, error = '', sync, local, target, s
   let state = 'connecting'
   let label = 'Connecting…'
   if (error) { state = 'error'; label = 'Node unavailable' }
-  else if (!started) { state = 'locked'; label = 'Wallet locked' }
+  else if (!started) { state = walletRequiredForStartup?'locked':'connecting'; label = walletRequiredForStartup?'Wallet locked':'Starting node…' }
   else if (replay) { state = 'syncing'; label = replay.total===null?'Reading local certified history…':`Verifying local history ${replay.verified}/${replay.total}` }
   else if (!peers.length) { state = 'offline'; label = 'Waiting for peers' }
   else if (!compatible) label = negotiating ? 'Checking peer versions…' : 'No compatible peers'
