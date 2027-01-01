@@ -2544,9 +2544,20 @@ test('Unified Payments accepts a real scanned QR into review, scoped contacts an
  assert.deepEqual(errors,[])
 })
 
+// Pass synthetic addresses and identifiers via CDP's structured arguments,
+// never construct executable source from remotely obtained strings.
+async function installInterfaceFixtureValues(call, values) {
+  const target=await call('Runtime.evaluate',{expression:'globalThis',returnByValue:false})
+  const result=await call('Runtime.callFunctionOn',{objectId:target.result.objectId,
+    functionDeclaration:'function(values) { this.interfaceFixtureValues = values; }',
+    arguments:[{value:values}],returnByValue:true})
+  if(result.exceptionDetails)throw Error('Could not install synthetic fixture values')
+}
+
 test('ordinary testnet validator waits for verified status, clears stale state and binds confirmation to the reviewed account and tip', {skip:!runShellUiTests,timeout:30000},async t=>{
- const {encodePqH3AddressDigest}=await import('@leofcoin/lib/pq-h3-address');const account=encodePqH3AddressDigest(new Uint8Array(48).fill(1)),other=encodePqH3AddressDigest(new Uint8Array(48).fill(2));const {evaluate,waitFor,resize,errors}=await createShellFixture(t)
- await evaluate(`localStorage.setItem('leofcoin:selected-network:v2','h3');chain.h3=true;chain.lastBlockHeight=12;chain.state.sync='syncing';peernet.selectedAccount=${JSON.stringify(account)};globalThis.validatorSubmits=0;chain.submitH3Validator=async()=>{validatorSubmits++;throw Error('Synthetic submission forbidden')};chain.validatorStatus=async()=>{throw Error('Not certified')};location.hash='#!/validator';true`)
+ const {encodePqH3AddressDigest}=await import('@leofcoin/lib/pq-h3-address');const account=encodePqH3AddressDigest(new Uint8Array(48).fill(1)),other=encodePqH3AddressDigest(new Uint8Array(48).fill(2));const {evaluate,waitFor,resize,errors,call}=await createShellFixture(t)
+ await installInterfaceFixtureValues(call,{account,other})
+ await evaluate(`localStorage.setItem('leofcoin:selected-network:v2','h3');chain.h3=true;chain.lastBlockHeight=12;chain.state.sync='syncing';peernet.selectedAccount=interfaceFixtureValues.account;globalThis.validatorSubmits=0;chain.submitH3Validator=async()=>{validatorSubmits++;throw Error('Synthetic submission forbidden')};chain.validatorStatus=async()=>{throw Error('Not certified')};location.hash='#!/validator';true`)
  await waitFor(`shell.shadowRoot.querySelector('validator-view')?.shadowRoot?.textContent.includes('Registration and stake information are unavailable')`)
  await evaluate(`globalThis.validator=shell.shadowRoot.querySelector('validator-view');true`)
  assert.equal(await evaluate(`validator.shadowRoot.textContent.includes('fixed genesis committee')`),false)
@@ -2556,10 +2567,10 @@ test('ordinary testnet validator waits for verified status, clears stale state a
  await evaluate(`chain.state.sync='syncing';pubsub.publish('connection-status',{});true`)
  await waitFor(`validator.shadowRoot.querySelector('#stake')===null`)
  assert.equal(await evaluate(`validatorSubmits`),0)
- await evaluate(`chain.state.sync='synced';await validator.refresh();window.confirm=()=>{peernet.selectedAccount=${JSON.stringify(other)};return true};validator.shadowRoot.querySelector('button').click();true`)
+ await evaluate(`chain.state.sync='synced';await validator.refresh();window.confirm=()=>{peernet.selectedAccount=interfaceFixtureValues.other;return true};validator.shadowRoot.querySelector('button').click();true`)
  await waitFor(`!validator.participating`)
  assert.equal(await evaluate('validatorSubmits'),0)
- await evaluate(`peernet.selectedAccount=${JSON.stringify(account)};await validator.refresh();window.confirm=()=>true;globalThis.statusReads=0;chain.validatorStatus=async()=>{statusReads++;chain.lastBlockHeight++;return {...fixtureValidatorStatus}};validator.shadowRoot.querySelector('button').click();true`)
+ await evaluate(`peernet.selectedAccount=interfaceFixtureValues.account;await validator.refresh();window.confirm=()=>true;globalThis.statusReads=0;chain.validatorStatus=async()=>{statusReads++;chain.lastBlockHeight++;return {...fixtureValidatorStatus}};validator.shadowRoot.querySelector('button').click();true`)
  await waitFor(`!validator.participating`)
  assert.equal(await evaluate('validatorSubmits'),0)
  for(const width of [320,390,1280]){await resize(width);assert.equal(await evaluate(`validator.scrollWidth<=validator.clientWidth`),true)}
@@ -2567,8 +2578,9 @@ test('ordinary testnet validator waits for verified status, clears stale state a
 })
 
 test('ordinary Explorer searches checksummed accounts, shows current whole-unit balance and recent transfer projection, overview preserves canonical chart hashes and mobile settings fit', {skip:!runShellUiTests,timeout:30000},async t=>{
- const {encodePqH3AddressDigest}=await import('@leofcoin/lib/pq-h3-address'),{publicChainId}=await import('@leofcoin/lib/pq-h3-public-profile');const address=encodePqH3AddressDigest(new Uint8Array(48).fill(1)),other=encodePqH3AddressDigest(new Uint8Array(48).fill(2)),nativeToken='lfc-pq-research-h3:contract:'+'aa'.repeat(64),blockHash='lfc-pq-research-h3:block:'+'ab'.repeat(64),genesisHash='lfc-pq-research-h3:block:'+'ac'.repeat(64),txHash='lfc-pq-research-h3:transaction:'+'bc'.repeat(64);const {evaluate,waitFor,resize,errors}=await createShellFixture(t)
- await evaluate(`localStorage.setItem('leofcoin:selected-network:v2','h3');const addr=${JSON.stringify(address)},other=${JSON.stringify(other)},token=${JSON.stringify(nativeToken)},chainId=${JSON.stringify(publicChainId)};globalThis.fixtureTx={hash:${JSON.stringify(txHash)},transaction:{from:other,to:token,method:'transfer',params:[addr,'4'],nonce:1,timestamp:Date.now()},size:384};globalThis.fixtureBlock={index:1n,hash:${JSON.stringify(blockHash)},previousHash:${JSON.stringify(genesisHash)},timestamp:Date.now(),producer:addr,transactions:[fixtureTx.hash],validators:[{address:addr,reward:0n}],fees:0n,reward:0n,size:800,loaded:true,protocolVersion:'h3-peer-v1'};globalThis.fixtureGenesis={...fixtureBlock,index:0n,hash:${JSON.stringify(genesisHash)},transactions:[],timestamp:fixtureBlock.timestamp-30000};Object.assign(chain,{h3:true,nativeToken:token,lastBlock:Promise.resolve(fixtureBlock),lastBlockHeight:1,getChainIdentity:async()=>({network:'leofcoin:pq-research-h3',chainId,genesisContracts:{nativeToken:token,validators:'validators',contractFactory:'factory'}}),getBlocks:async(start,end)=>[fixtureGenesis,fixtureBlock].slice(start,end),readH3Transaction:hash=>hash===fixtureTx.hash?fixtureTx:undefined,getNonce:async()=>3,balanceOf:async()=>996000n,totalMintAmountWithRewards:1000000n});Object.assign(client,{staticCall:async(c,m)=>m==='validators'?[addr]:m==='totalSupply'?1000000n:m==='initialSupply'?1000000n:3n,nativeTransfers:()=>1,nativeBurns:()=>0,nativeMints:()=>0,nativeCalls:()=>1,totalContracts:()=>3,lastBlockHeight:()=>1,totalTransactions:()=>1,totalSize:()=>800,transactionsInPool:()=>0,transactionPoolSize:()=>0,peers:()=>[],blocks:()=>[fixtureGenesis,fixtureBlock],balances:()=>({[addr]:996000n})});peernet.ledgerNetwork='leofcoin:pq-research-h3';shell.wallet=undefined;location.hash='#!/explorer/dashboard';true`)
+ const {encodePqH3AddressDigest}=await import('@leofcoin/lib/pq-h3-address'),{publicChainId}=await import('@leofcoin/lib/pq-h3-public-profile');const address=encodePqH3AddressDigest(new Uint8Array(48).fill(1)),other=encodePqH3AddressDigest(new Uint8Array(48).fill(2)),nativeToken='lfc-pq-research-h3:contract:'+'aa'.repeat(64),blockHash='lfc-pq-research-h3:block:'+'ab'.repeat(64),genesisHash='lfc-pq-research-h3:block:'+'ac'.repeat(64),txHash='lfc-pq-research-h3:transaction:'+'bc'.repeat(64);const {evaluate,waitFor,resize,errors,call}=await createShellFixture(t)
+ await installInterfaceFixtureValues(call,{address,other,nativeToken,publicChainId,blockHash,genesisHash,txHash})
+ await evaluate(`localStorage.setItem('leofcoin:selected-network:v2','h3');const addr=interfaceFixtureValues.address,other=interfaceFixtureValues.other,token=interfaceFixtureValues.nativeToken,chainId=interfaceFixtureValues.publicChainId;globalThis.fixtureTx={hash:interfaceFixtureValues.txHash,transaction:{from:other,to:token,method:'transfer',params:[addr,'4'],nonce:1,timestamp:Date.now()},size:384};globalThis.fixtureBlock={index:1n,hash:interfaceFixtureValues.blockHash,previousHash:interfaceFixtureValues.genesisHash,timestamp:Date.now(),producer:addr,transactions:[fixtureTx.hash],validators:[{address:addr,reward:0n}],fees:0n,reward:0n,size:800,loaded:true,protocolVersion:'h3-peer-v1'};globalThis.fixtureGenesis={...fixtureBlock,index:0n,hash:interfaceFixtureValues.genesisHash,transactions:[],timestamp:fixtureBlock.timestamp-30000};Object.assign(chain,{h3:true,nativeToken:token,lastBlock:Promise.resolve(fixtureBlock),lastBlockHeight:1,getChainIdentity:async()=>({network:'leofcoin:pq-research-h3',chainId,genesisContracts:{nativeToken:token,validators:'validators',contractFactory:'factory'}}),getBlocks:async(start,end)=>[fixtureGenesis,fixtureBlock].slice(start,end),readH3Transaction:hash=>hash===fixtureTx.hash?fixtureTx:undefined,getNonce:async()=>3,balanceOf:async()=>996000n,totalMintAmountWithRewards:1000000n});Object.assign(client,{staticCall:async(c,m)=>m==='validators'?[addr]:m==='totalSupply'?1000000n:m==='initialSupply'?1000000n:3n,nativeTransfers:()=>1,nativeBurns:()=>0,nativeMints:()=>0,nativeCalls:()=>1,totalContracts:()=>3,lastBlockHeight:()=>1,totalTransactions:()=>1,totalSize:()=>800,transactionsInPool:()=>0,transactionPoolSize:()=>0,peers:()=>[],blocks:()=>[fixtureGenesis,fixtureBlock],balances:()=>({[addr]:996000n})});peernet.ledgerNetwork='leofcoin:pq-research-h3';shell.wallet=undefined;location.hash='#!/explorer/dashboard';true`)
  await waitFor(`shell.shadowRoot.querySelector('explorer-view')?.shadowRoot?.querySelector('explorer-dashboard')?.chartBlocks?.length===2`)
  await evaluate(`globalThis.explore=shell.shadowRoot.querySelector('explorer-view');globalThis.dashboard=explore.shadowRoot.querySelector('explorer-dashboard');true`)
  assert.equal(await evaluate(`dashboard.chartBlocks.at(-1).hash`),blockHash)
@@ -2576,8 +2588,8 @@ test('ordinary Explorer searches checksummed accounts, shows current whole-unit 
  assert.equal(await evaluate(`dashboard.totalMintAmount===undefined`),true)
  await waitFor(`dashboard.shadowRoot.querySelector('explorer-dashboard-rankings')?.shadowRoot?.querySelector('.values strong')`)
  assert.match(await evaluate(`dashboard.shadowRoot.querySelector('explorer-dashboard-rankings').shadowRoot.querySelector('.values strong').textContent`),/996,000/)
- await evaluate(`explore.searchQuery=${JSON.stringify(address)};await explore.rendered;explore.shadowRoot.querySelector('form').requestSubmit();true`)
- await waitFor(`explore.shadowRoot.querySelector('explorer-account')?.result?.address===${JSON.stringify(address)}`)
+ await evaluate(`explore.searchQuery=interfaceFixtureValues.address;await explore.rendered;explore.shadowRoot.querySelector('form').requestSubmit();true`)
+ await waitFor(`explore.shadowRoot.querySelector('explorer-account')?.result?.address===interfaceFixtureValues.address`)
  await evaluate(`globalThis.accountView=explore.shadowRoot.querySelector('explorer-account');true`)
  assert.match(await evaluate(`accountView.shadowRoot.textContent`),/996,000 LFC/)
  assert.match(await evaluate(`accountView.shadowRoot.textContent`),/Received/)
